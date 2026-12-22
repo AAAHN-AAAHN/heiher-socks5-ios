@@ -112,7 +112,10 @@ def simulator():
         yield device
     finally:
         for action in ('shutdown', 'delete'):
-            subprocess.run(['xcrun', 'simctl', action, device], timeout=30)
+            try:
+                subprocess.run(['xcrun', 'simctl', action, device], timeout=30)
+            except subprocess.TimeoutExpired as error:
+                print('Simulator cleanup:', error, flush=True)
 
 
 @contextmanager
