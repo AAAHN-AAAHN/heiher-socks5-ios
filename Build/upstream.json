@@ -1,11 +1,9 @@
 {
-  "schema_version": 1,
-  "sources": {
-    ".": "d23aaad702eb532ddb7c03be4598ed6f79cb79c1",
-    "src/core": "b43fa857fb39c854da01d13bc55eded66b4f4a3b",
-    "third-part/hev-task-system": "ded55c412b3951bc7decb5cb3b9135701e762998",
-    "third-part/yaml": "0c82efd10dc67b9e7f159d2c7f5d1dc3c1b5bc11"
-  },
   "upstream_app": "180012e8b9dbaa2002a68ebd2c75bccebcfb789c",
-  "verified_date": "2026-11-12"
+  "sources": {
+    ".": "622cca8a8212dd233594a4c2fe1cb9bde65ca51a",
+    "src/core": "1dae4ed20cf52e90bcfb6d293126f85002556be2",
+    "third-part/hev-task-system": "9d9ecaeda89b063111def23cce37c4737a5c177d",
+    "third-part/yaml": "0c82efd10dc67b9e7f159d2c7f5d1dc3c1b5bc11"
+  }
 }

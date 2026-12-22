@@ -1,83 +1,112 @@
-name: Audit UDP compatibility without IPA packaging
+name: Verify and build
 on:
   push:
-    branches: [feature/udp-compat]
+    branches: [main, 'feature/**', 'release/**']
   workflow_dispatch:
-  workflow_call:
     inputs:
-      ref:
-        required: true
-        type: string
+      ipa:
+        description: Package the unsigned IPA after every check has passed
+        type: boolean
+        default: false
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  verify:
+  checks:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, xcode-27]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Prepare this audit output
-        id: build
-        run: python3 Tests/udp_compat_audit.py --prepare
-      - name: Install upstream formatter
-        shell: bash
+      - name: Require the current head of every parent branch
+        if: github.event_name == 'push'
+        run: python3 Build/check.py current
+      - name: Install the upstream C formatter and the tools of its tests
         run: |
-          set -euo pipefail
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -qq
-            sudo apt-get install -y clang-format-18
+            sudo apt-get install -y clang-format-18 iproute2 nftables
           else
             brew install llvm@18
-            mkdir -p "$RUNNER_TEMP/format-only"
-            ln -s "$(brew --prefix llvm@18)/bin/clang-format" "$RUNNER_TEMP/format-only/clang-format-18"
-            echo "$RUNNER_TEMP/format-only" >> "$GITHUB_PATH"
+            mkdir -p "$RUNNER_TEMP/formatter"
+            ln -s "$(brew --prefix llvm@18)/bin/clang-format" "$RUNNER_TEMP/formatter/clang-format-18"
+            echo "$RUNNER_TEMP/formatter" >> "$GITHUB_PATH"
           fi
-      - name: Record the actual iOS 27 toolchain
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts/udp-final-audit
-          xcodebuild -version | tee artifacts/udp-final-audit/toolchain.txt
-          xcrun --sdk iphoneos --show-sdk-version | tee -a artifacts/udp-final-audit/toolchain.txt | grep -E '^27\.'
-          xcrun swiftc --version >> artifacts/udp-final-audit/toolchain.txt
-          sw_vers >> artifacts/udp-final-audit/toolchain.txt
-      - name: Audit exact sources, native UDP behavior and address memory safety
-        shell: bash
-        run: python3 Tests/udp_compat_audit.py
-      - name: Type check the unchanged app sources with the actual iOS 27 SDK
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          xcrun swiftc -typecheck -swift-version 5 -warnings-as-errors \
-            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -target arm64-apple-ios17.2 \
-            -I HevSocks5Server.xcframework/ios-arm64/Headers \
-            Socks5/Socks5App.swift Socks5/ContentView.swift \
-            > artifacts/udp-final-audit/ios-swift-typecheck.log 2>&1
-      - name: Record native queue behavior and formatter output without changing code
-        if: ${{ always() && steps.build.outputs.artifact_path != '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts/udp-final-audit
-          python3 Tests/udp_queue_observation.py > artifacts/udp-final-audit/os-queue-observation.json
-          CORE=.build/udp-final-audit/core
-          if [ -f "$CORE/src/core/src/hev-socks5-udp.c" ]; then
-            clang-format-18 "$CORE/src/core/src/hev-socks5-udp.c" > artifacts/udp-final-audit/expected-core-format.c
-            clang-format-18 --style="file:$CORE/.clang-format" Tests/udp_sockaddr_unit.c > artifacts/udp-final-audit/expected-unit-format.c
-          fi
+      - run: bash Build/build.sh checks
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: ${{ always() && steps.build.outputs.artifact_path != '' }}
+        if: always()
         with:
-          name: UDP-final-audit-${{ runner.os }}
-          path: ${{ steps.build.outputs.artifact_path }}
-          retention-days: 30
+          name: checks-${{ matrix.os }}
+          path: artifacts/
+
+  product:
+    runs-on: xcode-27
+    timeout-minutes: 35
+    outputs:
+      ui: ${{ steps.ui.outputs.names }}
+    steps:
+      - *checkout
+      - run: bash Build/build.sh product
+      - name: Keep the framework and the archived app with their permissions
+        run: tar -czf product.tar.gz .build/*/HevSocks5Server.xcframework .build/*/Socks5.xcarchive .build/*/source.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: product
+          path: product.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: product-logs
+          path: artifacts/
+      - id: ui
+        run: echo "names=$(python3 Build/ui_tests.py --list)" >> "$GITHUB_OUTPUT"
+
+  ui:
+    needs: product
+    if: needs.product.outputs.ui != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(needs.product.outputs.ui) }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - &product
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: product
+      - run: tar -xzf product.tar.gz && rm product.tar.gz
+      - run: python3 Build/ui_tests.py "${{ matrix.name }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ui-${{ matrix.name }}
+          path: |
+            artifacts/
+            !artifacts/**/UI.xcresult/**
+
+  ipa:
+    needs: [checks, product, ui]
+    if: inputs.ipa && !failure() && !cancelled()
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *product
+      - run: tar -xzf product.tar.gz && rm product.tar.gz
+      - run: bash Build/build.sh ipa
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Socks5-unsigned
+          path: artifacts/

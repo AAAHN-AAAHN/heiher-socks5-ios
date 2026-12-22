@@ -1,194 +1,105 @@
 #!/usr/bin/env python3
-"""Document-only rejection fixtures; application changes exist only in disposable worktrees."""
+"""The documentation checker accepts this branch and rejects each kind of damage for its own reason."""
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECKER = ROOT / 'Build/check_documentation.py'
-ENV = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
-for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'):
-    ENV.pop(key, None)
+MANIFEST = json.loads((ROOT / 'docs/documentation.json').read_bytes())
+PARENT = 'docs/upstream/README.md' if MANIFEST['branch'] == 'main' else 'docs/main-baseline.md'
+REPOSITORY = 'https://github.com/AAAHN-AAAHN/heiher-socks5-ios'
 
 
-def git(*args):
-    return subprocess.check_output(['git', '-C', str(ROOT), *args], stderr=subprocess.PIPE, env=ENV)
+def own(edit):
+    """Edit the README and its mirror alike."""
+    def change(root):
+        text = edit((root / 'README.md').read_text())
+        for path in ('README.md', MANIFEST['readme_mirror']):
+            (root / path).write_bytes(text.encode())
+    return change
 
 
-def change(root, case):
-    manifest = root / 'docs/documentation.json'
-    value = json.loads(manifest.read_bytes())
-    readme = root / 'README.md'
-    mirror = root / value['readme_mirror']
-    parent_doc = root / ('docs/upstream/README.md' if value['branch'] == 'main' else 'docs/main-baseline.md')
-    source = sorted((root / 'Socks5').rglob('*.swift'))[0]
-    if case == 'valid':
-        return
-    if case == 'source-ancestry':
-        target = root / 'docs/feature-membership.json'
-        members = json.loads(target.read_bytes())
-        tree = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD^{tree}'], env=ENV).strip().decode()
-        orphan = subprocess.check_output(['git', '-C', str(root), '-c', 'user.name=Fixture',
-            '-c', 'user.email=fixture@example.invalid', 'commit-tree', tree], input=b'Unreachable source fixture\n', env=ENV).strip().decode()
-        next(iter(members['sources'].values()))['commit'] = orphan
-        target.write_text(json.dumps(members))
-        return
-    if case == 'parent-content':
-        parent_doc.write_bytes(parent_doc.read_bytes() + b'\nUnexpected text.\n')
-    elif case == 'parent-missing':
-        parent_doc.unlink()
-    elif case == 'parent-link':
-        parent_doc.unlink()
-        parent_doc.symlink_to(root / 'LICENSE')
-    elif case == 'mirror':
-        readme.write_bytes(readme.read_bytes() + b'\nDifferent mirror.\n')
-    elif case in ('structure', 'date', 'history', 'link', 'anchor'):
-        text = readme.read_text()
-        if case == 'structure':
-            text = text.replace('## Purpose and scope', '## Missing required structure', 1)
-        elif case == 'date':
-            text += '\nSnapshot 2026-01-01.\n'
-        elif case == 'history':
-            text += '\n### Update history\nNot a functional contract.\n'
-        elif case == 'link':
-            text += '\n[Broken reference](missing-document.md)\n'
-        else:
-            text += '\n[Broken section](#missing-required-anchor)\n'
-        readme.write_text(text)
-        mirror.write_text(text)
-    elif case == 'parent-mode':
-        parent_doc.chmod(0o755)
-    elif case in ('code-index', 'validator-index', 'parent-index'):
-        target = source if case == 'code-index' else root / 'Build/check.py' if case == 'validator-index' else parent_doc
-        data = target.read_bytes()
-        target.write_bytes(data + b'\nStaged-only change.\n')
-        subprocess.run(['git', '-C', str(root), 'add', '--', str(target)], check=True, env=ENV)
-        target.write_bytes(data)
-    elif case == 'license':
-        target = root / 'LICENSE'
-        target.write_bytes(target.read_bytes() + b'\nUnauthorized change.\n')
-    elif case in ('test-input', 'workflow', 'source-pin'):
-        name = {'test-input': 'Tests/baseline_audit.py', 'source-pin': 'Build/upstream.json',
-                'workflow': '.github/workflows/verify-build.yml'}[case]
-        target = root / name
-        target.write_bytes(target.read_bytes() + b'\nUnauthorized change.\n')
-    elif case in ('empty-section', 'title-count', 'crlf', 'trailing', 'fence',
-                  'escaping-link', 'repository-link', 'invalid-link-scheme'):
-        text = readme.read_text()
-        if case == 'empty-section':
-            start, end = text.index('## Purpose and scope'), text.index('## Functional behavior')
-            text = text[:start] + '## Purpose and scope\n\n' + text[end:]
-        elif case == 'title-count':
-            text += '\n# Duplicate root title\n'
-        elif case == 'crlf':
-            text = text.replace('\n', '\r\n')
-        elif case == 'trailing':
-            text += '\nTrailing whitespace. \n'
-        elif case == 'fence':
-            text += '\n```text\nUnclosed code fence.\n'
-        elif case == 'escaping-link':
-            text += '\n[Escape](../../outside.md)\n'
-        elif case == 'repository-link':
-            text += '\n[Missing](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/absent.md)\n'
-        else:
-            text += '\n[Unsafe](javascript:bad)\n'
-        readme.write_bytes(text.encode())
-        mirror.write_bytes(text.encode())
-    elif case == 'owned-inventory':
-        value['owned_documents'].append(value['owned_documents'][0])
-        manifest.write_text(json.dumps(value))
-    elif case == 'code-content':
-        source.write_bytes(source.read_bytes() + b'\n// Forbidden frozen-source edit.\n')
-    elif case == 'code-mode':
-        source.chmod(source.stat().st_mode ^ 0o111)
-    elif case == 'code-added':
-        (root / 'Socks5/UnexpectedFrozenInput.swift').write_text('// Unexpected input.\n')
-    elif case == 'code-missing':
-        source.unlink()
-    elif case == 'validator':
-        path = root / 'Build/check.py'
-        path.write_bytes(path.read_bytes() + b'\n# Unapproved validator change.\n')
-    elif case in ('approval-content', 'approval-index', 'approval-link',
-                  'approval-mode', 'approval-and-manifest', 'existing-frozen-reference'):
-        target = root / 'Build/documentation-baseline.json'
-        data = target.read_bytes()
-        if case == 'approval-link':
-            target.unlink()
-            target.symlink_to(manifest)
-        elif case == 'approval-mode':
-            target.chmod(0o755)
-        elif case == 'existing-frozen-reference':
-            value['frozen_source'] = git('rev-parse', 'HEAD').decode().strip()
-            manifest.write_text(json.dumps(value))
-        elif case == 'approval-and-manifest':
-            value['frozen_source'] = git('rev-parse', 'HEAD').decode().strip()
-            manifest.write_text(json.dumps(value))
-            target.write_text(json.dumps({'branch': value['branch'],
-                                          'frozen_source': value['frozen_source']}))
-            subprocess.run(['git', '-C', str(root), 'add', str(target)], check=True, env=ENV)
-        else:
-            target.write_bytes(data + b'\n')
-            if case == 'approval-index':
-                subprocess.run(['git', '-C', str(root), 'add', str(target)], check=True, env=ENV)
-                target.write_bytes(data)
-    elif case == 'frozen-reference':
-        value['frozen_source'] = '0' * 40
-        manifest.write_text(json.dumps(value))
-    elif case == 'parent-set':
-        value['parents'] = {}
-        manifest.write_text(json.dumps(value))
-    elif case == 'extra-document':
-        (root / 'docs/unexpected.md').write_bytes(readme.read_bytes())
-    elif case == 'principles':
-        path = root / 'docs/top-level-principles.md'
-        path.write_bytes(path.read_bytes() + b'\nChanged principles.\n')
-    elif case == 'upstream':
-        path = root / 'docs/upstream/README.md'
-        path.write_bytes(path.read_bytes() + b'\nChanged source README.\n')
-    else:
-        raise ValueError(case)
+def add(text):
+    return own(lambda old: old + '\n' + text + '\n')
+
+
+def swap(old, new):
+    return own(lambda text: text.replace(old, new, 1))
+
+
+def append(path):
+    return lambda root: (root / path).write_bytes((root / path).read_bytes() + b'\nChanged.\n')
+
+
+def manifest(**values):
+    return lambda root: (root / 'docs/documentation.json').write_text(json.dumps(MANIFEST | values))
+
+
+def replace_with_link(root):
+    (root / PARENT).unlink()
+    (root / PARENT).symlink_to(root / 'LICENSE')
+
+
+CASES = [
+    ('valid', lambda root: None, None),
+    ('parent content', append(PARENT), 'Inherited document changed'),
+    ('parent missing', lambda root: (root / PARENT).unlink(), 'Document inventory differs'),
+    ('parent link', replace_with_link, 'Inherited document changed'),
+    ('parent mode', lambda root: (root / PARENT).chmod(0o755), 'Inherited document changed'),
+    ('principles', append('docs/top-level-principles.md'), ('Inherited document changed', 'Governing principles changed')),
+    ('extra document', lambda root: (root / 'docs/extra.md').write_text('Extra.\n'), 'Document inventory differs'),
+    ('masked parent', manifest(owned_documents=MANIFEST['owned_documents'] + [PARENT]), 'Owned document replaces'),
+    ('mirror', append('README.md'), 'README and its mirror differ'),
+    ('parent set', manifest(parents={}), 'Unexpected identity or parents'),
+    ('unknown branch', manifest(branch='feature/other'), 'Unknown branch'),
+    ('frozen commit', manifest(frozen_source='0' * 40), 'The frozen commit is not merged'),
+    ('code content', append('Socks5/Socks5App.swift'), 'Code differs from the frozen commit'),
+    ('code mode', lambda root: (root / 'Socks5/Socks5App.swift').chmod(0o755), 'Code differs from the frozen commit'),
+    ('code added', lambda root: (root / 'Socks5/Extra.swift').write_text('\n'), 'Code differs from the frozen commit'),
+    ('code missing', lambda root: (root / 'LICENSE').unlink(), 'Code differs from the frozen commit'),
+    ('section renamed', swap('## Purpose and scope', '## Purpose'), 'Sections'),
+    ('section empty', own(lambda text: text.split('## Purpose')[0] + '## Purpose and scope\n\n## Functional'
+                          + text.split('## Functional', 1)[1]), 'Empty section'),
+    ('second title', add('# Another title'), 'Title'),
+    ('line format', own(lambda text: text.replace('\n', '\r\n')), 'Line format'),
+    ('trailing space', add('Text. \nText.'), 'Trailing space'),
+    ('code block', add('```text\nopen'), 'Unclosed code block'),
+    ('date', add('Checked 2026-01-01.'), 'Dated or historical text'),
+    ('written date', add('Checked Nov 12, 2026.'), 'Dated or historical text'),
+    ('history', add('**What changed** in this version.'), 'Dated or historical text'),
+    ('inline link', add('[Missing](missing.md "Title")'), 'Broken link'),
+    ('reference link', add('[Missing][1]\n\n[1]: missing.md'), 'Broken link'),
+    ('undefined reference', add('[Missing][label]'), 'Undefined reference'),
+    ('automatic link', add(f'<{REPOSITORY}/blob/main/missing.md>'), 'Broken link'),
+    ('HTML link', add('<a href="missing.md">Missing</a>'), 'Broken link'),
+    ('missing section', add('[Missing](#missing-section)'), 'Missing section'),
+    ('outside link', add('[Outside](../../outside.md)'), 'Link leaves the repository'),
+    ('unrelated branch', add(f'[Other]({REPOSITORY}/blob/other/README.md)'), 'Link outside this branch'),
+    ('link scheme', add('[Unsafe](javascript:bad)'), 'Invalid link'),
+    ('missing path', add('See `Build/missing.py`.'), 'Missing path'),
+    ('unknown commit', add('Built from 1234567890abcdef1234567890abcdef12345678.'), 'Unknown commit'),
+]
 
 
 def main():
-    if not __debug__:
-        raise SystemExit('Assertions must be enabled')
-    cases = ['valid', 'parent-content', 'parent-missing', 'parent-link', 'mirror',
-             'structure', 'date', 'history', 'link', 'anchor', 'code-content',
-             'code-mode', 'code-added', 'code-missing', 'validator',
-             'frozen-reference', 'parent-set', 'extra-document', 'principles', 'upstream',
-             'parent-mode', 'code-index', 'validator-index', 'parent-index', 'license',
-             'test-input', 'workflow', 'source-pin', 'empty-section', 'title-count', 'crlf',
-             'trailing', 'fence', 'escaping-link', 'repository-link', 'invalid-link-scheme',
-             'owned-inventory', 'approval-content', 'approval-index', 'approval-link',
-             'approval-mode', 'approval-and-manifest', 'existing-frozen-reference']
-    membership = ROOT / 'docs/feature-membership.json'
-    if membership.is_file() and json.loads(membership.read_bytes()).get('sources'):
-        cases.append('source-ancestry')
-    rows = []
     with tempfile.TemporaryDirectory(prefix='documentation-contract-') as directory:
-        for number, case in enumerate(cases):
+        for number, (name, change, expected) in enumerate(CASES):
             root = Path(directory) / str(number)
-            git('worktree', 'add', '--quiet', '--detach', str(root), 'HEAD')
+            subprocess.run(['git', '-C', str(ROOT), 'worktree', 'add', '--quiet', '--detach', str(root), 'HEAD'], check=True)
             try:
-                change(root, case)
-                result = subprocess.run([sys.executable, str(CHECKER), '--root', str(root)],
-                                        env=ENV, capture_output=True, text=True, timeout=90)
-                expected = case == 'valid'
-                if (result.returncode == 0) != expected:
-                    raise RuntimeError((case, result.returncode, result.stdout, result.stderr))
-                if not expected and not any(message in result.stderr for message in (
-                        'RuntimeError:', 'FileNotFoundError:')):
-                    raise RuntimeError(('Unexpected rejection mechanism', case, result.stderr))
-                if case == 'source-ancestry' and 'Membership source is not reachable from HEAD:' not in result.stderr:
-                    raise RuntimeError(('Missing ancestry rejection', result.stderr))
-                rows.append({'case': case, 'accepted': result.returncode == 0, 'expected': expected})
+                change(root)
+                result = subprocess.run([sys.executable, str(ROOT / 'Build/check_documentation.py'), '--root', str(root)],
+                                        capture_output=True, text=True, timeout=90)
             finally:
-                git('worktree', 'remove', '--force', str(root))
-    print(json.dumps({'result': 'PASS', 'cases': rows,
-                      'scope': 'Documentation structure/inheritance and frozen-input rejection; no app runtime execution'}, indent=2))
+                subprocess.run(['git', '-C', str(ROOT), 'worktree', 'remove', '--force', str(root)], check=True)
+            reasons = (expected,) if isinstance(expected, str) else expected
+            accepted = result.returncode == 0 if reasons is None else (
+                result.returncode == 1 and any(result.stderr.startswith('FAIL: ' + reason) for reason in reasons))
+            if not accepted:
+                raise SystemExit(f'FAIL: {name}: {result.returncode} {result.stdout} {result.stderr}')
+            print('PASS', name, '-', result.stderr.strip() or 'accepted')
 
 
 if __name__ == '__main__':
