@@ -20,6 +20,8 @@ PRODUCT = ('BackgroundKeepAlive', 'LoopAudioService', 'PlaybackProgressMonitor',
 TESTS = ('AudioEndpointBoundaryTests', 'AudioEndpointMocks', 'AudioTestSupport', 'FacadeBoundaryTests',
          'FacadePlatformMocks', 'LeaseLifecycleTests', 'LoopAudioServiceTests', 'PlaybackProgressTests')
 CASE_LIMIT = 120  # Seconds. Every case has shorter limits of its own.
+# On Linux one build also reports data races, which the compiler cannot see in the unchecked types.
+BUILDS = (('-Onone', '-sanitize=thread') if sys.platform == 'linux' else ('-Onone',), ('-O',))
 
 # The case and marker that notice a missing protection, its file, its code and the code without it.
 PROTECTIONS = (
@@ -113,7 +115,7 @@ def test_source(name, _):
     return text
 
 
-def build(folder, optimization, weakened=False):
+def build(folder, flags, weakened=False):
     """Compile product and tests into one executable."""
     folder.mkdir(parents=True, exist_ok=True)
     paths = []
@@ -124,10 +126,10 @@ def build(folder, optimization, weakened=False):
             paths.append(path)
     executable = folder / 'audio-tests'
     command = ['swiftc', '-swift-version', '5', '-strict-concurrency=complete', '-warnings-as-errors',
-               '-parse-as-library', optimization, *paths, '-o', executable]
+               '-parse-as-library', *flags, *paths, '-o', executable]
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode:
-        raise SystemExit('FAIL: compile ' + optimization + '\n' + result.stdout + result.stderr)
+        raise SystemExit('FAIL: compile ' + ' '.join(flags) + '\n' + result.stdout + result.stderr)
     return executable
 
 
@@ -153,8 +155,8 @@ def main():
     options = parser.parse_args()
     failures = runs = 0
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
-        for optimization in ('-Onone', '-O'):
-            executable = build(options.out / optimization.strip('-'), optimization)
+        for flags in BUILDS:
+            executable = build(options.out / flags[0].strip('-'), flags)
             cases = subprocess.run([executable], capture_output=True, text=True, check=True).stdout.splitlines()
             if not root_view():
                 cases = [case for case in cases if not case.startswith('facade/root-')]
@@ -167,10 +169,10 @@ def main():
                 runs += 1
                 if problem:
                     failures += 1
-                    print('FAIL:', optimization, case, '-', problem, flush=True)
-            print(optimization, len(cases), 'cases,', options.repeat, 'runs each', flush=True)
+                    print('FAIL:', *flags, case, '-', problem, flush=True)
+            print(*flags, len(cases), 'cases,', options.repeat, 'runs each', flush=True)
         if not options.only:
-            executable = build(options.out / 'weakened', '-Onone', weakened=True)
+            executable = build(options.out / 'weakened', ('-Onone',), weakened=True)
             tests = [case + ' ' + str(number) for number, (case, *_) in enumerate(PROTECTIONS)]
             for problem, (case, marker, _, code, _) in zip(pool.map(lambda case: run_case(executable, case), tests), PROTECTIONS):
                 runs += 1
