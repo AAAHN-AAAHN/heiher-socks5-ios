@@ -59,7 +59,7 @@ A document without Echo settings gets their defaults, Off. Echo settings with a 
 
 `SettingsStore` runs on the main actor and is the only owner of the values. Views change them through `binding(_:)` and `set(_:_:)`. All file work runs on one serial queue, one operation at a time: loading, a save, or an import. While a save runs, only the latest values wait behind it. The end of a save updates what is known to be on the disk and never the current values.
 
-`loadState` is loading, ready or failed. Until it is ready, `set(_:_:)` accepts only switches and the tab, because On, Off and a tab mean the same whatever the file contains. They are merged into the loaded values. Texts and groups of values are refused, since they would carry the defaults from the screen. `retryLoad()` leaves the failed state, and so does a successful import.
+`loadState` is loading, ready or failed. Until it is ready, `lockReason` is the text that a view shows with its locked inputs, and `set(_:_:)` accepts only switches and the tab, because On, Off and a tab mean the same whatever the file contains. They are merged into the loaded values. Texts and groups of values are refused, since they would carry the defaults from the screen. `retryLoad()` leaves the failed state, and so does a successful import.
 
 Every accepted choice, load and import gets a new number, and `change` names its number and its origin: a person, the file, or an import. Three more of these marks belong to the services, for audio, location and the server. The root compares the mark of the server with the last one it has applied. A new mark from the file or from an import is a request to start, an edit is not; server control needs exactly this distinction. A root can also tell a repeated choice from the notification of one that it has already applied.
 
@@ -105,5 +105,5 @@ No test transfers a file through the system dialogs or a cloud provider, or cove
 ## Related documents
 
 - [Server control](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/feature/server-control/docs/features/server-control.md)
-- [Build and validation](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md)
+- [Build and verification](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md)
 - [Documentation rules](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/documentation.md)
