@@ -102,9 +102,9 @@ def project(folder, tests, bundle):
 def simulator():
     """A new device; it boots while the app is compiled."""
     runtimes = json.loads(output('xcrun', 'simctl', 'list', 'runtimes', '--json'))['runtimes']
-    runtime = [item for item in runtimes if item['isAvailable'] and item['name'].startswith('iOS 27')][-1]
-    kinds = json.loads(output('xcrun', 'simctl', 'list', 'devicetypes', '--json'))['devicetypes']
-    kind = next(item for item in kinds if item['name'] == 'iPhone 16')
+    # An image can also contain runtimes that only a single new device supports.
+    runtime, kind = [(item, kind) for item in runtimes if item['isAvailable'] and item['name'].startswith('iOS 27')
+                     for kind in item['supportedDeviceTypes'] if kind['name'] == 'iPhone 16'][-1]
     device = output('xcrun', 'simctl', 'create', 'Socks5 UI tests', kind['identifier'], runtime['identifier'])
     print(f'{kind["name"]}, {runtime["name"]} ({runtime["buildversion"]}), {output("xcodebuild", "-version")}', flush=True)
     try:
