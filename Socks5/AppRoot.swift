@@ -7,6 +7,7 @@ struct AppRoot: View {
     /// The Start/Stop choice that the server has received. It outlives the window, so that
     /// a new window does not repeat a restored Start.
     @Binding var appliedChoice: SettingsStore.Change?
+    @State private var message: String?
     @Environment(\.scenePhase) private var scenePhase
 
     private var selectedTab: Binding<AppSettings.Tab> {
@@ -40,10 +41,11 @@ struct AppRoot: View {
             }
                 .tabItem { Label("Server", systemImage: "network") }
                 .tag(AppSettings.Tab.server)
-            SettingsView(settings: settings)
+            SettingsView(settings: settings, message: $message)
                 .tabItem { Label("Settings", systemImage: "square.and.arrow.up") }
                 .tag(AppSettings.Tab.settings)
         }
+        .settingsAlert($message)
         .onChange(of: settings.change, initial: true) { _, _ in applySettings() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { settings.retryLoad() } }
     }

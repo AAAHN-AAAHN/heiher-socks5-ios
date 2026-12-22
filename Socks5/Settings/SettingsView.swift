@@ -30,14 +30,24 @@ struct SettingsNotice: View {
     }
 }
 
+extension View {
+    /// The outcome of the latest file operation, shown on whichever tab is open.
+    func settingsAlert(_ message: Binding<String?>) -> some View {
+        alert("Settings", isPresented: Binding(get: { message.wrappedValue != nil },
+                                               set: { if !$0 { message.wrappedValue = nil } })) {
+            Button("OK") { message.wrappedValue = nil }
+        } message: { Text(message.wrappedValue ?? "") }
+    }
+}
+
 @MainActor
 struct SettingsView: View {
     @ObservedObject var settings: SettingsStore
+    @Binding var message: String?
     @State private var importing = false
     @State private var exporting = false
     @State private var preparingExport = false
     @State private var document = SettingsDocument(data: Data())
-    @State private var message: String?
     @State private var fileRequest: UUID?
     @State private var exportRequest: UUID?
 
@@ -86,6 +96,9 @@ struct SettingsView: View {
                     Text("Enabled services resume when you open the app. iOS does not let the app relaunch itself after termination.")
                 }
                 .font(.footnote)
+                if settings.isImporting {
+                    Section { Text("Importing settings...") }
+                }
                 if let error = settings.errorMessage {
                     Section("Storage error") {
                         Text(error)
@@ -115,7 +128,6 @@ struct SettingsView: View {
                 let request = beginFileRequest()
                 Task { @MainActor in
                     do { try await settings.importFile(result.get()) }
-                    catch is CancellationError { }
                     catch {
                         if fileRequest == request { message = error.localizedDescription }
                     }
@@ -126,9 +138,6 @@ struct SettingsView: View {
                 guard let request, fileRequest == request else { return }
                 if case .failure(let error) = result { message = error.localizedDescription }
             }
-            .alert("Settings", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-                Button("OK") { message = nil }
-            } message: { Text(message ?? "") }
         }
     }
 }

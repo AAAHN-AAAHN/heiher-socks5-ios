@@ -28,6 +28,7 @@ final class SettingsStore: @MainActor ObservableObject {
     private(set) var audioChange = Change(revision: 0, origin: .load)
     private(set) var locationChange = Change(revision: 0, origin: .load)
     private(set) var serverRunningChange = Change(revision: 0, origin: .load)
+    var isImporting: Bool { pendingImport != nil || activeImport != nil }
 
     struct Storage: Sendable {
         var read: @Sendable (URL) throws -> Data = { try SettingsStore.read($0) }
@@ -36,6 +37,7 @@ final class SettingsStore: @MainActor ObservableObject {
     }
     private struct Import: Sendable {
         let file: URL
+        let tab: AppSettings.Tab
         let cancellation = Cancellation()
         let receipt: CheckedContinuation<Void, Error>
     }
@@ -46,7 +48,7 @@ final class SettingsStore: @MainActor ObservableObject {
         func cancel() { lock.lock(); cancelled = true; lock.unlock() }
         func check() throws {
             lock.lock(); let stopped = cancelled; lock.unlock()
-            if stopped { throw CancellationError() }
+            if stopped { throw SettingsError.superseded }
         }
     }
     /// UserDefaults is thread-safe. This immutable reference is only used by the
@@ -101,16 +103,17 @@ final class SettingsStore: @MainActor ObservableObject {
         let audio: Change
         let location: Change
         let serverRunning: Change
+        let importing: Bool
     }
     private var lastPublished = ViewState(value: AppSettings(), error: nil, load: .loading,
         pending: false, change: Change(revision: 0, origin: .load),
         audio: Change(revision: 0, origin: .load), location: Change(revision: 0, origin: .load),
-        serverRunning: Change(revision: 0, origin: .load))
+        serverRunning: Change(revision: 0, origin: .load), importing: false)
 
     private func publishChanges() {
         let next = ViewState(value: value, error: errorMessage, load: loadState,
             pending: savePending, change: change, audio: audioChange, location: locationChange,
-            serverRunning: serverRunningChange)
+            serverRunning: serverRunningChange, importing: isImporting)
         guard next != lastPublished else { return }
         lastPublished = next
         objectWillChange.send()
@@ -132,8 +135,8 @@ final class SettingsStore: @MainActor ObservableObject {
     /// whatever the saved value is. A text or a group would carry the defaults shown meanwhile.
     func set<Value>(_ path: WritableKeyPath<AppSettings, Value>, _ newValue: Value) {
         guard loadState == .ready || newValue is Bool || newValue is AppSettings.Tab else { return }
-        // Even an unchanged explicit Off invalidates a delayed import.
-        supersedeImports()
+        // Even an unchanged explicit Off invalidates a delayed import. A tab does not.
+        if path != \AppSettings.selectedTab { supersedeImports() }
         var next = value
         next[keyPath: path] = newValue
         value = next
@@ -173,7 +176,7 @@ final class SettingsStore: @MainActor ObservableObject {
     func importFile(_ url: URL) async throws {
         try await withCheckedThrowingContinuation { (receipt: CheckedContinuation<Void, Error>) in
             supersedeImports()
-            pendingImport = Import(file: url, receipt: receipt)
+            pendingImport = Import(file: url, tab: value.selectedTab, receipt: receipt)
             pump()
         }
     }
@@ -189,7 +192,7 @@ final class SettingsStore: @MainActor ObservableObject {
         activeImport?.cancellation.cancel()
         if let old = pendingImport {
             pendingImport = nil
-            old.receipt.resume(throwing: CancellationError())
+            old.receipt.resume(throwing: SettingsError.superseded)
         }
     }
 
@@ -317,13 +320,16 @@ final class SettingsStore: @MainActor ObservableObject {
             if rejection == nil {
                 // This is the import's linearization point. A subsequent edit may
                 // supersede it, but no later completion can republish this snapshot.
+                var next = prepared.value
+                // A tab opened during the import is newer than the one in the file.
+                if value.selectedTab != request.tab { next.selectedTab = value.selectedTab }
                 durable = prepared.value
-                pending = nil
+                pending = next == durable ? nil : next
                 earlyEdits.removeAll()
-                savePending = false
+                savePending = pending != nil
                 storageFailure = nil
                 errorMessage = nil
-                value = prepared.value
+                value = next
                 revision += 1
                 change = Change(revision: revision, origin: .imported)
                 markIntent(\AppSettings.self)

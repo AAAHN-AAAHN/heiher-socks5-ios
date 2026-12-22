@@ -63,6 +63,8 @@ struct AppSettings: Codable, Equatable, Sendable {
 
 enum SettingsError: LocalizedError {
     case invalid(String)
+    static let superseded = invalid("The import was cancelled because another setting was changed. " +
+        "Import the file again to apply it.")
     var errorDescription: String? {
         switch self { case .invalid(let message): return message }
     }
