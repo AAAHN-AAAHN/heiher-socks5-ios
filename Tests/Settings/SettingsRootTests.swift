@@ -55,6 +55,13 @@ import Foundation
         return url
     }
 
+    /// The Server tab as the last one, with the saved values in its fields.
+    static func form(_ window: AppWindow) async {
+        await window.expect("the loaded settings") {
+            window.texts.contains("Listen Port:") && window.field("Listen Port").enabled
+        }
+    }
+
     static func stop(_ window: AppWindow) async {
         if window.texts.contains("OK") { await window.press("OK") }
         await window.press("Server")
@@ -79,7 +86,7 @@ import Foundation
 
         process = AppProcess(Socks5App())
         window = AppWindow(process)
-        await window.expect("the loaded settings") { window.field("Listen Port").enabled }
+        await form(window)
         await window.settle(50)
         check(EngineProbe.starts == starts + 1 && window.texts.contains("Stopped") && !window.button("Stop").enabled)
         check(window.field("Listen Port").text.wrappedValue == "20001")
@@ -110,7 +117,7 @@ import Foundation
     static func editsAfterAFailedStart() async throws {
         let starts = EngineProbe.starts
         let window = AppWindow(try launch(settings(port: 20003, running: false).encoded()))
-        await window.expect("the loaded settings") { window.field("Listen Port").enabled }
+        await form(window)
         await window.replace("Listen Port", with: "99999")
         await window.press("Start")
         let refusal = "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535."
@@ -164,9 +171,14 @@ import Foundation
     }
 
     static func tabs() async throws {
-        for (tab, screen) in [(AppSettings.Tab.settings, "Import JSON"), (.server, "Listen Port:"), (.statistics, "Listen Port:"),
-                              (.background, "Listen Port:")] {
+        let screens: [(AppSettings.Tab, name: String, text: String)] = [
+            (.settings, "Settings", "Import JSON"), (.server, "Server", "Listen Port:"),
+            (.statistics, "Statistics", "Total"), (.background, "Background", "Loop silent WAV")]
+        for (tab, name, text) in screens {
             let window = AppWindow(try launch(settings(port: 20009, running: false, tab: tab).encoded()))
+            await window.enter(.active)
+            // The tab of a feature that this app does not have opens the server.
+            let screen = window.texts.contains(name) ? text : "Listen Port:"
             await window.expect("the last tab") {
                 window.texts.contains(screen) && !window.texts.contains("Loading saved settings...")
             }
@@ -174,7 +186,7 @@ import Foundation
             await window.press(tab == .settings ? "Server" : "Settings")
             await window.expect("the saved tab") { (try? saved.selectedTab) == (tab == .settings ? .server : .settings) }
         }
-        print("PASS: the last tab opens again; a tab of another feature opens the server")
+        print("PASS: the last tab opens again; a tab that this app does not have opens the server")
     }
 
     /// Holds the chosen file like a provider that has to download it.
@@ -225,6 +237,7 @@ import Foundation
         try newFolder()
         check(mkfifo(file.path, 0o600) == 0)
         let window = AppWindow(AppProcess(Socks5App()))
+        await window.press("Server")
         await window.settle(50)
         check(window.texts.contains("Loading saved settings..."))
         for field in ["Workers", "Listen Address", "Auth Password"] {
@@ -248,6 +261,7 @@ import Foundation
         for recovery in ["activation", "button", "import"] {
             let window = AppWindow(try launch(broken))
             func notice() -> String { window.texts.first { $0.hasPrefix("Settings could not be loaded: ") } ?? "" }
+            await window.press("Server")
             await window.expect("the reason") { notice().contains("The saved file is unchanged") }
             check(!window.field("Workers").enabled && !window.button("Start").enabled && !window.button("Stop").enabled)
             await window.press("Settings")
@@ -359,7 +373,7 @@ import Foundation
 
     static func failedSave() async throws {
         let window = AppWindow(try launch(settings(port: 20017, running: false).encoded()))
-        await window.expect("the loaded settings") { window.field("Workers").enabled }
+        await form(window)
         try FileManager.default.removeItem(at: file)
         try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
         await window.press("Start")
