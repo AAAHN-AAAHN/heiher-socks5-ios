@@ -18,7 +18,7 @@ final class AsyncAudioUITests: XCTestCase {
             XCTAssertTrue(setting.waitForExistence(timeout: 10), "\(name) is missing")
             // A stored On may be applied a moment after the launch.
             if wait(setting, "value == '1'", timeout: 2) { setting.tap() }
-            XCTAssertEqual(setting.value as? String, "0", name)
+            expectValue("0", of: setting)
         }
         expect("Off", app)
         return app
@@ -40,6 +40,10 @@ final class AsyncAudioUITests: XCTestCase {
         XCTAssertTrue(state.waitForExistence(timeout: 10), "The audio state is missing", line: line)
         if !wait(state, "label == '\(text)'", timeout: 10) { XCTFail("Audio shows \(state.label), not \(text)", line: line) }
     }
+    /// A tap returns before the app has to have handled it.
+    @MainActor private func expectValue(_ value: String, of setting: XCUIElement, line: UInt = #line) {
+        XCTAssertTrue(wait(setting, "value == '\(value)'", timeout: 10), "The switch does not show \(value)", line: line)
+    }
     @MainActor private func screenshot(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
@@ -51,10 +55,10 @@ final class AsyncAudioUITests: XCTestCase {
         let app = launch(), audio = toggle("Loop silent WAV", app)
         for _ in 0..<3 {
             audio.tap()
-            XCTAssertEqual(audio.value as? String, "1")
+            expectValue("1", of: audio)
             expect(playing, app)
             audio.tap()
-            XCTAssertEqual(audio.value as? String, "0")
+            expectValue("0", of: audio)
             expect("Off", app)
         }
         audio.tap()
@@ -68,10 +72,10 @@ final class AsyncAudioUITests: XCTestCase {
     @MainActor func testLastOfManyChoicesHolds() {
         let app = launch(), audio = toggle("Loop silent WAV", app)
         for _ in 0..<5 { audio.tap() }
-        XCTAssertEqual(audio.value as? String, "1")
+        expectValue("1", of: audio)
         expect(playing, app)
         for _ in 0..<5 { audio.tap() }
-        XCTAssertEqual(audio.value as? String, "0")
+        expectValue("0", of: audio)
         open("Server", app)
         open("Background", app)
         XCTAssertEqual(audio.value as? String, "0")
