@@ -77,7 +77,7 @@ Audio needs one player, one timer and the 844 bytes of the WAV file, which is re
 
 The position of a loop of 50 ms looks the same at checks 0.5 seconds apart. If it has not changed for 3 seconds, the monitor therefore takes a group of four samples at 0, 17, 48 and 91 ms, at most one group per 3 seconds. It suspects a stop only after two groups in a row in which playback that reports its position continuously or once per I/O buffer must have moved. If an I/O buffer holds a whole number of loops, for example exactly 50 or 100 ms, a standing position proves nothing and the monitor makes no claim.
 
-A rebuild of the player after such a suspicion is implemented, once per stop and at least 30 seconds apart, but switched off by `speculativeRecoveryCertified`. It may be switched on only after its accuracy and false alarms have been checked on a real iPhone. That check is not executed. Every other recovery is independent of it.
+A rebuild of the player after such a suspicion is implemented, once per stop and at least 30 seconds apart, but switched off by `speculativeRecoveryCertified`. It may be switched on only after its accuracy and false alarms have been checked on a real iPhone. Every other recovery is independent of it.
 
 Echo works on one serial queue with one timer that is armed only for the next due step. While Echo is Off, the input is refused or the server is stopped, no timer is armed. There are at most two TCP and two UDP sockets, one pair for each address family in use, and only buffers of fixed size. Reading replies yields to a due round after 64 datagrams.
 
@@ -87,17 +87,25 @@ The app's server ends an association after 60 seconds without a datagram. Rounds
 
 ## Verification contract
 
-`python3 Tests/Background/run_checks.py --core ENGINE --out DIR` runs all host tests of this branch; `check_audio.py --out DIR` runs only those for audio and location. It compiles the production files with stand-ins for the Apple frameworks. Every case has its own process and runs with and without optimization, those that reach the audio session also with the API before iOS 27. On Linux the build without optimization also reports data races. The cases cover the table above, Off and blocked calls at every audio call, overlapping and flooding signals, execution time in both kinds of process, position checks for all usual buffer lengths, permission changes, the order of choices and their storage, and random sequences. A last pass removes one protection at a time, and the named test has to notice it.
+| Environment | State |
+| --- | --- |
+| Minimum system | iOS 17.2 |
+| Target system | iPhone with iOS 27 through SideStore or LiveContainer |
+| Build | Xcode 27 with the iOS 27 SDK |
+| Executed | Host tests on Linux and macOS, the app in an iOS 27 iPhone Simulator |
+| Not executed | A device, SideStore, LiveContainer in either mode, iPad, cellular networks, energy use, the accuracy check for the rebuild after a suspicion |
+
+No test therefore shows how a device treats the app in the background: during calls, Siri, other audio apps, route changes and a locked screen, or over hours.
+
+`python3 Tests/Background/check_audio.py --out DIR` runs the host tests for audio and location. It compiles the production files with stand-ins for the Apple frameworks. Every case has its own process and runs with and without optimization, those that reach the audio session also with the API before iOS 27. On Linux the build without optimization also reports data races. The cases cover the table of Functional behavior, Off and blocked calls at every audio call, overlapping and flooding signals, execution time in both kinds of process, position checks for all usual buffer lengths, permission changes, the order of choices and their storage, and random sequences. A last pass removes one protection at a time, and the named test has to notice it.
 
 On macOS, `check_audio_sdk.sh` checks the audio and location code against the iOS SDK and decodes the WAV file with Apple's decoder. `AsyncAudioUITests.swift` operates the audio switch in the Simulator: repeated and fast changes, relaunch and a stay behind the home screen. The run fails if iOS reports an audio call on the main thread.
-
-None of these tests shows how a device behaves. Runs on a device, through SideStore and in both modes of LiveContainer, with calls, Siri, other audio apps, route changes, a locked screen or over hours, and measurements of energy use are not executed.
 
 `python3 Tests/Background/check_udp_echo.py --core ENGINE --out DIR` builds the production sources and runs all Echo host tests. ENGINE is the patched and built engine folder; further arguments select tests by name. An independent SOCKS5 server checks every byte of the protocol, refused setups, and Off, Stop and edits at each step from the address of the server to the last reply. Schedule tests measure intervals, late timers, skipped rounds, idle limits, batches, waiting replies, processor time, descriptors and memory. Further tests cover input, storage, the model and the listener report.
 
 End-to-end tests send through the real engine to a receiver on UDP port 7, with IPv4, IPv6, credentials, restarts, pauses around 60 seconds and a suspended client. On Linux, injected faults cover interrupted, partial and dropped calls, and long lists must arrive completely. Other systems have only one IPv4 loopback address. The receiver uses `sudo -n` where port 7 needs it.
 
-`Tests/Background/PeriodicUDPEchoUITests.swift` runs in the Simulator against `Tests/Background/udp_echo_receiver.py`. It covers waiting, sending, silent destinations, server restarts, edits, relaunch and the layout in both orientations. Host and Simulator runs do not show how iOS treats the app in the background. Runs on a device, through SideStore and in LiveContainer, over cellular networks and for energy use are not executed.
+`Tests/Background/PeriodicUDPEchoUITests.swift` runs in the Simulator against `Tests/Background/udp_echo_receiver.py`. It covers waiting, sending, silent destinations, server restarts, edits, relaunch and the layout in both orientations.
 
 ## Operation and limitations
 
