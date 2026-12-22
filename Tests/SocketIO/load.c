@@ -95,7 +95,7 @@ bound_socket (int type)
 {
     struct sockaddr_in addr = { .sin_family = AF_INET };
     struct linger reset = { .l_onoff = 1 };
-    struct timeval limit = { .tv_sec = 5 };
+    struct timeval limit = { .tv_sec = 30 };
     int fd = socket (AF_INET, type, 0);
 
     addr.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
@@ -269,13 +269,24 @@ make_connections (int server)
 static void
 open_idle (int server)
 {
+    long used[2] = { 0 };
+
     for (int i = 0; i < count; i++)
         request (bound_socket (SOCK_STREAM), server, 3, 9);
-    if (server) {
-        /* The server gives back the stacks after one idle second. */
-        sleep (3);
-        printf ("%ld %ld\n", memory (pids[0]), memory (pids[1]));
+    if (!server)
+        return;
+
+    /* The servers give back the stacks after one idle second, on a busy machine
+     * later, so the memory has to stay the same for a while. */
+    for (int i = 0, same = 0; i < 60 && same < 3; i++) {
+        long last[2] = { used[0], used[1] };
+
+        sleep (1);
+        used[0] = memory (pids[0]);
+        used[1] = memory (pids[1]);
+        same = memcmp (used, last, sizeof (used)) ? 0 : same + 1;
     }
+    printf ("%ld %ld\n", used[0], used[1]);
 }
 
 static const struct

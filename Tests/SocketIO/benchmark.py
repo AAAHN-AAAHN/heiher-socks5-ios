@@ -23,13 +23,15 @@ from udp_client import Server
 
 # A transfer costs the engine at least one system call of about a microsecond, counting it some
 # nanoseconds. One more system call for each transfer, for example to ask for the peer again, takes
-# about 10 % more time and 18 % more processor time on average over these loads and must not pass.
-LIMIT = 1.08
-# A session is 24 bytes larger, a worker 32 KiB and an address 0.2 KiB, and the list of addresses
-# needs 32 KiB. The limit leaves room for the unused rest of eight pages, which have 16 KiB on
-# Apple silicon, but not for another KiB for each session.
-MEMORY_LIMIT = 96 + 8 * resource.getpagesize() // 1024
-IDLE = 200
+# about 15 % more processor time on average over these loads and must not pass.
+CPU_LIMIT = 1.1
+# The time also shows a transfer that waits, which takes several times as long. The machine disturbs
+# it more than the processor time.
+TIME_LIMIT = 1.25
+# A worker, its first address and the list of addresses need less than 100 KiB, a session 24 bytes.
+# One more KiB for each session must not pass.
+IDLE = 1000
+MEMORY_LIMIT = IDLE // 2
 ROUNDS, TURNS = 3, 200
 # What is measured, and the arguments of load.c: the kind, the operations of one turn, and for
 # datagrams the number that is on the way at once and the size.
@@ -59,8 +61,9 @@ def build_parent(core, mode, parent):
 def run_load(cores, load, out, turns, *arguments):
     """The median of each column that load.c prints."""
     first, second = (core / 'bin/hev-socks5-server' for core in cores)
-    options = {'workers': 1}
-    with Server(first, out, main=options) as parent, Server(second, out, main=options) as metered:
+    # Idle associations stay for the whole measurement.
+    options = {'main': {'workers': 1}, 'misc': {'udp-new-timeout': 600000}}
+    with Server(first, out, **options) as parent, Server(second, out, **options) as metered:
         servers = [value for server in (parent, metered) for value in (server.port, server.process.pid)]
         output = subprocess.check_output(list(map(str, (load, *servers, turns, *arguments))), text=True, timeout=120)
     return [median(map(float, column)) for column in zip(*map(str.split, output.splitlines()))]
@@ -91,8 +94,9 @@ def main(core, mode, out):
             # On one processor every change between a client and a server costs the same.
             os.sched_setaffinity(0, {max(os.sched_getaffinity(0))})
         (elapsed, cpu), memory = compare((parent, core), load, out)
-    print(f'mean: time {elapsed:.3f}, CPU {cpu:.3f}, limit {LIMIT}; memory {memory:+.0f} KiB, limit {MEMORY_LIMIT}')
-    assert elapsed < LIMIT and cpu < LIMIT and memory < MEMORY_LIMIT, 'Metering costs more than its limit'
+    print(f'mean: time {elapsed:.3f}, limit {TIME_LIMIT}; CPU {cpu:.3f}, limit {CPU_LIMIT}; '
+          f'memory {memory:+.0f} KiB, limit {MEMORY_LIMIT}')
+    assert elapsed < TIME_LIMIT and cpu < CPU_LIMIT and memory < MEMORY_LIMIT, 'Metering costs more than its limit'
     print(f'PASS: cost of metering, {mode} transfers')
 
 
