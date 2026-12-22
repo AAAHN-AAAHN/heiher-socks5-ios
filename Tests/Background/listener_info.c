@@ -117,7 +117,7 @@ check_run (const char *host, const char *expected, int workers, int ipv6_only)
     assert (info.ipv6_only == ipv6_only);
     connect_and_check_auth (&info);
     /* The engine can miss a stop before every worker has waited once. */
-    usleep (50000);
+    usleep (200000);
     hev_socks5_server_quit ();
     assert (!hev_socks5_server_listener_info (&info));
     assert (!pthread_join (server, NULL));

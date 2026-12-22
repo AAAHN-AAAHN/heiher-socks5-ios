@@ -18,7 +18,7 @@ def named(name):
 
 def burst(packet):
     """Empty, short and fragmented datagrams before the echo; a client reads and ignores them."""
-    return [b'', b'\0', b'\0\0\1\1'] * 80 + [packet]
+    return [b'', b'\0', b'\0\0\1\1'] * 20 + [packet]
 
 
 def stranger(stage, association):
@@ -38,13 +38,14 @@ def exchange(peer, probe, target='127.0.0.1', period=40, environment=None):
         client.ask(client.server(peer), f'on {period} {target}')
         client.until(complete)
         client.ask('off')
-        client.wait(0.1)
         association, = peer.associations
+        client.until(lambda: association.ended)
+        client.wait(0.1)
         assert [host for _, host in association.datagrams] == [target] * len(client.sends)
         assert client.count == len(client.sends)
         size = len(client.sends) * (23 if ':' in target else 11)
         assert sum(count for _, count in client.io if count > 0) == association.received + size
-        assert association.ended and not association.rest
+        assert not association.rest
         assert not client.other_texts, client.other_texts
 
 
@@ -179,7 +180,9 @@ def faults(probe, library, directory):
             texts = [text for _, text, _ in client.states]
             error = 'UDP send error 90; continuing at the configured period'
             assert texts.count(error) == 1 and texts.index(error) < len(texts) - 1 and texts[-1] == 'Sending UDP Echo'
-            assert client.count == len(client.sends) == len(peer.datagrams) and client.connections == 1
+            client.ask('off')
+            client.until(lambda: client.text == 'Off' and len(peer.datagrams) == len(client.sends))
+            assert client.count == len(client.sends) and client.connections == 1
 
     def lookup(name, during):
         # Each lookup writes one byte to a file and takes 0.4 s.

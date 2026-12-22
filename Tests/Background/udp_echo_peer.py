@@ -199,10 +199,13 @@ class Peer:
 
 
 class Probe:
-    """One process with the production service. Times are its monotonic clock in seconds."""
+    """One process with the production service. Times are its monotonic clock in seconds.
 
-    def __init__(self, executable, *arguments, env=None):
-        self.process = subprocess.Popen([str(executable), *arguments], stdin=subprocess.PIPE,
+    The option 'no-record' leaves out the socket calls and 'no-statistics' keeps the statistics unready.
+    """
+
+    def __init__(self, executable, *option, env=None):
+        self.process = subprocess.Popen([str(executable), *option], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, env=env)
         self.unread = b''
         self.io = []        # Time and bytes of each socket call: sent, or received as a negative number.
@@ -232,14 +235,14 @@ class Probe:
     def server(self, peer, run='server'):
         return f'{run} {peer.host} {peer.port}' + ''.join(' ' + part for part in peer.credentials or ())
 
-    def until(self, condition, limit=10):
+    def until(self, condition, limit=10, pause=0.01):
         deadline = time.monotonic() + limit
         while True:
             self.ask('take')
             if condition():
                 return
             assert time.monotonic() < deadline, ('not reached', self.states[-3:], len(self.sends))
-            time.sleep(0.01)
+            time.sleep(pause)
 
     def wait(self, seconds):
         time.sleep(seconds)
@@ -253,7 +256,7 @@ class Probe:
 
     @property
     def text(self):
-        return self.states[-1][1] if self.states else None
+        return self.states[-1][1] if self.states else ''
 
     @property
     def other_texts(self):

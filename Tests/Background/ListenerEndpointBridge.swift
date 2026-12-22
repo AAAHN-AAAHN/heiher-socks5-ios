@@ -2,6 +2,7 @@ import Foundation
 import Dispatch
 import HevSocks5Server
 
+/// The address that the app finds leads to a UDP association with its own server.
 @main
 struct ListenerEndpointBridge {
     static func main() {
@@ -37,12 +38,24 @@ struct ListenerEndpointBridge {
                 usleep(1000)
             }
             precondition(address?.host == expected && address!.port != 0)
-            // The engine can miss a stop before its worker has waited once.
-            usleep(50_000)
+            associate(with: address!)
             hev_socks5_server_quit()
             precondition(Socks5ServerEndpoint.resolve(preferIPv4: preferIPv4) == nil)
             precondition(returned.wait(timeout: .now() + 5) == .success)
         }
         print("PASS: loopback address and port for each kind of listener, none after Stop")
+    }
+
+    private static func associate(with server: Socks5UDPClient.Address) {
+        let queue = DispatchQueue(label: "echo.bridge"), ready = DispatchSemaphore(value: 0)
+        let admission = Socks5UDPClient.Admission()
+        let client = Socks5UDPClient(queue: queue, admission: admission,
+                                     generation: admission.begin(enabled: true), onEvent: { event in
+            guard case .ready = event else { preconditionFailure("\(event)") }
+            ready.signal()
+        })
+        queue.sync { client.start(configuration: .init(server: server), now: DispatchTime.now().uptimeNanoseconds) }
+        precondition(ready.wait(timeout: .now() + 5) == .success)
+        queue.sync { client.stop() }
     }
 }

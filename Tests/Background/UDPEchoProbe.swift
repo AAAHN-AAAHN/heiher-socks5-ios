@@ -54,11 +54,14 @@ private final class Trace: @unchecked Sendable {
 private struct UDPEchoProbe {
     static func main() throws {
         let trace = Trace()
-        let countsTraffic = !CommandLine.arguments.contains("no-statistics")
+        let option = CommandLine.arguments.dropFirst().first
         let service = PeriodicUDPEchoService(prepareObserver: {
             trace.step(nil)
-            guard countsTraffic else { return nil }
-            return { _, count, sent in trace.step(sent ? count : -count) }
+            switch option {
+            case "no-statistics": return nil
+            case "no-record": return { _, _, _ in }
+            default: return { _, count, sent in trace.step(sent ? count : -count) }
+            }
         }, onState: { trace.state($0) })
         defer { service.shutdown() }
         var settings = PeriodicUDPEchoSettings()
