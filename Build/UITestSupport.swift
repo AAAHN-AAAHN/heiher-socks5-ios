@@ -12,26 +12,23 @@ extension XCUIElement {
         let end = Date().addingTimeInterval(60)
         repeat {
             coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.8)).tap()
-            let old = shownText
+            // Without the focus, typing ends the test.
+            _ = XCUIApplication().keyboards.firstMatch.waitForExistence(timeout: 10)
+            let old = value as? String ?? ""
             if !old.isEmpty { typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count)) }
-            guard shows("") else { continue }
+            // The value of an empty field is its placeholder.
+            guard shows({ $0.isEmpty || $0 == placeholderValue }) else { continue }
             typeText(text)
-            if shows(text) { return }
+            if shows({ $0 == text }) { return }
         } while Date() < end
-        XCTFail("The field shows '\(shownText)' instead of '\(text)'", file: file, line: line)
-    }
-
-    /// An empty field has its placeholder as value.
-    @MainActor private var shownText: String {
-        let text = value as? String ?? ""
-        return text == placeholderValue ? "" : text
+        XCTFail("The field shows '\(value ?? "nothing")' instead of '\(text)'", file: file, line: line)
     }
 
     /// Typing can return before the app has handled the keys.
-    @MainActor private func shows(_ text: String) -> Bool {
+    @MainActor private func shows(_ wanted: (String) -> Bool) -> Bool {
         let end = Date().addingTimeInterval(5)
         repeat {
-            if shownText == text { return true }
+            if wanted(value as? String ?? "") { return true }
             Thread.sleep(forTimeInterval: 0.1)
         } while Date() < end
         return false
