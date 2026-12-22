@@ -128,6 +128,18 @@ def late_round(probe, suspension, expected):
         assert near(times, expected, 0.2) and client.connections == 4, times
 
 
+def late_batches(probe):
+    """After a suspension the rest of a round is not sent at once, and the next round keeps its time."""
+    with Peer(replies=silent) as peer, Probe(probe) as client:
+        client.ask(client.server(peer), 'on 2000 ' + ','.join(addresses(2000)))
+        client.until(lambda: len(client.sends) == 2 * BATCH)        # At 0.45 s.
+        client.suspend(2)
+        client.until(lambda: len(client.sends) >= 2000 + BATCH)
+        found = groups(client.sends[:2000 + BATCH])
+        assert [size for _, size in found] == [BATCH, BATCH, BATCH, 2000 - 3 * BATCH, BATCH], found
+        assert near([at for at, _ in found], [0, 0.45, 2.47, 2.7, 4]), found
+
+
 def replaced_destinations(probe, commands):
     """A server that starts while new destinations are still parsed never gets the old ones."""
     new = addresses(20_000)
@@ -345,6 +357,7 @@ def tests(build):
         'late round': functools.partial(late_round, suspension=1.2, expected=[0, 2.5, 5.4, 7.5]),
         'late round without its association':
             functools.partial(late_round, suspension=2.6, expected=[0, 2.5, 7.5]),
+        'late batches': late_batches,
         **{'destinations: ' + ', '.join(commands): functools.partial(replaced_destinations, commands=commands)
            for commands in (('new', 'server'), ('server', 'new'), ('no-server', 'new', 'server'),
                             ('new', 'no-server', 'server'), ('invalid', 'server'))},

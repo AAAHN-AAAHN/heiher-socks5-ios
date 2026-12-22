@@ -380,7 +380,8 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
 
     /// Sends the due batch. A round within the limit is one batch; the batches of
     /// a larger one are spread over its period, at most one second apart so that
-    /// the association stays in use. The last tenth absorbs late timers.
+    /// the association stays in use. After a late batch the next ones follow at up
+    /// to twice the pace instead of in one burst; the last tenth absorbs the rest.
     private func sendBatch(_ slot: Slot, to targets: [Socks5UDPClient.Address], every interval: UInt64,
                            generation: UInt64) {
         guard let client = slot.client, client.isReady, !slot.blocked else { return }
@@ -414,7 +415,8 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
         slot.usedAt = now
         if cursor < targets.count {
             let batches = UInt64((targets.count - 1) / Self.batchLimit + 1)
-            slot.batchAt = max(now, Self.after(slot.batchAt, min(Self.second, interval / 10 * 9 / batches)))
+            let pause = min(Self.second, interval / 10 * 9 / batches)
+            slot.batchAt = max(Self.after(slot.batchAt, pause), Self.after(start, pause / 2))
         } else {
             slot.cursor = nil
             if !slot.roundFailed { slot.error = nil }
