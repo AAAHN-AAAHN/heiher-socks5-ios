@@ -53,12 +53,12 @@ struct BackgroundKeepAliveView: View {
                                                              set: { udpEcho.setEnabled($0) }))
                         .disabled(!udpEcho.enabled && !echoEditable)
                         .accessibilityIdentifier("background.udpEcho.enabled")
-                    LabeledContent("Destination IP") {
+                    // Beside its label the field would show only one line of a longer list.
+                    VStack(alignment: .leading) {
+                        Text("Destination IP").accessibilityHidden(true)
                         TextField("Destination IP", text: Binding(get: { udpEcho.destinations },
                                                                   set: { udpEcho.setDestinations($0) }),
                                   prompt: Text("1.1.1.1, 192.168.0.9"), axis: .vertical)
-                            .foregroundStyle(Color.primary)
-                            .multilineTextAlignment(.trailing)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .focused($focusedInput, equals: .destinations)
