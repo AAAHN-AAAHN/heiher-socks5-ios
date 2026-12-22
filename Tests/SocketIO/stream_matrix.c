@@ -1,5 +1,6 @@
-/* Include the actual relay. Script only syscall outcomes and cancellation;
- * callback delivery and buffering remain production; registry is tested separately. */
+/* The TCP relay of the task system with every combination of system call results
+ * and cancellations. The observer must see each byte before the next yield and
+ * must not change what the relay does. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
@@ -47,11 +48,10 @@ static struct
 {
     int action[4], tick, cancel_at, measured;
     size_t pending[2];
-    size_t actual[4], reported[4];
+    size_t actual[4], observed[4];
     TraceItem events[64];
     size_t event_count;
-    unsigned int callbacks, syscalls;
-    void *token;
+    unsigned int syscalls;
 } state;
 
 static void
@@ -97,7 +97,7 @@ io_result (int operation, size_t capacity)
         assert ((size_t)value <= state.pending[direction]);
         state.pending[direction] -= value;
     }
-    state.actual[(int[]){ 0, 3, 2, 1 }[operation]] += value;
+    state.actual[operation] += value;
     return value;
 }
 
@@ -174,14 +174,25 @@ scripted_splice (int in, loff_t *off_in, int out, loff_t *off_out,
 #endif
 
 static void
-record (const size_t bytes[4], void *token)
+observer (int fd, const struct sockaddr *addr, socklen_t addr_len, size_t bytes,
+          int writing, void *data)
 {
-    assert (state.measured && token == state.token);
-    for (int i = 0; i < 4; i++) {
-        assert (bytes[i] == state.actual[i] - state.reported[i]);
-        state.reported[i] += bytes[i];
-    }
-    state.callbacks++;
+    static const int ends[] = { client_read, server_write, server_read,
+                                client_write };
+    int operation = 0;
+
+    while (operation < 3 && ends[operation] != fd)
+        operation++;
+    assert (ends[operation] == fd && operation % 2 == !!writing);
+    assert (!addr && !addr_len && bytes && data == &state);
+    state.observed[operation] += bytes;
+}
+
+static void
+check_observed (void)
+{
+    for (int i = 0; i < 4; i++)
+        assert (state.observed[i] == (state.measured ? state.actual[i] : 0));
 }
 
 static int
@@ -189,34 +200,24 @@ on_yield (HevTaskYieldType type, void *data)
 {
     assert (data == &state);
     assert (type == HEV_TASK_YIELD || type == HEV_TASK_WAITIO);
-    if (state.measured) {
-        for (int i = 0; i < 4; i++)
-            assert (state.actual[i] == state.reported[i]);
-    }
+    check_observed ();
     trace (5, type);
     return state.tick++ >= state.cancel_at;
 }
 
 static void
-run_case (const int *actions, int cancel, void *token, size_t id, int mode)
+run_case (const int *actions, int cancel, int measured)
 {
     memset (&state, 0, sizeof (state));
     memcpy (state.action, actions, sizeof (state.action));
     state.cancel_at = cancel;
-    state.measured = mode == 0;
-    state.token = token;
-    if (mode == 2)
-        hev_task_io_splice (client_read, client_write, server_read,
-                            server_write, 64, on_yield, &state);
-    else
-        hev_task_io_splice_observed (client_read, client_write, server_read,
-                                     server_write, 64, on_yield, &state,
-                                     state.measured ? record : NULL, token);
+    state.measured = measured;
+    hev_task_io_set_observer (measured ? observer : NULL, &state);
+    hev_task_io_splice (client_read, client_write, server_read, server_write,
+                        64, on_yield, &state);
     assert (state.syscalls && state.tick <= 5);
-    for (int i = 0; i < 4; i++)
-        assert (state.reported[i] == (state.measured ? state.actual[i] : 0));
-    assert (state.measured ? state.callbacks > 0 : state.callbacks == 0);
-    if (!mode) {
+    check_observed ();
+    if (measured) {
         reference_count = state.event_count;
         memcpy (reference, state.events, reference_count * sizeof (*reference));
     } else {
@@ -234,7 +235,6 @@ run_matrix (void *unused)
     (void)unused;
     static const int reads[] = { 0, -EAGAIN, -ECONNRESET, 1, 7, 63 };
     static const int writes[] = { 0, -EAGAIN, -EPIPE, 1, 7, 63 };
-    void *tokens[3] = { NULL };
     unsigned int cases = 0;
 
     for (unsigned int combination = 0; combination < 1296; combination++) {
@@ -243,20 +243,12 @@ run_matrix (void *unused)
         for (int i = 0; i < 4; i++, digits /= 6)
             actions[i] = i & 1 ? writes[digits % 6] : reads[digits % 6];
         for (int cancel = 0; cancel < 4; cancel++) {
-            for (size_t id = 0; id < 1; id++) {
-                for (int mode = 0; mode < 3; mode++)
-                    run_case (actions, cancel, tokens[id], id, mode);
-                cases++;
-            }
+            run_case (actions, cancel, 1);
+            run_case (actions, cancel, 0);
+            cases++;
         }
     }
-    printf (
-        "PASS: %u TCP I/O/cancellation/attribution cases x 3 callback modes; "
-        "four exact stream boundaries, "
-        "unchanged disabled/legacy I/O traces; scripted syscalls, not "
-        "physical transfers\n",
-        cases);
-    assert (cases == 5184);
+    printf ("PASS stream matrix: %u cases\n", cases);
     completed_cases = cases;
 }
 
