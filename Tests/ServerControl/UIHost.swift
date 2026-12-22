@@ -1,18 +1,20 @@
 import Foundation
 
-// Linux stand-in for the part of SwiftUI that the app uses. It evaluates the actual app and
-// views into a tree, keeps their state by position as SwiftUI does, and lets a test read texts,
-// type into enabled fields and press enabled buttons. It draws nothing.
+// Linux stand-in for the part of SwiftUI that the app uses. It evaluates the actual app and its
+// views into a tree, keeps their state by position and runs their effects, so that a test can read
+// texts, type into enabled fields and press enabled buttons. It draws nothing. A branch with more
+// views adds them in a file of its own: functions that return a Primitive, and Effect types.
 
 // MARK: Observation and state
 
 final class ObservableObjectPublisher {
     var receivers: [() -> Void] = []
+    fileprivate var updatesWindow = false
     func send() { for receive in receivers { receive() } }
 }
 protocol ObservableObject: AnyObject { var objectWillChange: ObservableObjectPublisher { get } }
 
-/// Values that outlive the view or app value declaring them.
+/// Values that outlive the view or app declaring them, by its position.
 final class StateStorage { var values: [String: AnyObject] = [:] }
 @MainActor protocol StoredProperty { func connect(_ key: String, _ storage: StateStorage) }
 
@@ -24,7 +26,7 @@ final class StateStorage { var values: [String: AnyObject] = [:] }
     init() where Value: ExpressibleByNilLiteral { self.init(wrappedValue: nil) }
     var wrappedValue: Value {
         get { link.cell.value }
-        nonmutating set { link.cell.value = newValue; AppHost.current?.invalidate() }
+        nonmutating set { link.cell.value = newValue; AppWindow.current?.invalidate() }
     }
     var projectedValue: Binding<Value> { Binding(get: { wrappedValue }, set: { wrappedValue = $0 }) }
     func connect(_ key: String, _ storage: StateStorage) {
@@ -38,15 +40,16 @@ final class StateStorage { var values: [String: AnyObject] = [:] }
     init(wrappedValue: @autoclosure @escaping () -> Object) { make = wrappedValue }
     var wrappedValue: Object { link.object! }
     func connect(_ key: String, _ storage: StateStorage) {
-        if let object = storage.values[key] as? Object { link.object = object; return }
-        let object = make()
-        object.objectWillChange.receivers.append { MainActor.assumeIsolated { AppHost.current?.invalidate() } }
-        storage.values[key] = object
-        link.object = object
+        link.object = storage.values[key] as? Object ?? make()
+        storage.values[key] = link.object
+        AppWindow.observe(link.object!)
     }
 }
 
-@propertyWrapper struct ObservedObject<Object: ObservableObject> { var wrappedValue: Object }
+@propertyWrapper @MainActor struct ObservedObject<Object: ObservableObject>: StoredProperty {
+    var wrappedValue: Object
+    func connect(_ key: String, _ storage: StateStorage) { AppWindow.observe(wrappedValue) }
+}
 
 @propertyWrapper @dynamicMemberLookup struct Binding<Value> {
     let get: () -> Value, set: (Value) -> Void
@@ -58,66 +61,101 @@ final class StateStorage { var values: [String: AnyObject] = [:] }
     }
 }
 
-// MARK: Views
+// MARK: Views and their evaluation
 
 @MainActor protocol View { associatedtype Body: View; @ViewBuilder var body: Body { get } }
 extension Never: View { var body: Never { return fatalError() } }
-@MainActor protocol Scene {}
-@MainActor protocol App { associatedtype Body: Scene; init(); var body: Body { get } }
-struct WindowGroup: Scene {
-    let content: () -> Node
-    init(@ViewBuilder content: @escaping () -> Node) { self.content = content }
-}
 
-@MainActor final class Node: View {
-    enum Kind {
-        case group, text(String), field(Binding<String>), toggle(Binding<Bool>), button(String, () -> Void)
-        case change(value: Any, same: (Any) -> Bool, initial: Bool, run: (Any) -> Void)
+/// A view that the host evaluates at a given position.
+@MainActor struct Primitive: View {
+    let node: (String) -> Node
+    init(_ node: @escaping (String) -> Node) { self.node = node }
+    /// What a person sees or uses, around the views inside it.
+    init(_ element: Any?, around content: [any View] = []) {
+        node = { path in
+            Node(path: path, element: element, children: content.enumerated().map { evaluate($1, "\(path).\($0)") })
+        }
     }
-    let kind: Kind, children: [Node]
-    var disabled = false
-    init(_ kind: Kind, _ children: [Node] = []) { self.kind = kind; self.children = children }
     var body: Never { return fatalError() }
 }
 
-@resultBuilder @MainActor enum ViewBuilder {
-    static func buildBlock<each Content: View>(_ content: repeat each Content) -> Node {
-        var children: [Node] = []
-        repeat children.append(evaluate(each content))
-        return Node(.group, children)
+struct Node {
+    let path: String, element: Any?
+    var children: [Node], disabled = false
+    @MainActor var texts: [String] { [(element as? TextElement)?.text].compactMap { $0 } + children.flatMap(\.texts) }
+}
+struct TextElement { let text: String }
+struct FieldElement { let text: Binding<String> }
+struct ToggleElement { let isOn: Binding<Bool> }
+struct ButtonElement { let action: () -> Void }
+
+/// Acts when its view appears, is evaluated again or disappears.
+@MainActor protocol Effect { func run(after previous: (any Effect)?); func end() }
+extension Effect { func end() {} }
+
+struct Change<Value: Equatable>: Effect {
+    let value: Value, initial: Bool, action: (Value, Value) -> Void
+    func run(after previous: (any Effect)?) {
+        if let old = (previous as? Self)?.value { if old != value { action(old, value) } }
+        else if initial { action(value, value) }
     }
-    static func buildOptional(_ content: Node?) -> Node { content ?? Node(.group) }
-    static func buildEither(first: Node) -> Node { first }
-    static func buildEither(second: Node) -> Node { second }
 }
 
-@MainActor func evaluate<Content: View>(_ view: Content) -> Node {
-    if let node = view as? Node { return node }
-    AppHost.connect(view, AppHost.current!.window)
-    return evaluate(view.body)
+@MainActor func evaluate(_ view: some View, _ path: String) -> Node {
+    if let primitive = view as? Primitive { return primitive.node(path) }
+    AppWindow.connect(view, path, AppWindow.current!.storage)
+    return evaluate(view.body, path + "/")
+}
+
+@resultBuilder @MainActor enum ViewBuilder {
+    static func buildBlock<each Content: View>(_ content: repeat each Content) -> Primitive {
+        var views: [any View] = []
+        repeat views.append(each content)
+        return Primitive(nil, around: views)
+    }
+    static func buildOptional(_ content: Primitive?) -> Primitive { content ?? Primitive(nil) }
+    static func buildEither(first: Primitive) -> Primitive { Primitive { first.node($0 + "a") } }
+    static func buildEither(second: Primitive) -> Primitive { Primitive { second.node($0 + "b") } }
+}
+
+// MARK: Controls and modifiers
+
+@MainActor func ScrollView(@ViewBuilder _ content: @escaping () -> Primitive) -> Primitive { Primitive { content().node($0) } }
+@MainActor func VStack(@ViewBuilder _ content: @escaping () -> Primitive) -> Primitive { Primitive { content().node($0) } }
+@MainActor func HStack(@ViewBuilder _ content: @escaping () -> Primitive) -> Primitive { Primitive { content().node($0) } }
+@MainActor func Spacer() -> Primitive { Primitive(nil) }
+@MainActor func Text(_ text: String) -> Primitive { Primitive(TextElement(text: text)) }
+@MainActor func TextField(_ prompt: String, text: Binding<String>) -> Primitive { Primitive(FieldElement(text: text)) }
+@MainActor func SecureField(_ prompt: String, text: Binding<String>) -> Primitive { Primitive(FieldElement(text: text)) }
+@MainActor func Toggle(isOn: Binding<Bool>, @ViewBuilder _ label: () -> Primitive) -> Primitive {
+    Primitive(ToggleElement(isOn: isOn), around: [label()])
+}
+@MainActor func Button(action: @escaping () -> Void, @ViewBuilder label: () -> Primitive) -> Primitive {
+    Primitive(ButtonElement(action: action), around: [label()])
 }
 
 extension View {
-    func adding(_ kind: Node.Kind) -> Node { Node(kind, [evaluate(self)]) }
-    func disabled(_ disabled: Bool) -> Node {
-        let node = adding(.group)
-        node.disabled = disabled
-        return node
+    func disabled(_ disabled: Bool) -> Primitive {
+        Primitive { path in
+            var node = evaluate(self, path)
+            node.disabled = node.disabled || disabled
+            return node
+        }
     }
     func onChange<Value: Equatable>(of value: Value, initial: Bool = false,
-                                    _ action: @escaping (Value, Value) -> Void) -> Node {
-        adding(.change(value: value, same: { $0 as! Value == value }, initial: initial) { action($0 as! Value, value) })
+                                    _ action: @escaping (Value, Value) -> Void) -> Primitive {
+        Primitive(Change(value: value, initial: initial, action: action), around: [self])
     }
-    // Presentation without behavior.
-    func font(_: Font) -> Node { evaluate(self) }
-    func padding() -> Node { evaluate(self) }
-    func padding(_: Edge, _: Double) -> Node { evaluate(self) }
-    func frame(maxWidth: Double, alignment: Alignment = .center) -> Node { evaluate(self) }
-    func cornerRadius(_: Double) -> Node { evaluate(self) }
-    func textFieldStyle(_: RoundedBorderTextFieldStyle) -> Node { evaluate(self) }
-    func toggleStyle(_: SwitchToggleStyle) -> Node { evaluate(self) }
-    func autocapitalization(_: Autocapitalization) -> Node { evaluate(self) }
-    func keyboardType(_: Keyboard) -> Node { evaluate(self) }
+    // Appearance only.
+    func font(_: Font) -> Self { self }
+    func padding() -> Self { self }
+    func padding(_: Edge, _: Double) -> Self { self }
+    func frame(maxWidth: Double, alignment: Alignment = .center) -> Self { self }
+    func cornerRadius(_: Double) -> Self { self }
+    func textFieldStyle(_: RoundedBorderTextFieldStyle) -> Self { self }
+    func toggleStyle(_: SwitchToggleStyle) -> Self { self }
+    func autocapitalization(_: Autocapitalization) -> Self { self }
+    func keyboardType(_: Keyboard) -> Self { self }
 }
 enum Font { case headline, footnote }
 enum Edge { case top, bottom }
@@ -127,99 +165,96 @@ struct SwitchToggleStyle {}
 enum Autocapitalization { case none }
 enum Keyboard { case numberPad }
 
-@MainActor func ScrollView(@ViewBuilder _ content: () -> Node) -> Node { content() }
-@MainActor func VStack(@ViewBuilder _ content: () -> Node) -> Node { content() }
-@MainActor func HStack(@ViewBuilder _ content: () -> Node) -> Node { content() }
-@MainActor func Spacer() -> Node { Node(.group) }
-@MainActor func Text(_ text: String) -> Node { Node(.text(text)) }
-@MainActor func TextField(_ prompt: String, text: Binding<String>) -> Node { Node(.field(text)) }
-@MainActor func SecureField(_ prompt: String, text: Binding<String>) -> Node { Node(.field(text)) }
-@MainActor func Toggle(isOn: Binding<Bool>, @ViewBuilder _ label: () -> Node) -> Node { Node(.toggle(isOn), [label()]) }
-@MainActor func Button(action: @escaping () -> Void, @ViewBuilder label: () -> Node) -> Node {
-    Node(.button(AppHost.texts(label()).joined(), action))
+// MARK: A process with at most one window
+
+@MainActor protocol Scene {}
+@MainActor protocol App { associatedtype Body: Scene; init(); var body: Body { get } }
+struct WindowGroup: Scene {
+    let content: () -> Primitive
+    init(@ViewBuilder content: @escaping () -> Primitive) { self.content = content }
 }
 
-// MARK: One app process with at most one window
+/// A running app. It outlives its window, which iOS can discard and open again.
+@MainActor final class AppProcess {
+    let app: any App
+    let storage = StateStorage()
+    init(_ app: any App) { self.app = app }
+}
 
-@MainActor final class AppHost {
-    static var current: AppHost?
-    let window: StateStorage
-    private let evaluateWindow: () -> Node
-    private var tree = Node(.group)
-    private var observed: [Int: Any] = [:]
+@MainActor final class AppWindow {
+    static var current: AppWindow?
+    let process: AppProcess
+    let storage = StateStorage()
+    private(set) var tree = Node(path: "", element: nil, children: [])
+    private var effects: [String: any Effect] = [:]
     private var updating = false
 
-    /// Opens a window. `process` outlives it, as an app outlives a window that iOS discards.
-    init<Running: App>(_ type: Running.Type, process: StateStorage) {
-        window = StateStorage()
-        evaluateWindow = {
-            let app = Running()
-            AppHost.connect(app, process)
-            return (app.body as! WindowGroup).content()
-        }
-        AppHost.current = self
+    init(_ process: AppProcess) {
+        self.process = process
+        AppWindow.current = self
         update()
     }
 
-    static func connect(_ value: Any, _ storage: StateStorage) {
-        for (index, child) in Mirror(reflecting: value).children.enumerated() {
-            (child.value as? StoredProperty)?.connect("\(type(of: value)).\(index)", storage)
+    static func connect(_ value: Any, _ path: String, _ storage: StateStorage) {
+        for (index, property) in Mirror(reflecting: value).children.enumerated() {
+            (property.value as? StoredProperty)?.connect("\(path)#\(index)", storage)
         }
     }
 
+    static func observe(_ object: some ObservableObject) {
+        let publisher = object.objectWillChange
+        guard !publisher.updatesWindow else { return }
+        publisher.updatesWindow = true
+        publisher.receivers.append { MainActor.assumeIsolated { AppWindow.current?.invalidate() } }
+    }
+
     func invalidate() {
-        guard !updating, AppHost.current === self else { return }
+        guard !updating else { return }
         updating = true
         Task { @MainActor in
             updating = false
-            if AppHost.current === self { update() }
+            if AppWindow.current === self { update() }
         }
     }
 
     private func update() {
-        tree = evaluateWindow()
-        var actions: [() -> Void] = []
-        var index = 0
-        visit { node, _ in
-            guard case .change(let value, let same, let initial, let run) = node.kind else { return }
-            let old = observed.updateValue(value, forKey: index)
-            index += 1
-            if let old { if !same(old) { actions.append { run(old) } } } else if initial { actions.append { run(value) } }
+        AppWindow.connect(process.app, "app", process.storage)
+        tree = (process.app.body as! WindowGroup).content().node("")
+        var found: [(String, any Effect)] = []
+        visit { node, _ in if let effect = node.element as? any Effect { found.append((node.path, effect)) } }
+        let previous = effects
+        effects = Dictionary(uniqueKeysWithValues: found)
+        for (path, effect) in previous where effects[path] == nil { effect.end() }
+        for (path, effect) in found { effect.run(after: previous[path]) }
+    }
+
+    func visit(_ body: (Node, _ enabled: Bool) -> Void) {
+        func walk(_ node: Node, _ enabled: Bool) {
+            let enabled = enabled && !node.disabled
+            body(node, enabled)
+            for child in node.children { walk(child, enabled) }
         }
-        for action in actions { action() }
+        walk(tree, true)
     }
 
-    func visit(_ body: (Node, Bool) -> Void) {
-        func walk(_ node: Node, _ disabled: Bool) {
-            let disabled = disabled || node.disabled
-            body(node, disabled)
-            for child in node.children { walk(child, disabled) }
-        }
-        walk(tree, false)
-    }
+    // MARK: What a person sees and does
 
-    // MARK: What a person can see and do
+    var texts: [String] { tree.texts }
 
-    static func texts(_ node: Node) -> [String] {
-        if case .text(let text) = node.kind { return [text] }
-        return node.children.flatMap(texts)
-    }
-    var texts: [String] { Self.texts(tree) }
-
-    /// A field is named by the text above it.
+    /// A field is named by the text before it.
     func field(_ name: String) -> (text: Binding<String>, enabled: Bool) {
         var label = "", found: (Binding<String>, Bool)?
-        visit { node, disabled in
-            if case .text(let text) = node.kind { label = text }
-            if case .field(let binding) = node.kind, label == name + ":" { found = (binding, !disabled) }
+        visit { node, enabled in
+            if let text = node.element as? TextElement { label = text.text }
+            if let field = node.element as? FieldElement, label == name + ":" { found = (field.text, enabled) }
         }
         return found!
     }
 
     func button(_ name: String) -> (press: () -> Void, enabled: Bool) {
         var found: (() -> Void, Bool)?
-        visit { node, disabled in
-            if case .button(let title, let action) = node.kind, title == name { found = (action, !disabled) }
+        visit { node, enabled in
+            if let button = node.element as? ButtonElement, node.texts == [name] { found = (button.action, enabled) }
         }
         return found!
     }
@@ -243,4 +278,10 @@ enum Keyboard { case numberPad }
     }
 
     func settle(_ milliseconds: Int = 10) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
+
+    /// Waits for what must happen. What must not happen is checked after settling.
+    func expect(_ outcome: String, _ condition: () -> Bool) async {
+        for _ in 0..<500 where !condition() { await settle() }
+        precondition(condition(), "Missing: \(outcome). The window shows \(texts)")
+    }
 }
