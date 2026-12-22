@@ -1,6 +1,8 @@
 """Programs that run the app's own sources on this computer, and SOCKS5 clients for their server."""
+import contextlib
 import json
 from pathlib import Path
+import random
 import re
 import select
 import shutil
@@ -92,9 +94,11 @@ def intent_for(options, running=True, start=False, pause=0):
 
 def settings(**changes):
     """Complete server settings with a free port of the loopback interface."""
-    with socket.socket() as probe:
-        probe.bind(('127.0.0.1', 0))
-        port = probe.getsockname()[1]
+    while True:
+        # No system gives one of these ports to a socket that does not ask for it.
+        port = random.randrange(20000, 30000)
+        with contextlib.suppress(OSError), socket.create_server(('127.0.0.1', port)):
+            break
     return dict(workers='1', listenAddress='127.0.0.1', listenPort=str(port), udpListenAddress='', udpListenPort='0',
                 bindIPv4Address='0.0.0.0', bindIPv6Address='::', bindInterface='', authUsername='', authPassword='',
                 listenIPv6Only=False) | changes
@@ -119,12 +123,7 @@ def receive(client, size):
 
 
 def connect(options):
-    client = socket.create_connection(('127.0.0.1', int(options['listenPort'])), timeout=1)
-    if client.getsockname() == client.getpeername():
-        # Without a listener an ephemeral port can connect to itself.
-        client.close()
-        raise ConnectionRefusedError
-    return client
+    return socket.create_connection(('127.0.0.1', int(options['listenPort'])), timeout=1)
 
 
 def negotiate(client, username, password):
