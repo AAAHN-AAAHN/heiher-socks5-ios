@@ -1,191 +1,217 @@
 import Darwin
-import XCTest
 import UIKit
+import XCTest
 
-/// Actual app root/store and native listener; no injected settings or mock counters.
+/// What a new process of the actual app finds again, with the Server and Settings tabs alone or among others.
+/// Every test ends with the same saved settings, which verify_saved_file.py then reads from the app's folder.
 final class SettingsPersistenceUITests: XCTestCase {
-    @MainActor func testDurableDraftIntentAndTab() throws {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launch()
-        defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
-        let workers = app.textFields.element(boundBy: 0)
-        let start = app.buttons["Start"]
-        let stop = app.buttons["Stop"]
-        let serverTab = app.tabBars.buttons["Server"]
-        let settingsTab = app.tabBars.buttons["Settings"]
-        XCTAssertTrue(workers.waitForExistence(timeout: 10))
-        XCTAssertEqual(workers.value as? String, "4")
-        XCTAssertEqual(app.textFields.count, 9)
-        XCTAssertEqual(app.secureTextFields.count, 1)
-        XCTAssertFalse(Self.handshake(), "Fresh store must not start the engine")
-        replace(workers, with: "0")
-        reveal(start, in: app, upward: true)
-        start.tap()
-        let error = app.staticTexts["Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535."]
-        XCTAssertTrue(error.waitForExistence(timeout: 5))
-        XCTAssertTrue(start.isEnabled && stop.isEnabled)
-        XCTAssertFalse(Self.handshake())
-        capture("invalid-draft-saved")
-        waitForSavedSettings(in: app)
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(app.buttons["Export JSON"].waitForExistence(timeout: 10))
-        serverTab.tap()
-        XCTAssertTrue(workers.waitForExistence(timeout: 10))
-        XCTAssertEqual(workers.value as? String, "0", "Invalid stopped draft must survive recreation")
-        reveal(stop, in: app, upward: true)
-        XCTAssertTrue(error.waitForExistence(timeout: 5))
-        XCTAssertTrue(stop.isEnabled, "Saved invalid Start is cancellable")
-        XCTAssertFalse(Self.handshake(), "Invalid saved intent must not execute")
-        stop.tap()
-        XCTAssertTrue(app.staticTexts["Stopped"].waitForExistence(timeout: 5))
-        reveal(workers, in: app, upward: false)
-        replace(workers, with: "2")
-        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+    private let refusal = "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535."
+    private let orientations = [("portrait", UIDeviceOrientation.portrait), ("landscape", .landscapeLeft)]
+
+    @MainActor func testStartStopFieldsAndTabReturnInANewProcess() {
+        let app = launch()
+        let start = app.buttons["Start"], stop = app.buttons["Stop"]
+        for (name, orientation) in orientations {
             XCUIDevice.shared.orientation = orientation
-            reveal(start, in: app, upward: true)
+            reveal(start, in: app)
             start.tap()
-            XCTAssertTrue(waitUntil { Self.handshake() && Self.handshake(ipv6: true) })
-            XCTAssertFalse(start.isEnabled)
-            XCTAssertTrue(stop.isEnabled)
-            settingsTab.tap()
-            XCTAssertTrue(app.buttons["Export JSON"].waitForExistence(timeout: 5))
-            XCTAssertTrue(app.buttons["Import JSON"].exists)
-            capture("settings-running-\(orientation.rawValue)")
-            waitForSavedSettings(in: app)
-            app.terminate()
-            XCTAssertTrue(waitUntil { !Self.handshake() && !Self.handshake(ipv6: true) },
-                          "The old process must release its listener before restoration is credited")
-            app.launch()
-            XCTAssertTrue(app.buttons["Export JSON"].waitForExistence(timeout: 10), "Selected tab must be restored")
-            let restored = waitUntil { Self.handshake() && Self.handshake(ipv6: true) }
-            if !restored {
-                // Diagnose an already failed deadline; never retry Start or pass
-                // based on this later observation.
-                serverTab.tap()
-                reveal(stop, in: app, upward: true)
-                print("FAILED RESTORATION STATE: " + app.debugDescription)
-                capture("failed-restoration-\(orientation.rawValue)")
-            }
-            XCTAssertTrue(restored, "Saved Start resumes when app executes")
-            serverTab.tap()
-            reveal(stop, in: app, upward: true)
-            XCTAssertFalse(start.isEnabled)
-            XCTAssertTrue(stop.isEnabled)
+            XCTAssertTrue(waitUntil { listens("127.0.0.1") && listens("::1") })
+            openSavedSettings(of: app)
+            capture("settings-saved-\(name)")
+            relaunch(app)
+            XCTAssertTrue(waitUntil { listens("127.0.0.1") && listens("::1") }, "A saved Start runs again")
+            open("Server", in: app)
+            reveal(stop, in: app)
+            XCTAssertTrue(!start.isEnabled && stop.isEnabled)
             stop.tap()
             XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled })
-            XCTAssertTrue(waitUntil { !Self.handshake() && !Self.handshake(ipv6: true) })
-            reveal(workers, in: app, upward: false)
-            XCTAssertEqual(workers.value as? String, "2")
-            capture("stopped-restored-\(orientation.rawValue)")
+            XCTAssertFalse(listens("127.0.0.1") || listens("::1"))
+            XCTAssertEqual(app.textFields.element(boundBy: 0).value as? String, "2")
+            capture("server-restored-and-stopped-\(name)")
         }
+        openSavedSettings(of: app)
+        relaunch(app)
+        XCTAssertFalse(waitUntil(2) { listens("127.0.0.1") }, "A saved Stop stays stopped")
+        open("Server", in: app)
+        XCTAssertTrue(start.isEnabled && !stop.isEnabled)
+        openSavedSettings(of: app)
+    }
+
+    @MainActor func testARefusedStartReturnsButOnlyStartOrALaunchRepeatsIt() {
+        let app = launch()
+        let start = app.buttons["Start"], stop = app.buttons["Stop"]
+        let port = app.textFields.element(boundBy: 2)
+        enter("99999", in: port, of: app)
+        reveal(start, in: app)
+        start.tap()
+        XCTAssertTrue(app.staticTexts[refusal].waitForExistence(timeout: 5))
+        openSavedSettings(of: app)
+        relaunch(app)
+        open("Server", in: app)
+        XCTAssertTrue(app.staticTexts[refusal].waitForExistence(timeout: 5), "The saved Start is refused again")
+        XCTAssertEqual(port.value as? String, "99999")
+        XCTAssertTrue(start.isEnabled && stop.isEnabled)
+        enter("1080", in: port, of: app)
+        XCTAssertFalse(waitUntil(2) { listens("127.0.0.1") }, "Correcting the port must not start the server")
+        XCTAssertTrue(app.staticTexts[refusal].exists)
+        openSavedSettings(of: app)
+        relaunch(app)
+        XCTAssertTrue(waitUntil { listens("127.0.0.1") }, "A new launch repeats the saved Start with the corrected port")
+        open("Server", in: app)
+        reveal(stop, in: app)
+        stop.tap()
+        XCTAssertTrue(waitUntil { start.isEnabled && !listens("127.0.0.1") })
+        openSavedSettings(of: app)
+    }
+
+    /// A Simulator does not separate the folders of its apps, so the test can damage and repair the file.
+    @MainActor func testAnUnreadableFileLocksTheInputsUntilItIsReadAgain() throws {
+        let app = launch()
+        let start = app.buttons["Start"], stop = app.buttons["Stop"]
+        let export = app.buttons["Export JSON"], retry = app.buttons["Retry Loading"]
+        let workers = app.textFields.element(boundBy: 0)
+        let reason = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Settings could not be loaded'")).firstMatch
+        openSavedSettings(of: app)
+        app.terminate()
+        let folders = URL(fileURLWithPath: NSHomeDirectory()).deletingLastPathComponent()
+        let files = try FileManager.default.contentsOfDirectory(at: folders, includingPropertiesForKeys: nil)
+            .map { $0.appendingPathComponent("Library/Application Support/Socks5/settings.json") }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        let file = try XCTUnwrap(files.first, "The app's folder is not beside the folder of this test")
+        let saved = try Data(contentsOf: file), damaged = Data("not JSON".utf8)
+        addTeardownBlock { try saved.write(to: file) }
+        try damaged.write(to: file)
+        app.launch()
+        for (name, orientation) in orientations {
+            XCUIDevice.shared.orientation = orientation
+            open("Server", in: app)
+            XCTAssertTrue(reason.waitForExistence(timeout: 10))
+            XCTAssertFalse(workers.isEnabled || start.isEnabled || stop.isEnabled, "Defaults must not replace unread settings")
+            capture("server-locked-\(name)")
+            open("Settings", in: app)
+            XCTAssertTrue(export.waitForExistence(timeout: 5))
+            XCTAssertTrue(!export.isEnabled && app.buttons["Import JSON"].isEnabled)
+            for _ in 0..<4 where !retry.exists { app.collectionViews.firstMatch.swipeUp() }
+            XCTAssertTrue(retry.exists && reason.exists)
+            capture("settings-unreadable-\(name)")
+        }
+        XCTAssertEqual(try Data(contentsOf: file), damaged, "The app must not change a file that it cannot read")
         XCUIDevice.shared.orientation = .portrait
-        settingsTab.tap()
-        // The import picker exposes Cancel; the export page exposes Save and
-        // its filename field, with interactive sheet dismissal rather than a
-        // visible Cancel button. Exercise the actual system controls/gesture.
+        XCUIDevice.shared.press(.home)
+        try saved.write(to: file)
+        app.activate()
+        open("Server", in: app)
+        XCTAssertTrue(waitUntil(10) { workers.isEnabled && start.isEnabled && !reason.exists }, "Activation reads the file again")
+        XCTAssertEqual(workers.value as? String, "2")
+        openSavedSettings(of: app)
+    }
+
+    @MainActor func testFileDialogsOpenAndCloseWithoutAChange() {
+        let app = launch()
+        openSavedSettings(of: app)
         for title in ["Import JSON", "Export JSON", "Import JSON", "Export JSON"] {
             let button = app.buttons[title]
-            XCTAssertTrue(button.waitForExistence(timeout: 5) && button.isHittable)
-            let began = ProcessInfo.processInfo.systemUptime
+            XCTAssertTrue(waitUntil { button.isHittable })
             button.tap()
             if title == "Import JSON" {
                 let cancel = app.buttons["Cancel"].firstMatch
-                XCTAssertTrue(presented(cancel, since: began, title: title))
+                XCTAssertTrue(waitUntil(60) { cancel.exists && cancel.isHittable }, "The first dialog of a new device is slow")
                 capture("dialog-import")
                 cancel.tap()
                 XCTAssertTrue(waitUntil { button.isHittable && !cancel.exists })
             } else {
+                // The export page has no Cancel; a person drags it away.
                 let save = app.buttons["DOCPicker.actionButton"]
-                let filename = app.textFields["DOCPicker.filenameTextField"]
-                XCTAssertTrue(presented(save, since: began, title: title))
-                XCTAssertEqual(filename.value as? String, "Socks5-settings")
-                let bar = app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
-                XCTAssertTrue(bar.exists)
+                XCTAssertTrue(waitUntil(60) { save.exists && save.isHittable }, "The first dialog of a new device is slow")
+                XCTAssertEqual(app.textFields["DOCPicker.filenameTextField"].value as? String, "Socks5-settings")
                 capture("dialog-export")
-                bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+                app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
+                    .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
                     .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
                 XCTAssertTrue(waitUntil { button.isHittable && !save.exists })
             }
-            XCTAssertFalse(Self.handshake() || Self.handshake(ipv6: true), "Cancelling a file dialog must preserve Stop")
+            XCTAssertFalse(app.alerts.firstMatch.exists, "Cancelling is not an error")
         }
-        waitForSavedSettings(in: app)
-        app.terminate()
+        relaunch(app)
+        XCTAssertFalse(waitUntil(2) { listens("127.0.0.1") }, "A cancelled dialog must preserve Stop")
+        openSavedSettings(of: app)
+    }
+
+    // MARK: Common states
+
+    /// The Server tab of a stopped server with two workers on port 1080.
+    @MainActor private func launch() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        addTeardownBlock { @MainActor in app.terminate(); XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .portrait
         app.launch()
-        XCTAssertTrue(app.buttons["Export JSON"].waitForExistence(timeout: 10))
-        XCTAssertFalse(Self.handshake(), "Saved Stop persists across process restart")
-        capture("relaunched-settings-stopped")
-    }
-
-    @MainActor private func waitForSavedSettings(in app: XCUIApplication) {
-        let tab = app.tabBars.buttons["Settings"]
-        if !tab.isSelected {
-            if app.keyboards.firstMatch.exists {
-                // The invalid numeric draft leaves its keyboard over the tab
-                // bar. Submit an existing plain-text field without editing it
-                // so the real Settings control can receive the next tap.
-                let values = app.textFields.allElementsBoundByIndex.map { $0.value as? String }
-                let passwords = app.secureTextFields.allElementsBoundByIndex.map { $0.value as? String }
-                let address = app.textFields.element(boundBy: 5)
-                XCTAssertTrue(address.exists && address.isHittable && address.isEnabled)
-                address.tap()
-                address.typeText("\n")
-                XCTAssertTrue(waitUntil { !app.keyboards.firstMatch.exists }, "Keyboard must close before tab navigation")
-                XCTAssertEqual(app.textFields.allElementsBoundByIndex.map { $0.value as? String }, values)
-                XCTAssertEqual(app.secureTextFields.allElementsBoundByIndex.map { $0.value as? String }, passwords)
-            }
-            XCTAssertTrue(waitUntil { tab.isHittable }, "Settings tab must be reachable before its screen is tested")
-            tab.tap()
+        let start = app.buttons["Start"], stop = app.buttons["Stop"]
+        open("Server", in: app)
+        XCTAssertTrue(waitUntil(10) { start.exists && (start.isEnabled || stop.isEnabled) })
+        if stop.isEnabled {
+            reveal(stop, in: app)
+            stop.tap()
         }
-        // Observe the real store's public UI before killing its process. This
-        // durability wait does not extend any Start, Stop or listener deadline.
-        // The outer audit separately reads and compares the actual settings file.
-        let export = app.buttons["Export JSON"]
-        XCTAssertTrue(export.waitForExistence(timeout: 5))
-        XCTAssertTrue(waitUntil {
-            export.isHittable && export.isEnabled &&
-                !app.staticTexts["Loading saved settings..."].exists &&
-                !app.staticTexts["Saving changes..."].exists &&
-                !app.buttons["Retry Save"].exists
-        }, "Accepted settings must finish saving before process termination is tested")
-    }
-
-    @MainActor private func presented(_ element: XCUIElement, since began: TimeInterval, title: String) -> Bool {
-        // A cold system provider can expose an empty/non-hittable surface first.
-        // Record the original 10s window separately; allow one 60s functional
-        // presentation budget, with no retap, cache warming or app replacement.
-        func ready(until seconds: TimeInterval) -> Bool {
-            let remaining = max(0, seconds - (ProcessInfo.processInfo.systemUptime - began))
-            let predicate = NSPredicate(format: "exists == true AND hittable == true")
-            return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)],
-                                 timeout: remaining) == .completed
+        XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled && !listens("127.0.0.1") })
+        for (index, text) in [(0, "2"), (2, "1080")] {
+            let field = app.textFields.element(boundBy: index)
+            if field.value as? String != text { enter(text, in: field, of: app) }
         }
-        let withinTen = ready(until: 10)
-        let result = withinTen || ready(until: 60)
-        print("FILE DIALOG: \(title); elapsed=\(ProcessInfo.processInfo.systemUptime - began); initial10s=\(withinTen); ready=\(result)")
-        return result
+        return app
     }
 
-    @MainActor private func reveal(_ element: XCUIElement, in app: XCUIApplication, upward: Bool) {
-        for _ in 0..<12 {
-            if element.exists && element.isHittable { break }
-            if upward { app.scrollViews.firstMatch.swipeUp() }
-            else { app.scrollViews.firstMatch.swipeDown() }
+    /// A new process, once the old one has left the port. It opens with the Settings tab as the last one.
+    @MainActor private func relaunch(_ app: XCUIApplication) {
+        app.terminate()
+        XCTAssertTrue(waitUntil { !listens("127.0.0.1") && !listens("::1") })
+        app.launch()
+        XCTAssertTrue(app.buttons["Export JSON"].waitForExistence(timeout: 10), "The last tab opens again")
+    }
+
+    /// Only the Settings tab shows whether a change still waits for its save.
+    @MainActor private func openSavedSettings(of app: XCUIApplication) {
+        open("Settings", in: app)
+        XCTAssertTrue(waitUntil(10) {
+            app.buttons["Export JSON"].exists && app.buttons["Export JSON"].isEnabled
+                && !app.staticTexts["Saving changes..."].exists && !app.buttons["Retry Save"].exists
+        }, "The settings must be saved")
+    }
+
+    // MARK: Actions and observations
+
+    @MainActor private func open(_ name: String, in app: XCUIApplication) {
+        if app.keyboards.firstMatch.exists {
+            // The number pad covers the tabs and has no return key; an address field closes it.
+            let address = app.textFields.element(boundBy: 5)
+            reveal(address, in: app)
+            address.tap()
+            address.typeText("\n")
+            XCTAssertTrue(waitUntil { !app.keyboards.firstMatch.exists })
         }
-        XCTAssertTrue(element.exists && element.isHittable, "Control must be reachable without production UI substitutions")
+        let tab = app.tabBars.buttons[name]
+        XCTAssertTrue(waitUntil(10) { tab.exists && tab.isHittable })
+        tab.tap()
     }
 
-    @MainActor private func replace(_ field: XCUIElement, with text: String) {
-        XCTAssertTrue(field.isEnabled)
+    @MainActor private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        let form = app.scrollViews.firstMatch
+        for _ in 0..<12 where !element.isHittable {
+            if element.frame.midY > form.frame.midY { form.swipeUp() } else { form.swipeDown() }
+        }
+        XCTAssertTrue(element.isHittable, "Scrolling must reach \(element)")
+    }
+
+    @MainActor private func enter(_ text: String, in field: XCUIElement, of app: XCUIApplication) {
+        reveal(field, in: app)
         field.tap()
         let previous = field.value as? String ?? ""
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count) + text)
         XCTAssertEqual(field.value as? String, text)
     }
 
-    private func waitUntil(_ condition: () -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(5)
+    private func waitUntil(_ seconds: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
         repeat {
             if condition() { return true }
             Thread.sleep(forTimeInterval: 0.05)
@@ -193,49 +219,30 @@ final class SettingsPersistenceUITests: XCTestCase {
         return false
     }
 
-    private func capture(_ name: String) {
+    @MainActor private func capture(_ name: String) {
         let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        image.name = name; image.lifetime = .keepAlways
+        image.name = name
+        image.lifetime = .keepAlways
         add(image)
     }
 
-    private static func handshake(ipv6: Bool = false) -> Bool {
-        let fd = Darwin.socket(ipv6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
-        defer { Darwin.close(fd) }
+    /// A SOCKS5 greeting. The text Running alone does not prove a listener.
+    private func listens(_ host: String) -> Bool {
+        var hints = addrinfo()
+        hints.ai_flags = AI_NUMERICHOST
+        hints.ai_socktype = SOCK_STREAM
+        var found: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, "1080", &hints, &found) == 0, let address = found?.pointee else { return false }
+        defer { freeaddrinfo(found) }
+        let client = socket(address.ai_family, SOCK_STREAM, 0)
+        guard client >= 0 else { return false }
+        defer { close(client) }
         var noSignal: Int32 = 1
-        var timeout = timeval(tv_sec: 0, tv_usec: 250_000)
-        guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout.size(ofValue: noSignal))) == 0,
-              setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout))) == 0,
-              setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout))) == 0 else { return false }
-        let connected: Bool
-        if ipv6 {
-            var address = sockaddr_in6()
-            address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
-            address.sin6_family = sa_family_t(AF_INET6)
-            address.sin6_port = UInt16(1080).bigEndian
-            guard inet_pton(AF_INET6, "::1", &address.sin6_addr) == 1 else { return false }
-            connected = withUnsafePointer(to: &address) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) == 0
-                }
-            }
-        } else {
-            var address = sockaddr_in()
-            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            address.sin_family = sa_family_t(AF_INET)
-            address.sin_port = UInt16(1080).bigEndian
-            guard inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1 else { return false }
-            connected = withUnsafePointer(to: &address) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
-                }
-            }
-        }
-        guard connected else { return false }
-        let request: [UInt8] = [5, 1, 0]
-        guard request.withUnsafeBytes({ Darwin.send(fd, $0.baseAddress, $0.count, 0) }) == request.count else { return false }
-        var reply: [UInt8] = [0, 0]
-        return reply.withUnsafeMutableBytes { Darwin.recv(fd, $0.baseAddress, $0.count, MSG_WAITALL) } == 2 && reply == [5, 0]
+        var limit = timeval(tv_sec: 0, tv_usec: 250_000)
+        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout.size(ofValue: noSignal)))
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout.size(ofValue: limit)))
+        var bytes: [UInt8] = [5, 1, 0]
+        return connect(client, address.ai_addr, address.ai_addrlen) == 0 && send(client, bytes, 3, 0) == 3
+            && recv(client, &bytes, 2, MSG_WAITALL) == 2 && bytes.starts(with: [5, 0])
     }
 }
