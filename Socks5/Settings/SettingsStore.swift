@@ -160,7 +160,7 @@ final class SettingsStore: @MainActor ObservableObject {
 
     /// Repeats a failed save and reports when the storage has nothing left to do. Edits never wait for it.
     func flush() async throws {
-        if loadState == .ready, !busy, pending == nil, savePending { pending = value }
+        if loadState == .ready, saving == nil, pending == nil, savePending { pending = value }
         try await withCheckedThrowingContinuation { (receipt: CheckedContinuation<Void, Error>) in
             flushWaiters.append(receipt)
             pump()

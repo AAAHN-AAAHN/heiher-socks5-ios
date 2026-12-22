@@ -186,6 +186,22 @@ import Combine
         store.set(\.background.continuousLocation, false)
         try await store.flush()
         check(try fixture.saved == store.value && store.errorMessage == nil)
+
+        // A retry during an import repeats the save after it.
+        disk.fail(.write)
+        store.set(\.server.workers, "5")
+        _ = await failure { try await store.flush() }
+        disk.hold(.pick)
+        let document = try fixture.document(Data("not JSON".utf8))
+        let task = Task { try await store.importFile(document) }
+        await disk.reached()
+        let retry = Task { try await store.flush() }
+        await Task.yield()
+        disk.fail(.write, false)
+        disk.release()
+        _ = await failure { try await task.value }
+        try await retry.value
+        check(try fixture.saved == store.value && store.errorMessage == nil)
         try fixture.end()
         print("PASS: a failed save is shown, keeps Off and the old file, and is repeated only by a choice or a retry")
     }
