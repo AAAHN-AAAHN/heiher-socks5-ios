@@ -180,9 +180,10 @@ struct UDPEchoServiceTests {
         }
         precondition(model.storageError == nil)
 
-        // A file that cannot be read keeps its content. Retry takes it once it can.
-        let damaged = Data("{\"enabled\":".utf8)
-        try damaged.write(to: url)
+        // Settings that cannot be read, here because of a folder in their place, stay as they are.
+        // Retry takes them once it can.
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
         let failed = PeriodicUDPEchoModel(store: PeriodicUDPEchoStore(url: url))
         try await wait { failed.storageError != nil }
         failed.setEnabled(true)
@@ -190,12 +191,26 @@ struct UDPEchoServiceTests {
         failed.retryStorage()
         precondition(failed.storageError == nil)
         try await wait { failed.storageError != nil }
-        let unchanged = try Data(contentsOf: url)
-        precondition(unchanged == damaged && !failed.isLoaded && !failed.enabled)
+        precondition(!failed.isLoaded && !failed.enabled)
+        try FileManager.default.removeItem(at: url)
         try data.write(to: url)
         failed.retryStorage()
         try await wait { failed.isLoaded }
         precondition(failed.settings == stored && failed.storageError == nil)
+
+        // Damaged settings are lost. The defaults can be used, and an edit or Retry replaces the file.
+        for edit in ["2000", nil] {
+            try Data("{\"enabled\":".utf8).write(to: url)
+            let damaged = PeriodicUDPEchoModel(store: PeriodicUDPEchoStore(url: url))
+            try await wait { damaged.storageError != nil }
+            precondition(damaged.isLoaded && damaged.settings == PeriodicUDPEchoSettings())
+            if let edit { damaged.setPeriod(edit) } else { damaged.retryStorage() }
+            let replaced = PeriodicUDPEchoSettings(period: edit ?? "1000")
+            try await wait {
+                (try? JSONDecoder().decode(PeriodicUDPEchoSettings.self, from: Data(contentsOf: url))) == replaced
+            }
+            try await wait { damaged.storageError == nil }
+        }
 
         // A failed save keeps the edit. Retry stores it.
         try FileManager.default.removeItem(at: directory)

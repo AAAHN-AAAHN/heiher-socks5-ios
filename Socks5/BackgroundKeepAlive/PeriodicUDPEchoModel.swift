@@ -11,8 +11,8 @@ final class PeriodicUDPEchoModel: @MainActor ObservableObject {
     private(set) var state = "Off"
     private(set) var sentCount: UInt64 = 0
     private(set) var storageError: String?
-    /// The stored settings are known. An edit before that would store defaults
-    /// for the fields that it does not change.
+    /// The stored settings are known, or damaged and thus lost. An edit before
+    /// that would store defaults for the fields that it does not change.
     private(set) var isLoaded: Bool
     var enabled: Bool { settings.enabled }
     var destinations: String { settings.destinations }
@@ -57,7 +57,7 @@ final class PeriodicUDPEchoModel: @MainActor ObservableObject {
         service.setServer(resolve: resolve, runID: runID)
     }
 
-    /// Repeats the failed load or save.
+    /// Repeats the failed load or save. A damaged file is replaced.
     func retryStorage() {
         storageError = nil
         if isLoaded { persist() } else { load() }
@@ -91,6 +91,8 @@ final class PeriodicUDPEchoModel: @MainActor ObservableObject {
                     isLoaded = true
                     if let value { apply(value) }
                 case .failure(let error):
+                    // A file that cannot be read now may still hold the settings.
+                    isLoaded = error is DecodingError
                     storageError = error.localizedDescription
                 }
                 objectWillChange.send()
