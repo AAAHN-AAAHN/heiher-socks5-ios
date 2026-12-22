@@ -1,164 +1,208 @@
+diff --git a/src/hev-main.c b/src/hev-main.c
+index cb444df1817fa8661d9fe7aeeb9086c691b4fe04..48a34de4f2010a39da5e43757c73ee28a5122d56 100644
+--- a/src/hev-main.c
++++ b/src/hev-main.c
+@@ -107,6 +107,12 @@ exit1:
+     return res;
+ }
+ 
++EXPORT_SYMBOL int
++hev_socks5_server_listener_info (HevSocks5ListenerInfo *info)
++{
++    return hev_socks5_proxy_get_listener (info);
++}
++
+ EXPORT_SYMBOL int
+ hev_socks5_server_main_from_file (const char *config_path)
+ {
 diff --git a/src/hev-main.h b/src/hev-main.h
+index 37a3c8ce0db9f734f07bfc57b3b59df8559562e6..13cbd6f2fde2f56aadb4dc5c33e34e1d7f7e313a 100644
 --- a/src/hev-main.h
 +++ b/src/hev-main.h
-@@ -18,2 +18,14 @@
- #endif
+@@ -27,6 +27,33 @@ extern "C" {
+  */
+ int hev_socks5_server_main_from_file (const char *config_path);
+ 
++typedef struct _HevSocks5ListenerInfo HevSocks5ListenerInfo;
 +
-+/* Read-only metadata for an actual ready TCP listener. No socket is borrowed.
-+ * Returns 1 and copies a snapshot, or returns 0 and clears the output.
-+ * port is host order; an IPv6 zone is a numeric local scope in address.
-+ * Mapped wildcards retain the effective TCP bind's IPv4 family on Darwin. */
-+typedef struct
++/**
++ * HevSocks5ListenerInfo:
++ * @address: numeric IPv6 address, IPv4-mapped for an IPv4 listener
++ * @port: port in host byte order
++ * @ipv6_only: whether the listener refuses IPv4 connections
++ */
++struct _HevSocks5ListenerInfo
 +{
 +    char address[64];
 +    unsigned short port;
 +    int ipv6_only;
-+} HevSocks5ListenerInfo;
++};
++
++/**
++ * hev_socks5_server_listener_info:
++ * @info: (out): listener info
++ *
++ * Get the TCP listener of the running socks5 server. With listen port zero
++ * every worker has its own port, one of them is returned.
++ *
++ * Returns: returns non-zero from the start of the workers until the stop,
++ * otherwise clears @info and returns zero.
++ */
 +int hev_socks5_server_listener_info (HevSocks5ListenerInfo *info);
- 
++
+ /**
+  * hev_socks5_server_main_from_str:
+  * @config_str: string config
 diff --git a/src/hev-socket-factory.c b/src/hev-socket-factory.c
+index 9facd901fbfe5be8fa7feb1367987fc7ca357e57..c806566c6d92d5ac9c23c8985d8715a58c6610c0 100644
 --- a/src/hev-socket-factory.c
 +++ b/src/hev-socket-factory.c
-@@ -74,2 +74,8 @@
- int
-+hev_socket_factory_is_ipv4 (HevSocketFactory *self)
-+{
-+    return IN6_IS_ADDR_V4MAPPED (&self->addr.sin6_addr);
-+}
+@@ -7,6 +7,7 @@
+  ============================================================================
+  */
+ 
++#include <stdio.h>
+ #include <string.h>
+ 
+ #include <hev-sys.h>
+@@ -140,3 +141,30 @@ exit_close:
+ exit:
+     return -1;
+ }
 +
-+int
- hev_socket_factory_get (HevSocketFactory *self)
++void
++hev_socket_factory_get_info (HevSocketFactory *self, int fd,
++                             HevSocks5ListenerInfo *info)
++{
++    struct sockaddr_in6 addr;
++    socklen_t len = sizeof (addr);
++
++    memset (info, 0, sizeof (HevSocks5ListenerInfo));
++
++    /*
++     * Only the port may be chosen by the system. The address is the bound one,
++     * Darwin reports an IPv4-mapped wildcard as the IPv6 wildcard.
++     */
++    if (hev_task_io_socket_getsockname (fd, (struct sockaddr *)&addr, &len) < 0)
++        return;
++
++    inet_ntop (AF_INET6, &self->addr.sin6_addr, info->address,
++               sizeof (info->address));
++    if (self->addr.sin6_scope_id) {
++        len = strlen (info->address);
++        snprintf (info->address + len, sizeof (info->address) - len, "%%%u",
++                  (unsigned int)self->addr.sin6_scope_id);
++    }
++    info->port = ntohs (addr.sin6_port);
++    info->ipv6_only = self->ipv6_only;
++}
 diff --git a/src/hev-socket-factory.h b/src/hev-socket-factory.h
+index fe3c0e2129bcf931c2d7df6e074878b75bc995c5..f82ec5eff20174eb4d7cd6b768d18fff3a9a9c64 100644
 --- a/src/hev-socket-factory.h
 +++ b/src/hev-socket-factory.h
-@@ -19,2 +19,3 @@
- int hev_socket_factory_get (HevSocketFactory *self);
-+int hev_socket_factory_is_ipv4 (HevSocketFactory *self);
+@@ -10,6 +10,8 @@
+ #ifndef __HEV_SOCKET_FACTORY_H__
+ #define __HEV_SOCKET_FACTORY_H__
  
++#include "hev-main.h"
++
+ typedef struct _HevSocketFactory HevSocketFactory;
+ 
+ HevSocketFactory *hev_socket_factory_new (const char *addr, const char *port,
+@@ -17,5 +19,7 @@ HevSocketFactory *hev_socket_factory_new (const char *addr, const char *port,
+ void hev_socket_factory_destroy (HevSocketFactory *self);
+ 
+ int hev_socket_factory_get (HevSocketFactory *self);
++void hev_socket_factory_get_info (HevSocketFactory *self, int fd,
++                                  HevSocks5ListenerInfo *info);
+ 
+ #endif /* __HEV_SOCKET_FACTORY_H__ */
 diff --git a/src/hev-socks5-proxy.c b/src/hev-socks5-proxy.c
+index f9a1f9979b7722fd677cae4fc39510af37d57410..fea334e1820b656f9bd1a771e69928653ebafeae 100644
 --- a/src/hev-socks5-proxy.c
 +++ b/src/hev-socks5-proxy.c
-@@ -16,2 +16,3 @@
- #include <stdatomic.h>
-+#include <arpa/inet.h>
+@@ -299,6 +299,32 @@ exit:
+     return NULL;
+ }
  
-@@ -35,2 +36,3 @@
- #include "hev-socks5-proxy.h"
-+#include "hev-main.h"
- 
-@@ -64,2 +66,82 @@
- #endif
-+static pthread_mutex_t listener_lock = PTHREAD_MUTEX_INITIALIZER;
++static HevSocks5ListenerInfo listener;
 +static HevSocks5ListenerInfo listener_info;
-+static int listener_ready;
++static HevMutex listener_mutex = HEV_MUTEX_INITIALIZER;
 +
 +static void
-+listener_clear (void)
++hev_socks5_proxy_set_listener (int ready)
 +{
-+    pthread_mutex_lock (&listener_lock);
-+    listener_ready = 0;
-+    memset (&listener_info, 0, sizeof (listener_info));
-+    pthread_mutex_unlock (&listener_lock);
++    hev_mutex_lock (&listener_mutex);
++    /* A stop sets SYNC_WAIT before it withdraws and leaves SYNC_SENT. */
++    if (ready && !(atomic_load (&tsync) & (SYNC_WAIT | SYNC_SENT)))
++        listener_info = listener;
++    else
++        memset (&listener_info, 0, sizeof (listener_info));
++    hev_mutex_unlock (&listener_mutex);
 +}
 +
 +int
-+hev_socks5_server_listener_info (HevSocks5ListenerInfo *info)
++hev_socks5_proxy_get_listener (HevSocks5ListenerInfo *info)
 +{
-+    int ready;
-+
-+    if (!info)
-+        return 0;
-+    pthread_mutex_lock (&listener_lock);
-+    ready = listener_ready;
++    hev_mutex_lock (&listener_mutex);
 +    *info = listener_info;
-+    pthread_mutex_unlock (&listener_lock);
-+    return ready;
++    hev_mutex_unlock (&listener_mutex);
++
++    return info->port != 0;
 +}
 +
-+static int
-+listener_read (int fd, int ipv4, HevSocks5ListenerInfo *info)
-+{
-+    struct sockaddr_storage address = { 0 };
-+    socklen_t length = sizeof (address);
-+    char text[INET6_ADDRSTRLEN];
-+    const void *ip;
-+    unsigned int scope = 0;
-+
-+    if (getsockname (fd, (struct sockaddr *)&address, &length) < 0)
-+        return -1;
-+    if (address.ss_family == AF_INET && length >= sizeof (struct sockaddr_in)) {
-+        struct sockaddr_in *v4 = (struct sockaddr_in *)&address;
-+        ip = &v4->sin_addr;
-+        info->port = ntohs (v4->sin_port);
-+    } else if (address.ss_family == AF_INET6 &&
-+               length >= sizeof (struct sockaddr_in6)) {
-+        struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)&address;
-+        socklen_t size = sizeof (info->ipv6_only);
-+        /* Darwin reports a mapped IPv4 wildcard as :: although this listener
-+         * accepts only IPv4. Preserve its already resolved TCP bind family. */
-+        if (ipv4 && IN6_IS_ADDR_UNSPECIFIED (&v6->sin6_addr))
-+            v6->sin6_addr.s6_addr[10] = v6->sin6_addr.s6_addr[11] = 0xff;
-+        ip = &v6->sin6_addr;
-+        scope = v6->sin6_scope_id;
-+        info->port = ntohs (v6->sin6_port);
-+        if (getsockopt (fd, IPPROTO_IPV6, IPV6_V6ONLY, &info->ipv6_only,
-+                        &size) < 0)
-+            return -1;
-+    } else
-+        return -1;
-+    if (!info->port || !inet_ntop (address.ss_family, ip, text, sizeof (text)))
-+        return -1;
-+    if (scope)
-+        snprintf (info->address, sizeof (info->address), "%s%%%u", text, scope);
-+    else
-+        snprintf (info->address, sizeof (info->address), "%s", text);
-+    return 0;
-+}
-+
-+static void
-+listener_publish (const HevSocks5ListenerInfo *info)
-+{
-+    pthread_mutex_lock (&listener_lock);
-+    /* A Stop before or during init must not advertise a new usable run. Stop
-+     * acquires SYNC_WAIT before clearing this snapshot. */
-+    if (!(atomic_load (&tsync) &
-+          (SYNC_STOP | SYNC_ABRT | SYNC_SENT | SYNC_WAIT))) {
-+        listener_info = *info;
-+        listener_ready = 1;
-+    }
-+    pthread_mutex_unlock (&listener_lock);
-+}
+ int
+ hev_socks5_proxy_init (void)
+ {
+@@ -366,6 +392,9 @@ hev_socks5_proxy_init (void)
+         }
+         worker_list[i].worker = worker;
  
-@@ -344,2 +426,3 @@
-     HevSocketFactory *factory;
-+    HevSocks5ListenerInfo actual_listener = { 0 };
-     const char *listen_addr;
-@@ -358,2 +441,4 @@
- 
-+    listener_clear ();
++        if (i == 0)
++            hev_socket_factory_get_info (factory, fd, &listener);
 +
-     LOG_D ("socks5 proxy init");
-@@ -417,5 +502,9 @@
- 
--        /* Skip worker 0 */
--        if (i == 0)
-+        /* Use one actual listener even when port 0 yields per-worker ports. */
-+        if (i == 0) {
-+            if (listener_read (fd, hev_socket_factory_is_ipv4 (factory),
-+                               &actual_listener) < 0)
-+                goto exit;
+         /* Skip worker 0 */
+         if (i == 0)
              continue;
-+        }
+@@ -416,6 +445,8 @@ hev_socks5_proxy_fini (void)
  
-@@ -461,2 +550,3 @@
-     atomic_fetch_or (&tsync, SYNC_SEND);
-+    listener_publish (&actual_listener);
+     LOG_D ("socks5 proxy fini");
  
-@@ -479,2 +569,3 @@
++    hev_socks5_proxy_set_listener (0);
++
+ retry:
+     res = atomic_fetch_and (&tsync, ~(SYNC_SEND | SYNC_STOP | SYNC_SENT));
+     if (res & SYNC_WAIT) {
+@@ -472,6 +503,8 @@ hev_socks5_proxy_run (void)
+     else
+         LOG_E ("socks5 proxy reload task");
  
-+    listener_clear ();
-     atomic_store (&reload_fd, -1);
-@@ -581,2 +672,3 @@
++    hev_socks5_proxy_set_listener (1);
++
+     hev_socks5_worker_start (worker_list[0].worker);
  
-+    listener_clear ();
+     hev_task_system_run ();
+@@ -491,6 +524,8 @@ retry:
+         goto retry;
+     }
+ 
++    hev_socks5_proxy_set_listener (0);
++
      if (res & SYNC_SEND) {
+         res = atomic_fetch_or (&tsync, SYNC_SENT);
+         if (!(res & SYNC_SENT)) {
+diff --git a/src/hev-socks5-proxy.h b/src/hev-socks5-proxy.h
+index d94ebeaf668f2f2812a72d9a2cbefb0d4098d58f..a0f6edc72561593dbc82cac6c9a9c483200bd8b0 100644
+--- a/src/hev-socks5-proxy.h
++++ b/src/hev-socks5-proxy.h
+@@ -10,6 +10,10 @@
+ #ifndef __HEV_SOCKS5_PROXY_H__
+ #define __HEV_SOCKS5_PROXY_H__
+ 
++#include "hev-main.h"
++
++int hev_socks5_proxy_get_listener (HevSocks5ListenerInfo *info);
++
+ int hev_socks5_proxy_init (void);
+ void hev_socks5_proxy_fini (void);
+ 
