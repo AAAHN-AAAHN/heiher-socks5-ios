@@ -2,7 +2,8 @@
   "name": "server-control",
   "patches": [
     {"file": "hev-server-lifecycle.patch", "repository": "."},
-    {"file": "hev-server-startup-stop.patch", "repository": "."}
+    {"file": "hev-server-startup-stop.patch", "repository": "."},
+    {"file": "hev-server-signals.patch", "repository": "."}
   ],
   "owns": ["Patches/hev-server-", "Socks5.xcodeproj/", "Socks5/", "Tests/ServerControl/"],
   "checks": [

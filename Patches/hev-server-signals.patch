@@ -1,0 +1,13 @@
+diff --git a/Makefile b/Makefile
+index e567f4576683169402f6c37b791ae6ee5ebabf8c..da8f6aab46695b0beda58d62888588bf5e4c081b 100644
+--- a/Makefile
++++ b/Makefile
+@@ -78,7 +78,7 @@ endif
+ -include build.mk
+ CCFLAGS+=$(VERSION_CFLAGS)
+ ifneq ($(OS),Windows_NT)
+-TPFLAGS=ENABLE_STACK_OVERFLOW_DETECTOR=1
++TPFLAGS=ENABLE_STACK_OVERFLOW_DETECTOR=0
+ endif
+ CCSRCS=$(filter %.c,$(SRCFILES))
+ ASSRCS=$(filter %.S,$(SRCFILES))
