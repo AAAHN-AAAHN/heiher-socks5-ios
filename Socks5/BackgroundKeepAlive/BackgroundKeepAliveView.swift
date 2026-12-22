@@ -55,6 +55,7 @@ struct BackgroundKeepAliveView: View {
                         TextField("Destination IP", text: Binding(get: { udpEcho.destinations },
                                                                   set: { udpEcho.setDestinations($0) }),
                                   prompt: Text("1.1.1.1, 192.168.0.9"), axis: .vertical)
+                            .foregroundStyle(Color.primary)
                             .multilineTextAlignment(.trailing)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -66,6 +67,7 @@ struct BackgroundKeepAliveView: View {
                         TextField("Period (ms)", text: Binding(get: { udpEcho.period },
                                                                set: { udpEcho.setPeriod($0) }),
                                   prompt: Text("1000"))
+                            .foregroundStyle(Color.primary)
                             .multilineTextAlignment(.trailing)
                             .keyboardType(.numberPad)
                             .focused($focusedInput, equals: .period)
