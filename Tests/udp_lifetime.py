@@ -2,12 +2,11 @@
 import concurrent.futures
 import contextlib
 import socket
-import struct
 import sys
 import time
 
-from udp_client import (PLAIN, QUIET, Server, datagram, encode, ended, exact, pattern, receive, request,
-                        roundtrip)
+from udp_client import (PLAIN, QUIET, Server, datagram, encode, ended, exact, frame, framed_answer, pattern,
+                        receive, request, roundtrip)
 
 HOST = '127.0.0.1'
 UDP, FRAMES = 3, 5  # The commands UDP ASSOCIATE and UDP in TCP.
@@ -57,7 +56,7 @@ def last_datagram(server, command, used, size):
         else:
             control = sender = stack.enter_context(socket.create_connection((HOST, server.port), 5))
             assert request(control, command, encode('0.0.0.0', 0))[0] == 0
-            data = struct.pack('!HB', size, 3 + len(address)) + address + payload
+            data = frame(address, payload)
         if used:
             sender.sendall(data)
             assert receive(destination, 1) == [payload]
@@ -67,15 +66,34 @@ def last_datagram(server, command, used, size):
         assert receive(destination, 1) == [payload]
 
 
-def closed(sock):
+def finished_client(server):
+    """A client of UDP in TCP that has finished sending still gets its answers. Then the idle time counts."""
+    payloads = [pattern(size, 7) for size in (5, 0, 2048, 48001, 1)]
+    with datagram(HOST) as destination, socket.create_connection((HOST, server.port), 5) as control:
+        assert request(control, FRAMES, encode('0.0.0.0', 0))[0] == 0
+        for payload in payloads:
+            control.sendall(frame(encode(*destination.getsockname()), payload))
+        control.shutdown(socket.SHUT_WR)
+        requests = [destination.recvfrom(70000) for _ in payloads]
+        time.sleep(.2)
+        for payload, relay in requests:
+            destination.sendto(payload, relay)
+        for payload in payloads:
+            framed_answer(control, destination, payload)
+        between(ended(control, 5), 1.8, 4)
+
+
+def closed(sock, attempts):
     """The connected UDP socket has no peer any more."""
-    try:
-        sock.send(b'late')
-        sock.recv(1)
-    except ConnectionRefusedError:
-        return True
-    except socket.timeout:
-        pass
+    sock.settimeout(QUIET)
+    for _ in range(attempts):
+        try:
+            sock.send(b'late')
+            sock.recv(1)
+        except ConnectionRefusedError:
+            return True
+        except socket.timeout:
+            pass
     return False
 
 
@@ -89,13 +107,14 @@ def closed_control(server, command):
         else:
             control = stack.enter_context(socket.create_connection((HOST, server.port), 5))
             assert request(control, command, encode('0.0.0.0', 0))[0] == 0
-            control.sendall(struct.pack('!HB', 6, 3 + len(address)) + address + b'before')
+            control.sendall(frame(address, b'before'))
             _, relay = destination.recvfrom(100)
         destination.connect(relay)
         control.close()
         time.sleep(QUIET)
-        assert closed(destination), 'The destination socket is still open'
-        assert command == FRAMES or closed(udp), 'The relay socket is still open'
+        # A client of UDP in TCP may only have finished sending, until an answer cannot be delivered.
+        assert closed(destination, 3 if command == FRAMES else 1), 'The destination socket is still open'
+        assert command == FRAMES or closed(udp, 1), 'The relay socket is still open'
 
 
 def bind_failure(server):
@@ -157,6 +176,7 @@ def tests(binary, out):
                 yield (f'last datagram {names[command]} {"running" if used else "new"} {size}',
                        lambda arguments=(command, used, size): with_server(last_datagram, *arguments))
         yield f'closed control {names[command]}', lambda command=command: with_server(closed_control, command)
+    yield 'finished client', lambda: with_server(finished_client, udp_read_write_timeout=2000, udp_new_timeout=2000)
     yield 'bind failure', lambda: with_server(bind_failure, main={'bind-address-v4': '192.0.2.1'})
     yield 'unanswered CONNECT', lambda: with_server(unanswered_connect, connect_timeout=1000)
     yield 'default lifetime', minute.result

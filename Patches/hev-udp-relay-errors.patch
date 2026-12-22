@@ -1,5 +1,5 @@
 diff --git a/src/hev-socks5-udp.c b/src/hev-socks5-udp.c
-index 67b652f63372def4b7a68c166e0f321ec6363501..dde72980e817fe6e83889a366a28fb1982b73ea1 100644
+index 67b652f63372def4b7a68c166e0f321ec6363501..a3d139b2f2fa6535a7bd710e38eabd2fdb93ec2a 100644
 --- a/src/hev-socks5-udp.c
 +++ b/src/hev-socks5-udp.c
 @@ -316,7 +316,7 @@ hev_socks5_udp_sendmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
@@ -125,8 +125,8 @@ index 67b652f63372def4b7a68c166e0f321ec6363501..dde72980e817fe6e83889a366a28fb19
                               0;
          udp_buffer_clean (buffer);
  
-+        /* No error of a single datagram ends a direction, so both are over. */
-+        if (*res_f < 0 || *res_b < 0)
++        /* Replies can follow the last request, but only if there was one. */
++        if (*res_b < 0 || (*res_f < 0 && !*bind))
 +            break;
 +
          if (*res_f > 0 || *res_b > 0)

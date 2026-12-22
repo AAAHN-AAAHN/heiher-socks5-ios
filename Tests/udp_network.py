@@ -7,7 +7,7 @@ import socket
 import struct
 import time
 
-from udp_client import (PLAIN, Server, answer, datagram, decode, encode, ended, exact, extra, largest,
+from udp_client import (PLAIN, Server, answer, datagram, encode, ended, extra, frame, framed_answer, largest,
                         pattern, receive, request, roundtrip)
 
 IPV4, IPV6 = HOSTS = '127.0.0.1', '::1'
@@ -43,33 +43,30 @@ def frames(server, host, name=False):
         address = encode(*destination.getsockname()[:2], name)
         for size in (0, 1, 1493, 1500, 1501, 2048, 4096, 30001, 48001, 65507 if host == IPV4 else 65527, 1):
             payload = pattern(size, 11)
-            frame = struct.pack('!HB', size, 3 + len(address)) + address + payload
-            for part in frame[:2], frame[2:5], frame[5:]:
+            data = frame(address, payload)
+            for part in data[:2], data[2:5], data[5:]:
                 control.sendall(part)
             received, relay = destination.recvfrom(70000)
             assert received == payload, f'A frame of {size} bytes arrived as {len(received)} other ones'
             destination.sendto(payload, relay)
-            length, header = struct.unpack('!HB', exact(control, 3))
-            source, _ = decode(exact(control, header - 3))
-            assert (length, source) == (size, destination.getsockname()[:2]), 'Wrong frame header'
-            assert exact(control, length) == payload, 'Changed answer'
+            framed_answer(control, destination, payload)
 
 
 def bad_frames(server):
     """A malformed or incomplete frame reaches nobody and ends the connection."""
     with datagram(IPV4) as destination:
         address = encode(*destination.getsockname())
-        for frame in (b'\0\x08', struct.pack('!HB', 4, 9) + address + b'data', b'\0\1\5\x7f\0x',
-                      struct.pack('!HB', 2048, 10) + address + b'short'):
+        for data in (b'\0\x08', struct.pack('!HB', 4, 9) + address + b'data', b'\0\1\5\x7f\0x',
+                     struct.pack('!HB', 2048, 10) + address + b'short'):
             with socket.create_connection((IPV4, server.port), 5) as control:
                 assert request(control, 5, encode('0.0.0.0', 0))[0] == 0
-                control.sendall(frame)
+                control.sendall(data)
                 try:
                     control.shutdown(socket.SHUT_WR)
                 except OSError as error:  # The server may already have closed it.
                     assert error.errno in (errno.ENOTCONN, errno.ECONNRESET, errno.EPIPE)
-                assert ended(control, 5) is not None, f'The connection stays open after {frame[:16]}'
-                assert not extra(destination), f'A datagram came out of {frame[:16]}'
+                assert ended(control, 5) is not None, f'The connection stays open after {data[:16]}'
+                assert not extra(destination), f'A datagram came out of {data[:16]}'
 
 
 def first_peer(server, host):

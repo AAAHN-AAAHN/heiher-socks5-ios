@@ -82,9 +82,10 @@ typedef struct
     int tcp; /* UDP-in-TCP instead of UDP-in-UDP. */
     int sizes[4]; /* Requests, terminated by 0. */
     int late; /* The last request follows the delivery of the first. */
-    int close; /* The client closes behind its last request. */
+    int close; /* The client finishes its stream behind the last request. */
     int cut; /* The last frame misses these bytes. */
     int unread; /* The client leaves a reply unread until its write ends. */
+    int answer; /* A reply arrives after 50 ms and reaches the client. */
     int no_memory; /* Every allocation fails. */
     int no_bind; /* The bind of the destination socket fails. */
     int no_fd; /* Registration of the client (1) or other (2) fails. */
@@ -139,13 +140,17 @@ static const Case cases[] = {
       .tcp = 1,
       .sizes = { 5 },
       .close = 1,
-      .passed = 1 },
+      .answer = 1,
+      .passed = 1,
+      .idle = 1 },
     { .name = "later frame, then close",
       .tcp = 1,
       .sizes = { 5, 48001 },
       .late = 1,
       .close = 1,
-      .passed = 3 },
+      .answer = 1,
+      .passed = 3,
+      .idle = 1 },
     { .name = "close without a datagram", .close = 1 },
     { .name = "close without a frame", .tcp = 1, .close = 1 },
     { .name = "cut first frame, then close",
@@ -159,7 +164,9 @@ static const Case cases[] = {
       .late = 1,
       .close = 1,
       .cut = 3,
-      .passed = 1 },
+      .answer = 1,
+      .passed = 1,
+      .idle = 1 },
     { .name = "no memory for a datagram",
       .sizes = { 48001, 5 },
       .no_memory = 1,
@@ -175,7 +182,9 @@ static const Case cases[] = {
       .late = 1,
       .close = 1,
       .no_memory = 1,
-      .passed = 1 },
+      .answer = 1,
+      .passed = 1,
+      .idle = 1 },
     { .name = "stop", .sizes = { 48001 }, .stop = 1, .passed = 1 },
     { .name = "stop before any datagram", .stop = 1 },
 };
@@ -190,7 +199,7 @@ static unsigned char bytes[48001];
 static HevSocks5 self;
 static HevTask *relay_task;
 static int control[2], front, client, relay, destination;
-static struct sockaddr_in6 target;
+static struct sockaddr_in6 source, target;
 static int binds, result, returned, elapsed;
 
 static int
@@ -279,26 +288,37 @@ run_relay (void *data)
     }
 }
 
-/* The client and the server while the association runs. */
+static void
+reply (const void *data, size_t size)
+{
+    assert (sendto (destination, data, size, 0, (struct sockaddr *)&source,
+                    sizeof (source)) == size);
+}
+
+/* The client, the destination and the server while the association runs. */
 static void
 run_client (void *data)
 {
-    static unsigned char reply[60000];
+    static unsigned char buf[60000];
     int waited = 0;
     int count;
 
     for (count = 0; test->sizes[count]; count++)
         ;
     if (test->late) {
-        while (recv (destination, reply, sizeof (reply), MSG_PEEK) < 0)
+        while (recv (destination, buf, sizeof (buf), MSG_PEEK) < 0)
             hev_task_sleep (1);
         request (test->sizes[count - 1], test->cut);
         assert (!shutdown (control[1], SHUT_WR));
     }
     while (!returned) {
-        if (test->stop && waited++ == 50) {
-            hev_socks5_set_timeout (&self, 0);
-            hev_task_wakeup (relay_task);
+        if (waited++ == 50) {
+            if (test->answer)
+                reply ("answer", 6);
+            if (test->stop) {
+                hev_socks5_set_timeout (&self, 0);
+                hev_task_wakeup (relay_task);
+            }
         }
         hev_task_sleep (1);
     }
@@ -338,13 +358,11 @@ run (const Case *value, int buffers)
         assert (!connect (front, (struct sockaddr *)&peer, sizeof (peer)));
         assert (!connect (client, (struct sockaddr *)&addr, sizeof (addr)));
     }
-    relay = udp_socket (&addr);
+    relay = udp_socket (&source);
     destination = udp_socket (&target);
     fail_fd = test->no_fd == 1 ? front : test->no_fd == 2 ? relay : -1;
     if (test->unread)
-        assert (sendto (destination, bytes, sizeof (bytes), 0,
-                        (struct sockaddr *)&addr,
-                        sizeof (addr)) == sizeof (bytes));
+        reply (bytes, sizeof (bytes));
 
     memset (&self, 0, sizeof (self));
     HEV_OBJECT (&self)->klass = &klass.base;
@@ -386,6 +404,11 @@ run (const Case *value, int buffers)
             binds);
     fflush (stdout);
     assert (result == test->result && passed == test->passed && !blocks);
+    if (test->answer) {
+        ssize_t len = recv (control[1], data, sizeof (data), 0);
+
+        assert (len > 6 && !memcmp (data + len - 6, "answer", 6));
+    }
     if (test->idle)
         assert (elapsed >= TIMEOUT && elapsed < TIMEOUT * 2);
     else

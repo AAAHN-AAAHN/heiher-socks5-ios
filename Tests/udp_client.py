@@ -36,6 +36,11 @@ def decode(data):
     return (host, struct.unpack('!H', data[1 + size:3 + size])[0]), data[3 + size:]
 
 
+def frame(address, payload):
+    """A datagram of UDP in TCP."""
+    return struct.pack('!HB', len(payload), 3 + len(address)) + address + payload
+
+
 def largest(host, name=False):
     """The largest payload that fits behind its SOCKS5 header into one datagram."""
     return (65527 if ':' in host else 65507) - len(PLAIN + encode(host, 0, name))
@@ -104,6 +109,14 @@ def answer(udp, destination, payload):
     source, received = decode(data[3:])
     assert data[:3] == PLAIN and source == destination.getsockname()[:2], f'Wrong header {data[:22]}'
     assert received == payload, f'An answer of {len(payload)} bytes arrived as {len(received)} other ones'
+
+
+def framed_answer(control, destination, payload):
+    """The same for a client of UDP in TCP."""
+    size, header = struct.unpack('!HB', exact(control, 3))
+    source, _ = decode(exact(control, header - 3))
+    assert (size, source) == (len(payload), destination.getsockname()[:2]), 'Wrong frame header'
+    assert exact(control, size) == payload, 'Changed answer'
 
 
 def roundtrip(udp, destination, payload, answered=None, name=False):

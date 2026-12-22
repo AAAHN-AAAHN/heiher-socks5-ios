@@ -77,19 +77,19 @@ def main():
     lifetimes = list(udp_lifetime.tests(server, out))  # Starts the test that takes a minute.
     tests = [*c_tests(core, out), *udp_network.tests(server, out), *lifetimes,
              ('benchmark', lambda: udp_benchmark.compare(core, options.mode, out))]
-    failed = []
+    failures = []
     for name, action in tests:
         started = time.monotonic()
         try:
             action()
         except Exception as error:
-            failed.append(name)
             place = traceback.extract_tb(error.__traceback__)[-1]
-            print(f'FAIL {name}: {type(error).__name__}: {error} (line {place.lineno} of {place.name})', flush=True)
+            failures.append(f'FAIL {name}: {type(error).__name__}: {error} (line {place.lineno} of {place.name})')
+            print(failures[-1], flush=True)
         else:
             print(f'PASS {name} ({time.monotonic() - started:.1f} s)', flush=True)
-    if failed:
-        raise SystemExit(f'FAIL: {len(failed)} of {len(tests)} UDP tests: ' + ', '.join(failed))
+    if failures:
+        raise SystemExit('\n'.join([*failures, f'FAIL: {len(failures)} of {len(tests)} UDP tests']))
     print(f'PASS: {len(tests)} UDP tests')
 
 
