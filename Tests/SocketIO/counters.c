@@ -684,12 +684,38 @@ test_independent_workers (void)
     assert (together < 3 * alone);
 }
 
+/* The time to find the counter of a datagram grows with the number of addresses
+ * that it is compared with. Each one can cost an access to the main memory. */
+static void
+test_many_addresses (void)
+{
+    const uint32_t count = 65536;
+    WmWorker *worker = wm_worker_new ();
+    size_t compared = 0;
+
+    wm_begin_session ();
+    for (uint32_t i = 0; i < count; i++)
+        wm_add (peer4 (worker, 0x0a000001 + i), 1, 0);
+    for (int i = 0; i < BUCKETS; i++) {
+        size_t size =
+            length (worker->buckets[i], offsetof (WmPeer, bucket_next));
+
+        compared += size * (size + 1) / 2;
+    }
+    printf ("%u addresses: a datagram is compared with %.1f of them\n", count,
+            (double)compared / count);
+    fflush (stdout);
+    assert (compared <= 10 * count);
+    wm_worker_release (worker);
+}
+
 int
 main (int argc, char **argv)
 {
     alarm (120);
     if (argc > 1) {
         test_independent_workers ();
+        test_many_addresses ();
         return 0;
     }
     test_addresses ();

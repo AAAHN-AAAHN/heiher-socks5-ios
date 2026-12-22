@@ -231,7 +231,7 @@ index 7beb6cd..fdce6e4 100644
      if (res < 0)
 diff --git a/src/worker_meter.c b/src/worker_meter.c
 new file mode 100644
-index 0000000..d70e00f
+index 0000000..fc15d53
 --- /dev/null
 +++ b/src/worker_meter.c
 @@ -0,0 +1,568 @@
@@ -250,7 +250,7 @@ index 0000000..d70e00f
 +
 +#include "worker_meter.h"
 +
-+#define BUCKETS 256
++#define BUCKETS 4096
 +#define COLLECTING UINT_MAX
 +
 +typedef struct _Address Address;
