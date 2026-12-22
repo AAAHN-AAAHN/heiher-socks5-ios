@@ -13,7 +13,7 @@ SOURCES = HERE.parents[1] / 'Socks5/Statistics'
 LIBRARIES = ('bin/libhev-socks5-server.a', 'third-part/yaml/bin/libyaml.a',
              'third-part/hev-task-system/bin/libhev-task-system.a')
 TESTS = (
-    (HERE.parent / 'traffic_statistics_model.swift', 'TrafficStatistics.swift'),
+    (HERE / 'model.swift', 'TrafficStatistics.swift'),
     (HERE / 'client_model.swift', 'TrafficStatistics.swift'),
     (HERE / 'sampler.swift', 'TrafficStatistics.swift', 'TrafficStatisticsSampler.swift'),
     (HERE / 'writer.swift', 'TrafficStatistics.swift', 'TrafficStatisticsSampler.swift', 'SocketIOWriter.swift'),
