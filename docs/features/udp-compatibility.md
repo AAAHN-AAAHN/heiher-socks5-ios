@@ -45,7 +45,7 @@ A client that has finished sending still receives the answers to its requests un
 - A datagram that cannot be sent is skipped, and the following ones are sent.
 - An error message of the network, for example after a client closed its socket, ends no direction. Later requests and answers pass.
 - If a socket cannot be registered or bound, the association ends at once and releases everything.
-- An association ends with its control connection, or as described above if that connection carries the frames. Datagrams that had arrived before are still forwarded, up to one receive batch: ten of them, or fewer if a second one exceeds 1,500 bytes.
+- An association ends with its control connection, or as described above if that connection carries the frames. Datagrams that arrived while it waited are still forwarded, up to one receive batch: ten of them, or fewer if a second one exceeds 1,500 bytes. One that arrives during another transfer and directly before the end can be lost, as it can upstream.
 - An association without traffic ends after 60 seconds, also if no answer or no datagram at all ever arrived. It needs no CPU time while it waits.
 
 ## Implementation and ownership
@@ -59,7 +59,7 @@ A client that has finished sending still receives the answers to its requests un
 | `Patches/hev-udp-relay-errors.patch` | Limits an error to its datagram, ends an association that cannot work |
 | `Patches/hev-netaddr-result.patch` | Recognizes the positive resolver errors of Darwin, which led to a crash |
 | `Patches/hev-udp-domain.patch` | Rejects unusable names and contradictory frame headers |
-| `Patches/hev-udp-fixed-port.patch` | Lets associations of unknown clients share a fixed port |
+| `Patches/hev-udp-fixed-port.patch` | Lets associations of unknown clients share a configured port, but no port that the system chooses |
 | `Patches/hev-udp-idle-timeout.patch` | Sets the default of `udp-new-timeout` to 60 seconds |
 
 `Build/features.json` names the repository of each patch and the order in which they apply. `replaces` lists the tests of upstream that describe a behavior which a patch changes on purpose.
@@ -84,7 +84,7 @@ Upstream ends an association that never had an answer after a pause of ten secon
 
 `Tests/udp_checks.py --core CORE --mode MODE --out DIR` runs everything for a built engine. It needs Python, a C compiler, Git and IPv6 on the loopback interface.
 
-- C tests include the patched source files unchanged, once with address and undefined behavior sanitizers and once optimized. They compare the rounding and time rules with a complete packet history. They cover failed allocations, every pair of header length and address type of a frame, frames cut at any byte, failing sends and receives, first senders, scopes and names. Complete associations run from the first registration to the last released byte.
+- C tests include the patched source files unchanged, once with address and undefined behavior sanitizers and once optimized. They compare the rounding and time rules with a complete packet history. They cover failed allocations, every pair of header length and address type of a frame, frames cut at any byte, failing sends and receives, first senders, relay ports, scopes and names. Complete associations run from the first registration to the last released byte.
 - One C test runs an association over almost nine minutes with the clock of the buffer running 20 times faster. The sockets, tasks and timers are real.
 - Network tests start the server with the default values of the application, except where a test is about another value. IPv4 and IPv6 clients on the loopback interface use all sizes in both directions, queues of good and bad datagrams, strangers, errors, simultaneous associations, fixed ports, and the end of associations. One association without answers waits the real 60 seconds.
 - A benchmark compares the CPU time of small datagrams with the unpatched engine. More than twice the time is a failure. Growing, shrinking and releasing the buffer once must take less than 0.1 milliseconds.
