@@ -116,8 +116,8 @@ final class AsyncAudioUITests: XCTestCase {
     @MainActor func testLocationTextNamesIOSSettings() {
         let app = launch()
         let text = app.staticTexts["Allow location access in iOS Settings. Precise Location is not required."]
-        if !text.waitForExistence(timeout: 5) { app.swipeUp() }
-        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        for _ in 0..<4 where !text.waitForExistence(timeout: 2) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(text.exists, "The text about iOS Settings is missing")
         screenshot("background-location-text")
     }
 }

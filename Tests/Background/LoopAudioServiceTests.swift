@@ -793,9 +793,8 @@ let serviceCases: [String: AudioCase] = [
         endpoint.use { $0.still = true }
         let screen = makeScreen(endpoint, rebuilds: true)
         await screen.startPlaying()
-        let began = AudioSim.now
         await until("PERMITTED_REBUILD_MISSING", timeout: 15) { endpoint.count("start") == 2 }
-        check(AudioSim.now - began >= 6, "REBUILD_BEFORE_TWO_WINDOWS")
+        checkSpacing(endpoint.times("start"), 6, "REBUILD_BEFORE_TWO_WINDOWS")
         check(endpoint.use { $0.log.last { $0.name == "start" }!.rebuild }, "REBUILD_REUSED_THE_PLAYER")
         await pause(8)
         check(endpoint.count("start") == 2, "MORE_THAN_ONE_REBUILD_PER_EPISODE")

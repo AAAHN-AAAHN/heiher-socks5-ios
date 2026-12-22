@@ -131,8 +131,7 @@ let facadeCases: [String: AudioCase] = [
         service.observeAudioNotifications(names) { _ in check(false, "SUBSCRIBED_TWICE"); return .hint }
         for name in names { AudioSim.post(name) }
         check(delivered.use { $0.map(\.name) } == names, "NOTIFICATION_NOT_OBSERVED")
-        let posted = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async { for name in names { AudioSim.post(name) }; posted.signal() }
+        DispatchQueue.global().async { for name in names { AudioSim.post(name) } }
         await until("NOTIFICATION_NOT_OBSERVED") { delivered.use { $0.count } == 2 * names.count }
         check(delivered.use { $0.suffix(names.count).allSatisfy { !$0.main } }, "SIGNAL_WAITED_FOR_THE_MAIN_THREAD")
         // Off stays Off whatever the system reports.

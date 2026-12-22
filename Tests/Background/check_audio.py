@@ -8,6 +8,7 @@ protection at a time, which the named case must notice. Nothing here proves what
 """
 import argparse
 import concurrent.futures
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -22,6 +23,8 @@ TESTS = ('AudioEndpointBoundaryTests', 'AudioEndpointMocks', 'AudioTestSupport',
 CASE_LIMIT = 120  # Seconds. Every case has shorter limits of its own.
 # On Linux one build also reports data races, which the compiler cannot see in the unchecked types.
 BUILDS = (('-Onone', '-sanitize=thread') if sys.platform == 'linux' else ('-Onone',), ('-O',))
+# That build would otherwise wait a second at the end of every process.
+ENVIRONMENT = {**os.environ, 'TSAN_OPTIONS': 'atexit_sleep_ms=0'}
 
 # The case and marker that notice a missing protection, its file, its code and the code without it.
 PROTECTIONS = (
@@ -138,7 +141,7 @@ def run_case(executable, case):
     name, *options = case.split()
     try:
         result = subprocess.run([executable, name, AUDIO / 'Silence.wav', *options],
-                                capture_output=True, text=True, timeout=CASE_LIMIT)
+                                env=ENVIRONMENT, capture_output=True, text=True, timeout=CASE_LIMIT)
     except subprocess.TimeoutExpired:
         return 'no end within ' + str(CASE_LIMIT) + ' s'
     if result.returncode == 0 and result.stdout == 'PASS ' + name + '\n':
