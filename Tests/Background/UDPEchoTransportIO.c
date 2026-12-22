@@ -1,97 +1,134 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
-/* Test-only syscall boundaries. Successful bytes still reach real sockets. */
+/* Loaded into the test process on Linux. Without a variable it only checks;
+ * bytes that a call reports as sent or received reach a real socket. */
+
+static int
+is_datagram (int fd)
+{
+    int type = 0;
+    socklen_t length = sizeof (type);
+
+    return !getsockopt (fd, SOL_SOCKET, SO_TYPE, &type, &length) &&
+           type == SOCK_DGRAM;
+}
+
+static void
+fail (const char *text)
+{
+    ssize_t res = write (STDERR_FILENO, text, strlen (text));
+
+    (void)res;
+    _exit (70);
+}
+
 ssize_t
 send (int fd, const void *data, size_t length, int flags)
 {
-    static ssize_t (*real_send) (int, const void *, size_t, int);
-    static unsigned int tcp_calls;
-    static unsigned int udp_calls;
-    int type;
-    socklen_t type_length = sizeof (type);
+    static __typeof__ (send) *next;
+    static unsigned int calls[2];
+    int datagram = is_datagram (fd);
+    unsigned int call = ++calls[datagram];
 
-    if (!real_send)
-        real_send = dlsym (RTLD_NEXT, "send");
-    /* Separate diagnostic mode: a real successful datagram, two dropped
-     * attempts, then real successful recovery. No timing-dependent trigger. */
-    if (getenv ("UDP_ECHO_SEND_STATE") &&
-        getsockopt (fd, SOL_SOCKET, SO_TYPE, &type, &type_length) == 0 &&
-        type == SOCK_DGRAM) {
-        unsigned int call = ++udp_calls;
-        if (call == 2 || call == 3) {
-            errno = EMSGSIZE;
-            return -1;
-        }
+    if (!next)
+        next = dlsym (RTLD_NEXT, "send");
+    if (datagram && getenv ("UDP_ECHO_DROP") && (call == 2 || call == 3)) {
+        errno = EMSGSIZE;
+        return -1;
     }
-    if (getenv ("UDP_ECHO_IO_FAULTS") &&
-        getsockopt (fd, SOL_SOCKET, SO_TYPE, &type, &type_length) == 0) {
-        unsigned int call = type == SOCK_STREAM ? ++tcp_calls : ++udp_calls;
-        if (call == 1) {
-            errno = EINTR;
+    if (getenv ("UDP_ECHO_FAULTS")) {
+        if (call <= 2) {
+            errno = call == 1 ? EINTR : EAGAIN;
             return -1;
         }
-        if (call == 2) {
-            errno = EAGAIN;
-            return -1;
-        }
-        if (type == SOCK_STREAM && length > 3)
+        if (!datagram && length > 3)
             length = 3;
-        if (type == SOCK_DGRAM && call == 3 && getenv ("UDP_ECHO_DROP_ONCE")) {
-            errno = EMSGSIZE;
-            return -1;
-        }
     }
-    return real_send (fd, data, length, flags);
+
+    return next (fd, data, length, flags);
 }
 
 ssize_t
 recv (int fd, void *data, size_t length, int flags)
 {
-    static ssize_t (*real_recv) (int, void *, size_t, int);
-    static unsigned int calls;
-    static unsigned int udp_calls;
-    int type;
-    socklen_t type_length = sizeof (type);
+    static __typeof__ (recv) *next;
+    static unsigned int calls[2];
+    int datagram = is_datagram (fd);
+    unsigned int call = ++calls[datagram];
 
-    if (!real_recv)
-        real_recv = dlsym (RTLD_NEXT, "recv");
-    if (getenv ("UDP_ECHO_IO_FAULTS") &&
-        getsockopt (fd, SOL_SOCKET, SO_TYPE, &type, &type_length) == 0) {
-        if (type == SOCK_STREAM) {
-            if (++calls == 1) {
-                errno = EINTR;
-                return -1;
-            }
-            if (length > 1)
-                length = 1;
-        } else if (++udp_calls == 1) {
-            errno = ECONNREFUSED;
+    if (!next)
+        next = dlsym (RTLD_NEXT, "recv");
+    if (length > 2048)
+        fail ("a receive buffer of more than 2,048 bytes\n");
+    if (getenv ("UDP_ECHO_FAULTS")) {
+        if (call == 1) {
+            errno = datagram ? ECONNREFUSED : EINTR;
             return -1;
         }
+        if (!datagram)
+            length = 1;
     }
-    return real_recv (fd, data, length, flags);
+
+    return next (fd, data, length, flags);
 }
 
 int
 connect (int fd, const struct sockaddr *address, socklen_t length)
 {
-    static int (*real_connect) (int, const struct sockaddr *, socklen_t);
-    int type;
-    socklen_t type_length = sizeof (type);
-    int result;
+    static __typeof__ (connect) *next;
+    int res;
 
-    if (!real_connect)
-        real_connect = dlsym (RTLD_NEXT, "connect");
-    result = real_connect (fd, address, length);
-    if (result == 0 && getenv ("UDP_ECHO_IO_FAULTS") &&
-        getsockopt (fd, SOL_SOCKET, SO_TYPE, &type, &type_length) == 0 &&
-        type == SOCK_DGRAM) {
+    if (!next)
+        next = dlsym (RTLD_NEXT, "connect");
+    res = next (fd, address, length);
+    if (!res && getenv ("UDP_ECHO_FAULTS") && is_datagram (fd)) {
         errno = EINTR;
         return -1;
     }
-    return result;
+
+    return res;
+}
+
+int
+close (int fd)
+{
+    static __typeof__ (close) *next;
+    int res;
+
+    if (!next)
+        next = dlsym (RTLD_NEXT, "close");
+    res = next (fd);
+    if (res < 0 && errno == EBADF)
+        fail ("a descriptor was closed twice\n");
+
+    return res;
+}
+
+int
+getaddrinfo (const char *node, const char *service,
+             const struct addrinfo *hints, struct addrinfo **res)
+{
+    static __typeof__ (getaddrinfo) *next;
+    const char *lookups = getenv ("UDP_ECHO_LOOKUPS");
+
+    if (!next)
+        next = dlsym (RTLD_NEXT, "getaddrinfo");
+    if (lookups) {
+        int fd = open (lookups, O_WRONLY | O_APPEND);
+        ssize_t written = write (fd, ".", 1);
+
+        (void)written;
+        close (fd);
+        usleep (400000);
+    }
+
+    return next (node, service, hints, res);
 }

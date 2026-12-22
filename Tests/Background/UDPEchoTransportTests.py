@@ -1,315 +1,226 @@
-#!/usr/bin/env python3
-"""Exercise production SOCKS5 transport against independent real TCP/UDP peers."""
-import argparse
-import json
+"""The client's protocol: every byte of normal exchanges, refused setups and Off at every step."""
 import os
-from pathlib import Path
-import platform
-import select
-import shutil
 import socket
 import struct
-import subprocess
-import threading
+import sys
 import time
 
-if not __debug__:
-    raise SystemExit("Assertions must be enabled.")
+from udp_echo_peer import Peer, Probe, silent
 
-ROOT = Path(__file__).resolve().parents[2]
-HERE = Path(__file__).resolve().parent
-
-
-def exact(connection, count):
-    result = bytearray()
-    while len(result) < count:
-        data = connection.recv(count - len(result))
-        if not data:
-            raise EOFError("control connection closed")
-        result += data
-    return bytes(result)
+USER = ('test-user', 'test-password')
+LONGEST = ('\u00fc' * 127 + 'u', '\u00fc' * 127 + 'p')     # 255 bytes each
 
 
-def address(connection, kind):
-    if kind == 1:
-        return socket.inet_ntop(socket.AF_INET, exact(connection, 4))
-    if kind == 4:
-        return socket.inet_ntop(socket.AF_INET6, exact(connection, 16))
-    raise AssertionError(("unexpected address type", kind))
+def named(name):
+    """An answer that gives the relay as a host name."""
+    return lambda answer: b'\5\0\0\3' + bytes([len(name)]) + name + answer[-2:]
 
 
-class Fixture:
-    def __init__(self, mode, family, target, *, delay_last_reply=False, accept_timeout=0.8):
-        self.mode, self.family, self.target = mode, family, target
-        self.delay_last_reply = delay_last_reply
-        self.delayed_reply = None
-        self.host = "127.0.0.1" if family == socket.AF_INET else "::1"
-        self.listener = socket.socket(family, socket.SOCK_STREAM)
-        self.relay = socket.socket(family, socket.SOCK_DGRAM)
-        self.listener.bind((self.host, 0))
-        self.listener.listen()
-        self.listener.settimeout(accept_timeout)
-        self.relay.bind((self.host, 0))
-        while self.relay.getsockname()[1] == self.listener.getsockname()[1]:
-            self.relay.close()
-            self.relay = socket.socket(family, socket.SOCK_DGRAM)
-            self.relay.bind((self.host, 0))
-        self.stop = threading.Event()
-        self.datagrams, self.error = [], None
-        self.advertised = None
-        self.tcp_written = 0
-        self.tcp_read = 0
-        self.reply_bytes = 0
-        self.post_off_byte = None
-        self.thread = threading.Thread(target=self.run)
-        self.thread.start()
-
-    def send_control(self, connection, value):
-        # Every response is fragmented independently of client implementation.
-        for byte in value:
-            connection.sendall(bytes([byte]))
-            self.tcp_written += 1
-            time.sleep(0.001)
-
-    def run(self):
-        try:
-            connection, peer = self.listener.accept()
-            connection.settimeout(2)
-            with connection:
-                greeting = exact(connection, 3)
-                self.tcp_read += 3
-                assert greeting[:2] == b"\x05\x01"
-                if self.mode == "setup-timeout":
-                    self.stop.wait(0.8)
-                    return
-                if self.mode == "off-during-greeting":
-                    try:
-                        self.send_control(connection, b"\x05\x00")
-                        self.post_off_byte = connection.recv(1).hex()
-                        assert self.post_off_byte == "", ("OFF_GREETING_NEXT_BYTE", self.post_off_byte)
-                    except (BrokenPipeError, ConnectionResetError):
-                        pass
-                    return
-                method = greeting[2]
-                if self.mode == "reject-method":
-                    self.send_control(connection, b"\x05\xff")
-                    return
-                self.send_control(connection, bytes([5, method]))
-                if method == 2:
-                    header = exact(connection, 2)
-                    username = exact(connection, header[1])
-                    length = exact(connection, 1)[0]
-                    password = exact(connection, length)
-                    self.tcp_read += 3 + len(username) + len(password)
-                    assert header[0] == 1
-                    assert username == (b"u" * 255 if self.mode == "auth-long" else b"test-user")
-                    assert password == (b"p" * 255 if self.mode == "auth-long" else b"test-password")
-                    self.send_control(connection, bytes([1, int(self.mode == "reject-auth")]))
-                    if self.mode == "reject-auth":
-                        return
-                header = exact(connection, 4)
-                assert header[:3] == b"\x05\x03\x00", header
-                source = address(connection, header[3])
-                source_port = struct.unpack("!H", exact(connection, 2))[0]
-                self.tcp_read += 10 if header[3] == 1 else 22
-                assert source == peer[0] and source_port != 0
-                self.advertised = (source, source_port)
-                relay_port = self.relay.getsockname()[1]
-                kind = 1 if self.family == socket.AF_INET else 4
-                relay_host = self.host
-                if self.mode.startswith("wildcard"):
-                    kind = 4 if self.mode == "wildcard6" else 1
-                    relay_host = "::" if kind == 4 else "0.0.0.0"
-                if self.mode == "domain":
-                    encoded = b"\x03\x09localhost"
-                else:
-                    encoded = bytes([kind]) + socket.inet_pton(
-                        socket.AF_INET if kind == 1 else socket.AF_INET6, relay_host)
-                response = b"\x05\x00\x00" + encoded + struct.pack("!H", relay_port)
-                if self.mode == "bad-version":
-                    response = b"\x04" + response[1:]
-                elif self.mode == "bad-rsv":
-                    response = response[:2] + b"\x01" + response[3:]
-                elif self.mode == "bad-type":
-                    response = response[:3] + b"\x02"
-                elif self.mode == "zero-relay":
-                    response = response[:-2] + b"\x00\x00"
-                if self.mode.startswith("bad-"):
-                    try:
-                        self.send_control(connection, response)
-                    except (BrokenPipeError, ConnectionResetError):
-                        pass
-                    return
-                self.send_control(connection, response)
-                if self.mode == "zero-relay":
-                    return
-                if self.mode == "control-data":
-                    connection.sendall(b"invalid")
-                    self.tcp_written += 7
-                while not self.stop.is_set():
-                    ready, _, _ = select.select([self.relay, connection], [], [], 0.1)
-                    if connection in ready and connection.recv(1) == b"":
-                        return
-                    if self.relay not in ready:
-                        continue
-                    packet, sender = self.relay.recvfrom(65_535)
-                    assert sender[:2] == self.advertised
-                    target_family = socket.AF_INET if packet[3] == 1 else socket.AF_INET6
-                    length = 4 if target_family == socket.AF_INET else 16
-                    target = socket.inet_ntop(target_family, packet[4:4 + length])
-                    assert packet[:3] == b"\x00\x00\x00"
-                    assert target in self.target if isinstance(self.target, tuple) else target == self.target
-                    assert packet[4 + length:] == b"\x00\x07\x00"
-                    self.datagrams.append(packet)
-                    if self.mode == "silence":
-                        continue
-                    replies = [packet]
-                    if self.mode == "burst":
-                        replies = [b"", b"\x00", b"\x00\x00\x01\x01"] * 80 + [packet]
-                    if self.mode == "foreign":
-                        with socket.socket(self.family, socket.SOCK_DGRAM) as stranger:
-                            stranger.sendto(b"foreign-data-must-not-count", sender)
-                    if self.delay_last_reply and len(self.datagrams) == 5:
-                        # A bounded regression: release the last reply after the
-                        # old fixed650ms stop, without delaying any client send.
-                        started = time.monotonic_ns()
-                        time.sleep(0.7)
-                        self.delayed_reply = {
-                            "started_monotonic_ns": started,
-                            "released_monotonic_ns": time.monotonic_ns(),
-                            "datagrams_received": len(self.datagrams),
-                            "reply_bytes_before_release": self.reply_bytes,
-                        }
-                    for reply in replies:
-                        self.relay.sendto(reply, sender)
-                        self.reply_bytes += len(reply)
-                    if self.mode == "control-close":
-                        return
-        except socket.timeout:
-            if self.mode != "off-before-start":
-                self.error = "fixture timeout"
-        except ConnectionResetError as error:
-            if self.mode != "control-data":
-                self.error = repr(error)
-        except Exception as error:
-            self.error = repr(error)
-        finally:
-            self.listener.close()
-            self.relay.close()
-
-    def finish(self, timeout=3):
-        self.stop.set()
-        self.thread.join(timeout)
-        assert not self.thread.is_alive(), "fixture leaked its thread"
-        assert self.error is None, self.error
+def burst(packet):
+    """Empty, short and fragmented datagrams before the echo; a client reads and ignores them."""
+    return [b'', b'\0', b'\0\0\1\1'] * 80 + [packet]
 
 
-def expected_reply_bytes(mode, target):
-    # This oracle comes from this independent peer's packet/reply protocol; it
-    # never schedules client sends or relaxes the final actual-byte equality.
-    if mode not in {
-        "echo", "auth", "auth-long", "domain", "wildcard4", "wildcard6",
-        "burst", "foreign", "io-faults", "io-drop", "delayed-last-reply",
-    }:
-        return None
-    family = socket.AF_INET6 if ":" in target else socket.AF_INET
-    packet_bytes = 4 + len(socket.inet_pton(family, target)) + 2 + 1
-    reply_bytes = packet_bytes + (80 * (0 + 1 + 4) if mode == "burst" else 0)
-    return (4 if mode == "io-drop" else 5) * reply_bytes
+def stranger(stage, association):
+    """A datagram from an address other than the relay must not reach the client."""
+    if stage == 'datagram':
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+            other.sendto(b'not from the relay', association.source)
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--swiftc", default=shutil.which("swiftc"))
-    parser.add_argument("--clang", default=shutil.which("clang"))
-    parser.add_argument("--case", action="append", default=[])
-    parser.add_argument("--output", type=Path, default=ROOT / "artifacts" / "udp-echo-transport")
-    options = parser.parse_args()
-    assert options.swiftc, "swiftc is required"
-    options.output.mkdir(parents=True, exist_ok=True)
-    executable = options.output / "transport-probe"
-    command = [options.swiftc, "-swift-version", "6", "-warnings-as-errors", "-O",
-               "-module-cache-path", str(options.output / "module-cache"),
-               str(ROOT / "Socks5/BackgroundKeepAlive/Socks5UDPClient.swift"),
-               str(HERE / "UDPEchoTransportProbe.swift"), "-o", str(executable)]
-    subprocess.run(command, check=True)
-    subprocess.run([str(executable), "addresses"], check=True)
-    cases = [(mode, socket.AF_INET, "127.0.0.1") for mode in (
-        "echo", "silence", "auth", "auth-long", "reject-method", "reject-auth",
-        "bad-version", "bad-rsv", "bad-type", "zero-relay", "setup-timeout",
-        "off-before-start", "off-during-greeting", "off-before-send",
-        "domain", "wildcard4", "wildcard6", "burst", "foreign", "control-close", "control-data")]
-    cases += [("echo", socket.AF_INET6, "::1"), ("domain", socket.AF_INET6, "::1"),
-              ("echo", socket.AF_INET, "::1"), ("echo", socket.AF_INET6, "127.0.0.1")]
-    cases += [("delayed-last-reply", socket.AF_INET, "127.0.0.1")]
-    fault_library = options.output / "socket-faults.so"
-    if platform.system() == "Linux":
-        assert options.clang, "clang is required for real socket fault boundaries"
-        subprocess.run([options.clang, "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
-                        str(HERE / "UDPEchoTransportIO.c"), "-ldl", "-o", str(fault_library)], check=True)
-        cases += [("io-faults", socket.AF_INET, "127.0.0.1"),
-                  ("io-drop", socket.AF_INET, "127.0.0.1")]
-    if options.case:
-        cases = [case for case in cases if case[0] in options.case]
-        assert cases, "no matching cases"
-    results = []
-    for mode, family, target in cases:
-        fixture_mode = ("auth-long" if mode.startswith("io-") else
-                        "wildcard6" if mode == "delayed-last-reply" else mode)
-        fixture = Fixture(fixture_mode, family, target,
-                          delay_last_reply=mode == "delayed-last-reply")
-        environment = os.environ.copy()
-        if mode.startswith("io-"):
-            environment["LD_PRELOAD"] = str(fault_library.resolve())
-            environment["UDP_ECHO_IO_FAULTS"] = "1"
-            if mode == "io-drop":
-                environment["UDP_ECHO_DROP_ONCE"] = "1"
-        arguments = [str(executable), fixture_mode, fixture.host,
-                     str(fixture.listener.getsockname()[1]), target]
-        expected_reply_count = expected_reply_bytes(mode, target)
-        if expected_reply_count is not None:
-            arguments.append(str(expected_reply_count))
-        result = subprocess.run(arguments, capture_output=True, text=True, timeout=6, env=environment)
-        try:
-            fixture.finish()
-        finally:
-            # Preserve final fixture state and process output even when its
-            # bounded join or EOF assertion fails.
-            (options.output / "last-case.json").write_text(json.dumps({
-                "mode": mode, "family": family, "target": target,
-                "returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr,
-                "fixture_error": fixture.error, "post_off_byte": fixture.post_off_byte,
-                "fixture_thread_alive": fixture.thread.is_alive(),
-                "expected_reply_bytes": expected_reply_count,
-                "fixture_reply_bytes": fixture.reply_bytes,
-                "delayed_reply": fixture.delayed_reply,
-            }, indent=2) + "\n")
-        assert result.returncode == 0, (mode, result.stderr, result.stdout)
-        data = json.loads(result.stdout)
-        failed = [event for event in data["events"] if event.startswith("failed:")]
-        negative = mode.startswith("bad-") or mode in {
-            "reject-method", "reject-auth", "zero-relay", "setup-timeout",
-            "control-close", "control-data"}
-        assert bool(failed) == negative, (mode, data)
-        off = mode.startswith("off-")
-        if off:
-            assert not fixture.datagrams and data["datagramWrites"] == 0, (mode, data)
-            if mode == "off-during-greeting":
-                assert data["greetingOffAcknowledged"] and data["writes"] == 3 and data["reads"] == 0, (mode, data)
-        elif not negative:
-            expected = 4 if mode == "io-drop" else 5
-            assert len(fixture.datagrams) == expected and data["accepted"] == expected, (mode, data)
-            assert data["datagramWrites"] == sum(map(len, fixture.datagrams)), (mode, data)
-            assert data["udpReadBytes"] == fixture.reply_bytes, (mode, data, fixture.reply_bytes)
-            assert data["writes"] == fixture.tcp_read + data["datagramWrites"], (mode, data)
-            assert data["reads"] == fixture.tcp_written + data["udpReadBytes"], (mode, data)
-            assert data["dropped"] == int(mode == "io-drop"), (mode, data)
-        results.append({"mode": mode, "family": family, "target": target, **data})
-        (options.output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
-        print("PASS:", mode, fixture.host, target, "sent", data["accepted"], flush=True)
-    (options.output / "compile-command.json").write_text(json.dumps(command, indent=2) + "\n")
-    print(f"PASS: {len(results)} production TCP/UDP cases")
+def exchange(peer, probe, target='127.0.0.1', period=40, environment=None):
+    """A few rounds through one association, with equal bytes at both ends and nothing after Off."""
+    with peer, Probe(probe, env=environment) as client:
+        def complete():
+            sent = sum(association.sent + association.replied for association in peer.associations)
+            return len(client.sends) >= 5 and -sum(count for _, count in client.io if count < 0) == sent
+
+        client.ask(client.server(peer), f'on {period} {target}')
+        client.until(complete)
+        client.ask('off')
+        client.wait(0.1)
+        association, = peer.associations
+        assert [host for _, host in association.datagrams] == [target] * len(client.sends)
+        assert client.count == len(client.sends)
+        size = len(client.sends) * (23 if ':' in target else 11)
+        assert sum(count for _, count in client.io if count > 0) == association.received + size
+        assert association.ended and not association.rest
+        assert not client.other_texts, client.other_texts
 
 
-if __name__ == "__main__":
-    main()
+def exchanges(probe):
+    ipv6 = socket.AF_INET6
+    wildcard = {kind: lambda answer, kind=kind, size=size: b'\5\0\0' + kind + bytes(size) + answer[-2:]
+                for kind, size in ((b'\1', 4), (b'\4', 16))}
+    return {
+        'exchange IPv4': lambda: exchange(Peer(), probe),
+        'exchange IPv6': lambda: exchange(Peer(ipv6), probe, '::1'),
+        'exchange IPv4 server, IPv6 target': lambda: exchange(Peer(), probe, '::1'),
+        'exchange IPv6 server, IPv4 target': lambda: exchange(Peer(ipv6), probe),
+        'exchange without replies': lambda: exchange(Peer(replies=silent), probe),
+        'exchange with credentials': lambda: exchange(Peer(credentials=USER), probe),
+        'exchange with the longest credentials': lambda: exchange(Peer(credentials=LONGEST), probe),
+        'exchange with a named relay': lambda: exchange(Peer(associate=named(b'localhost')), probe),
+        # Not every system knows localhost as an IPv6 name.
+        'exchange with a named IPv6 relay': lambda: exchange(Peer(ipv6, associate=named(b'::1')), probe),
+        'exchange with relay 0.0.0.0': lambda: exchange(Peer(associate=wildcard[b'\1']), probe),
+        'exchange with relay ::': lambda: exchange(Peer(associate=wildcard[b'\4']), probe),
+        'exchange with a burst of useless replies': lambda: exchange(Peer(replies=burst), probe, period=300),
+        'exchange beside a stranger': lambda: exchange(Peer(at=stranger), probe),
+    }
+
+
+def refused(text, peer, probe):
+    """The setup ends with a clear text and without a datagram."""
+    with peer, Probe(probe) as client:
+        client.ask(client.server(peer), 'on 40 127.0.0.1')
+        client.until(lambda: client.text == text)
+        assert not client.sends and not peer.datagrams
+
+
+def unexpected_data(probe):
+    with Peer(associate=lambda answer: answer + b'x') as peer, Probe(probe) as client:
+        client.ask(client.server(peer), 'on 40 127.0.0.1')
+        client.until(lambda: client.text == 'Unexpected data on SOCKS5 UDP control connection.')
+
+
+def setup_timeout(probe):
+    with Peer(at=lambda stage, _: time.sleep(6)) as peer, Probe(probe) as client:
+        client.ask(client.server(peer), 'on 40 127.0.0.1')
+        client.until(lambda: client.text == 'SOCKS5 connection setup timed out.')
+        assert 4.9 < client.states[-1][0] - client.states[-2][0] < 5.5 and not client.sends
+
+
+def refusals(probe):
+    other_family = b'\5\0\0\4' + socket.inet_pton(socket.AF_INET6, '::1') + struct.pack('!H', 9)
+    rejected = 'SOCKS5 UDP ASSOCIATE was rejected.'
+    cases = {
+        'refused method': ('SOCKS5 authentication method was rejected.', dict(method=b'\5\xff')),
+        'refused credentials': ('SOCKS5 authentication failed.', dict(credentials=USER, status=b'\1\1')),
+        'refused version': (rejected, dict(associate=lambda a: b'\4' + a[1:])),
+        'refused request': (rejected, dict(associate=lambda a: b'\5\7' + a[2:])),
+        'refused reserved byte': (rejected, dict(associate=lambda a: a[:2] + b'\1' + a[3:])),
+        'refused address type': ('Unsupported SOCKS5 relay address type.',
+                                 dict(associate=lambda a: a[:3] + b'\2' + a[4:])),
+        'refused port zero': ('SOCKS5 relay returned port zero.', dict(associate=lambda a: a[:-2] + b'\0\0')),
+        'refused relay of the other family':
+            ('Unsupported SOCKS5 relay: its IP family differs from the server connection.',
+             dict(associate=lambda a: other_family)),
+        'refused by closing': ('SOCKS5 control connection closed.', dict(at=lambda stage, _: False)),
+    }
+    tests = {name: lambda text=text, options=options: refused(text, Peer(**options), probe)
+             for name, (text, options) in cases.items()}
+    tests['refused unexpected data'] = lambda: unexpected_data(probe)
+    tests['refused by not answering'] = lambda: setup_timeout(probe)
+    return tests
+
+
+def every_step(probe, command, check):
+    """The command arrives at each step of a setup and one round, up to the last reply.
+
+    The steps are the server's address, the statistics and each socket call. While the command is
+    accepted the service is held there. The check gets the bytes of all later socket calls.
+    """
+    for step in range(1, 15):
+        with Peer(credentials=USER, whole=True) as peer, Probe(probe) as client:
+            client.ask(f'stop-at {step}', client.server(peer), 'on 60000 127.0.0.1,127.0.0.2')
+            if step == 14:
+                client.until(lambda: len(peer.datagrams) == 2)
+                client.wait(0.1)
+                assert len(client.steps) + len(client.io) == 13, client.io
+                return
+            assert client.ask('stopped')['stopped'], ('step', step)
+            client.ask(command)
+            before = len(client.io)
+            client.ask('resume')
+            check(client, peer, lambda: [count for _, count in client.io[before:]])
+
+
+def end_at_every_step(probe, command, text):
+    def nothing_follows(client, peer, later):
+        client.until(lambda: client.text == text and all(association.ended for association in peer.associations))
+        client.wait(0.1)
+        assert not [count for count in later() if count > 0], later()
+        assert not any(association.rest for association in peer.associations)
+        assert len(peer.datagrams) == len(client.sends)
+    every_step(probe, command, nothing_follows)
+
+
+def edit_at_every_step(probe):
+    """Destinations that were replaced are not used again; the connection is."""
+    def only_the_new_ones_follow(client, peer, later):
+        client.until(lambda: later().count(11) == 2 and len(peer.datagrams) == len(client.sends))
+        client.wait(0.05)
+        assert [host for _, host in peer.datagrams[-2:]] == ['127.0.0.3', '127.0.0.4'] and later().count(11) == 2
+        assert client.connections == 1, client.connections
+    every_step(probe, 'on 60000 127.0.0.3,127.0.0.4', only_the_new_ones_follow)
+
+
+def off_while_parsing(probe):
+    many = ','.join(f'10.{i >> 8}.{i & 255}.1' for i in range(65_536))
+    with Peer() as peer, Probe(probe) as client:
+        client.ask(client.server(peer), 'on 1000 ' + many)
+        time.sleep(0.02)
+        client.ask('off')
+        client.wait(0.5)
+        assert client.text == 'Off' and not client.steps and not client.io and not peer.associations
+
+
+def faults(probe, library, directory):
+    """Interrupted, partial, refused and dropped socket calls, injected on Linux only."""
+    def environment(**values):
+        return {**os.environ, 'LD_PRELOAD': str(library), **values}
+
+    def drops():
+        # The second and third datagram of the connection are dropped by the system.
+        with Peer(replies=silent) as peer, Probe(probe, env=environment(UDP_ECHO_DROP='2')) as client:
+            client.ask(client.server(peer), 'on 80 127.0.0.1')
+            client.until(lambda: client.count >= 3)
+            texts = [text for _, text, _ in client.states]
+            error = 'UDP send error 90; continuing at the configured period'
+            assert texts.count(error) == 1 and texts.index(error) < len(texts) - 1 and texts[-1] == 'Sending UDP Echo'
+            assert client.count == len(client.sends) == len(peer.datagrams) and client.connections == 1
+
+    def lookup(name, during):
+        # Each lookup writes one byte to a file and takes 0.4 s.
+        lookups = directory / name
+        lookups.write_bytes(b'')
+        with Peer(associate=named(b'localhost')) as peer, Peer() as other, \
+                Probe(probe, env=environment(UDP_ECHO_LOOKUPS=str(lookups))) as client:
+            client.ask(client.server(peer), 'on 200 127.0.0.1,::1')
+            client.until(lambda: lookups.read_bytes() and len(peer.associations) == 2)
+            client.wait(0.1)
+            during(client, other)
+            client.wait(1)
+            # The two associations need two lookups, one after the other. The second one is not wanted.
+            assert lookups.read_bytes() == b'.' and not peer.datagrams, lookups.read_bytes()
+            assert all(association.ended for association in peer.associations)
+            assert 'SOCKS5' not in client.text, client.text
+            return len(client.sends), client.connections
+
+    def off_during_lookup():
+        assert lookup('lookups-off', lambda client, _: client.ask('off')) == (0, 2)
+
+    def new_server_during_lookup():
+        sent, connections = lookup('lookups-server', lambda client, other: client.ask(client.server(other)))
+        assert sent >= 8 and connections == 4, (sent, connections)
+
+    return {
+        'faulty socket calls': lambda: exchange(Peer(credentials=LONGEST), probe,
+                                                environment=environment(UDP_ECHO_FAULTS='1')),
+        'dropped datagrams': drops,
+        'Off during a lookup': off_during_lookup,
+        'new server during a lookup': new_server_during_lookup,
+    }
+
+
+def tests(build):
+    probe = build.probe
+    found = {**exchanges(probe), **refusals(probe),
+             'Off at every step': lambda: end_at_every_step(probe, 'off', 'Off'),
+             'server end at every step': lambda: end_at_every_step(probe, 'no-server', 'Waiting for SOCKS5 server'),
+             'edit at every step': lambda: edit_at_every_step(probe),
+             'Off while parsing': lambda: off_while_parsing(probe)}
+    if sys.platform == 'linux':
+        found.update(faults(probe, build.faults, build.out))
+    return found

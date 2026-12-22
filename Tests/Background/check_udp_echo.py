@@ -1,55 +1,135 @@
 #!/usr/bin/env python3
-"""Compile and exercise the actual UDP Echo policy, storage and model."""
+"""UDP Echo: input, storage, model, SOCKS5 client, schedule, the app's server and its listener.
+
+check_udp_echo.py --core ENGINE --out DIR [NAME...]
+ENGINE is the patched and built engine. A NAME limits the run to the tests whose names contain it.
+"""
 import argparse
-import hashlib
-import json
-from pathlib import Path
+import concurrent.futures
+import os
+import pathlib
 import shutil
 import subprocess
+import sys
+import time
+import traceback
 
-ROOT = Path(__file__).resolve().parents[2]
-SOURCES = [
-    "Socks5/BackgroundKeepAlive/Socks5UDPClient.swift",
-    "Socks5/BackgroundKeepAlive/PeriodicUDPEchoStore.swift",
-    "Socks5/BackgroundKeepAlive/PeriodicUDPEchoService.swift",
-    "Socks5/BackgroundKeepAlive/PeriodicUDPEchoModel.swift",
-    "Tests/Background/UDPEchoObservableMocks.swift",
-    "Tests/Background/UDPEchoServiceTests.swift",
-]
+import UDPEchoNativeTests
+import UDPEchoSchedulerTests
+import UDPEchoTransportTests
+from udp_echo_peer import Peer, silent
+from udp_echo_receiver import Receiver
+
+HERE = pathlib.Path(__file__).resolve().parent
+PRODUCT = HERE.parents[1] / 'Socks5/BackgroundKeepAlive'
+LINUX = sys.platform == 'linux'
+
+
+def command(*parts, **options):
+    result = subprocess.run([str(part) for part in parts], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, **options)
+    if result.returncode:
+        raise SystemExit(f'{" ".join(str(part) for part in parts)}\nended with {result.returncode}\n{result.stdout}')
+    return result.stdout
+
+
+class Build:
+    """The test programs, all from the production sources."""
+
+    def __init__(self, core, out):
+        self.core, self.out = core, out
+        self.probe, self.server, self.listener, self.bridge = (out / name for name in (
+            'probe', 'server', 'listener-info', 'listener-bridge'))
+        self.services = {out / f'service-swift{version}{level}': (version, level)
+                         for version, level in (('5', '-Onone'), ('5', '-O'), ('6', '-Onone'))}
+        self.faults = out / 'faults.so'
+        self.checked = {**os.environ, 'LD_PRELOAD': str(self.faults)} if LINUX else None
+
+    def make(self):
+        core, libraries = self.core, [self.core / path for path in (
+            'bin/libhev-socks5-server.a', 'third-part/hev-task-system/bin/libhev-task-system.a',
+            'third-part/yaml/bin/libyaml.a')]
+        client, store, service, model, endpoint = (PRODUCT / name for name in (
+            'Socks5UDPClient.swift', 'PeriodicUDPEchoStore.swift', 'PeriodicUDPEchoService.swift',
+            'PeriodicUDPEchoModel.swift', 'Socks5ServerEndpoint.swift'))
+        module = self.out / 'module'
+        module.mkdir(exist_ok=True)
+        shutil.copy(core / 'src/hev-main.h', module)
+        shutil.copy(core / 'module.modulemap', module)
+        wrap = ['-Wl,--wrap=hev_task_run'] if LINUX else []
+        c = ['cc', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread', '-I', core / 'src']
+        swift = ['swiftc', '-strict-concurrency=complete', '-warnings-as-errors',
+                 '-module-cache-path', self.out / 'module-cache']
+        commands = [
+            [*c, HERE / 'UDPEchoNativeServer.c', *libraries, '-o', self.server],
+            [*c, *wrap, HERE / 'listener_info.c', *libraries, '-o', self.listener],
+            [*swift, '-swift-version', '6', '-I', module, client, endpoint, HERE / 'ListenerEndpointBridge.swift',
+             *libraries, '-o', self.bridge],
+            [*swift, '-swift-version', '6', '-O', client, store, service, HERE / 'UDPEchoProbe.swift',
+             '-o', self.probe]]
+        commands += [[*swift, '-swift-version', version, level, client, store, service, model,
+                      HERE / 'UDPEchoObservableMocks.swift', HERE / 'UDPEchoServiceTests.swift', '-o', path]
+                     for path, (version, level) in self.services.items()]
+        if LINUX:
+            commands.append(['cc', '-Wall', '-Wextra', '-Werror', '-fPIC', '-shared',
+                             HERE / 'UDPEchoTransportIO.c', '-ldl', '-o', self.faults])
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            list(pool.map(lambda parts: command(*parts), commands))
+
+    def programs(self):
+        """Tests that are complete programs."""
+        def service(path):
+            with Peer(replies=silent) as peer:
+                command(path, peer.port, timeout=60)
+
+        return {**{path.name: lambda path=path: service(path) for path in self.services},
+                'listener information': lambda: command(self.listener, timeout=90),
+                'listener address in Swift': lambda: command(self.bridge, timeout=60)}
+
+
+def run(tests, workers):
+    """Runs the tests and returns the names of those that failed."""
+    def attempt(name):
+        start = time.monotonic()
+        try:
+            tests[name]()
+        except (Exception, SystemExit):
+            print(f'FAIL {name}\n{traceback.format_exc()}', flush=True)
+            return name
+        print(f'PASS {name} ({time.monotonic() - start:.1f} s)', flush=True)
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        return [name for name in pool.map(attempt, tests) if name]
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--swiftc", default=shutil.which("swiftc"))
-    parser.add_argument("--output", type=Path, default=ROOT / "artifacts/background/udp-echo")
-    args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=True)
-    (args.output / "results.json").unlink(missing_ok=True)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--core', type=pathlib.Path, required=True)
+    parser.add_argument('--out', type=pathlib.Path, required=True)
+    parser.add_argument('names', nargs='*')
+    options = parser.parse_args()
     if not __debug__:
-        raise SystemExit("Assertions must be enabled")
-    if not args.swiftc:
-        raise SystemExit("swiftc is required for UDP Echo verification")
-    report = {"sources": {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in SOURCES},
-              "runs": []}
-    for version, optimization in (("5", "-Onone"), ("5", "-O"), ("6", "-Onone")):
-        name = "swift" + version + optimization
-        executable = args.output / name
-        command = [args.swiftc, "-module-cache-path", str(args.output / "module-cache"),
-                   "-swift-version", version, "-strict-concurrency=complete",
-                   "-warnings-as-errors", optimization, *[str(ROOT / source) for source in SOURCES],
-                   "-o", str(executable)]
-        for label, invocation in (("compile", command), ("run", [str(executable)])):
-            log = args.output / (name + "-" + label + ".log")
-            with log.open("w") as stream:
-                result = subprocess.run(invocation, stdout=stream, stderr=subprocess.STDOUT,
-                                        timeout=120 if label == "compile" else 30)
-            report["runs"].append({"name": name, "phase": label, "command": invocation,
-                                   "exit_code": result.returncode, "log": str(log)})
-            (args.output / "results.json").write_text(json.dumps(report, indent=2) + "\n")
-            if result.returncode:
-                raise SystemExit(log.read_text())
-    print("PASS: UDP Echo debug, optimized and Swift 6 policy/storage/model tests")
+        raise SystemExit('The tests need assertions, so run Python without -O.')
+    options.out.mkdir(parents=True, exist_ok=True)
+    build = Build(options.core.resolve(), options.out.resolve())
+    build.make()
+    modules = UDPEchoTransportTests, UDPEchoSchedulerTests, UDPEchoNativeTests
+    # Most tests wait for their schedule, so many run at once. The others need the processor.
+    waiting, loading = build.programs(), {}
+    for module in modules:
+        waiting.update(module.tests(build))
+        loading.update(getattr(module, 'loads', lambda _: {})(build))
+    if options.names:
+        waiting, loading = ({name: test for name, test in tests.items() if any(part in name for part in options.names)}
+                            for tests in (waiting, loading))
+    # Linux has a whole network of loopback addresses for long destination lists.
+    with Receiver('0.0.0.0' if LINUX else '127.0.0.1', '::1') as build.receiver:
+        failed = run(waiting, 12) + run(loading, 1)
+        assert build.receiver.ask()['valid'], 'A datagram other than one zero byte arrived.'
+    if failed:
+        raise SystemExit(f'{len(failed)} of {len(waiting) + len(loading)} UDP Echo tests failed: ' + ', '.join(failed))
+    print(f'PASS: {len(waiting) + len(loading)} UDP Echo tests')
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()
