@@ -8,11 +8,13 @@ struct BackgroundKeepAliveView: View {
     @ObservedObject var udpEcho: PeriodicUDPEchoModel
     @Binding var locationEnabled: Bool
     @Binding var audioEnabled: Bool
-    var acceptsNewIntent = true
+    /// Why the Echo settings cannot be edited yet. An app with its own settings
+    /// owner sets it until they are loaded.
+    var echoLock: String? = nil
 
     private enum InputField: Hashable { case destinations, period }
     @FocusState private var focusedInput: InputField?
-    private var echoEditable: Bool { acceptsNewIntent && udpEcho.isLoaded }
+    private var echoEditable: Bool { echoLock == nil && udpEcho.isLoaded }
 
     var body: some View {
         NavigationStack {
@@ -76,6 +78,10 @@ struct BackgroundKeepAliveView: View {
                     }
                     Text(udpEcho.state).font(.footnote)
                         .accessibilityIdentifier("background.udpEcho.state")
+                    if let echoLock {
+                        Text(echoLock).font(.footnote)
+                            .accessibilityIdentifier("background.udpEcho.lock")
+                    }
                     LabeledContent("Sent") {
                         Text(String(udpEcho.sentCount))
                     }
