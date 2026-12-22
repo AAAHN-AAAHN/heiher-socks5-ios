@@ -80,7 +80,7 @@ On Linux the same command also runs the application's root and form. `Tests/Serv
 
 `Tests/ServerControl/native_checks.py --core CORE --out DIR` needs the built engine and a host with IPv6. It first runs the engine alone, under address and undefined behavior sanitizers, with a quit request before the start, before the first wait, during the run and after the return. The right server must end, its clients must be closed, and no descriptor and no listener may stay. It then links the controller with the engine and uses real clients on the loopback interface: exact credentials, a port in use, a refused replacement, twenty restarts on one port, Stop and replacement with unfinished, active and blocked clients, and completions that arrive late. The checks run with one, four and 64 workers. They also compare the values that the engine reads from the generated text with the entered ones.
 
-`Tests/ServerControl/ServerControlUITests.swift` runs in the iOS Simulator: the corrected configuration that stays stopped, Start and Stop in both orientations, IPv6 only, and the defaults after a relaunch without saved settings. It accepts a server only when a SOCKS5 greeting is answered. The file also runs in applications that show the form in a tab.
+`Tests/ServerControl/ServerControlUITests.swift` runs in the iOS 27 Simulator: the corrected configuration that stays stopped, Start and Stop in both orientations, IPv6 only, and the defaults after a relaunch without saved settings. It accepts a server only when a SOCKS5 greeting is answered. The file also runs in applications that show the form in a tab.
 
 Runs on an iPhone, under SideStore and in LiveContainer: not executed.
 
@@ -93,11 +93,12 @@ Runs on an iPhone, under SideStore and in LiveContainer: not executed.
 - SOCKS5 does not encrypt. The password field hides the password on the screen; the password and all proxied traffic cross the local network as the client sends them.
 - Without credentials every device that reaches the port can use the server. The default listens on all interfaces.
 - This feature does not keep the application running in the background. iOS can suspend it, and the server with it.
-- The minimum system is iOS 17.2. iOS decides about access to the local network, and an application cannot ask for the state of that permission.
+- The minimum system is iOS 17.2; the application is meant for iOS 27 under SideStore or in LiveContainer.
+- iOS decides about access to the local network, and an application cannot ask for the state of that permission.
 
 ## Related documents
 
-- [Baseline of application and engine](docs/main-baseline.md)
-- [Build and validation](docs/build-and-validation.md)
-- [Documentation rules](docs/documentation.md)
-- [Governing principles](docs/top-level-principles.md)
+- [Baseline of application and engine](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/main-baseline.md)
+- [Build and validation](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md)
+- [Documentation rules](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/documentation.md)
+- [Governing principles](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/top-level-principles.md)
