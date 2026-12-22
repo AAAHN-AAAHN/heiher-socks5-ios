@@ -30,23 +30,46 @@ struct SettingsNotice: View {
     }
 }
 
+/// The dialogs of the Settings tab. The root keeps them, because the alert can appear on every tab.
+struct SettingsDialogs {
+    var importing = false
+    var exporting = false
+    var preparingExport = false
+    /// The text of the open alert.
+    var message: String?
+    /// Why an export, a retry or the choice of a file failed. The store keeps a failed import.
+    var failure: String?
+
+    var isOpen: Bool { importing || exporting || preparingExport || message != nil }
+}
+
 extension View {
-    /// The outcome of the latest file operation, shown on whichever tab is open.
-    func settingsAlert(_ message: Binding<String?>) -> some View {
-        alert("Settings", isPresented: Binding(get: { message.wrappedValue != nil },
-                                               set: { if !$0 { message.wrappedValue = nil } })) {
-            Button("OK") { message.wrappedValue = nil }
-        } message: { Text(message.wrappedValue ?? "") }
+    /// Shows on whichever tab is open why a file operation failed. A reason waits while a dialog or
+    /// the alert with another reason is open, and is kept until the user has closed its own alert.
+    @MainActor func settingsAlert(_ settings: SettingsStore, _ dialogs: Binding<SettingsDialogs>) -> some View {
+        let state = dialogs.wrappedValue
+        let next = state.isOpen ? nil : state.failure ?? settings.importFailure
+        return alert("Settings", isPresented: Binding(get: { dialogs.wrappedValue.message != nil }, set: { presented in
+            guard !presented, let seen = dialogs.wrappedValue.message else { return }
+            dialogs.wrappedValue.message = nil
+            if dialogs.wrappedValue.failure == seen { dialogs.wrappedValue.failure = nil }
+            if settings.importFailure == seen { settings.clearImportFailure() }
+        })) {
+            Button("OK") {}
+        } message: { Text(state.message ?? "") }
+        .task(id: next) {
+            // An alert that is requested while another dialog still moves away can get lost.
+            guard let next, (try? await Task.sleep(for: .seconds(1))) != nil,
+                  !dialogs.wrappedValue.isOpen else { return }
+            dialogs.wrappedValue.message = next
+        }
     }
 }
 
 @MainActor
 struct SettingsView: View {
     @ObservedObject var settings: SettingsStore
-    @Binding var message: String?
-    @State private var importing = false
-    @State private var exporting = false
-    @State private var preparingExport = false
+    @Binding var dialogs: SettingsDialogs
     @State private var document = SettingsDocument(data: Data())
     @State private var fileRequest: UUID?
     @State private var exportRequest: UUID?
@@ -54,7 +77,6 @@ struct SettingsView: View {
     private func beginFileRequest() -> UUID {
         let request = UUID()
         fileRequest = request
-        message = nil
         return request
     }
 
@@ -65,9 +87,9 @@ struct SettingsView: View {
                     Button("Export JSON") {
                         let request = beginFileRequest()
                         let snapshot = settings.value
-                        preparingExport = true
+                        dialogs.preparingExport = true
                         Task { @MainActor in
-                            defer { preparingExport = false }
+                            defer { dialogs.preparingExport = false }
                             do {
                                 let data = try await Task.detached(priority: .utility) {
                                     try snapshot.encoded()
@@ -75,16 +97,16 @@ struct SettingsView: View {
                                 guard fileRequest == request else { return }
                                 document = SettingsDocument(data: data)
                                 exportRequest = request
-                                exporting = true
+                                dialogs.exporting = true
                             } catch {
-                                if fileRequest == request { message = error.localizedDescription }
+                                if fileRequest == request { dialogs.failure = error.localizedDescription }
                             }
                         }
                     }
-                    .disabled(preparingExport || settings.loadState != .ready)
+                    .disabled(dialogs.preparingExport || settings.loadState != .ready)
                     Button("Import JSON") {
                         _ = beginFileRequest()
-                        importing = true
+                        dialogs.importing = true
                     }
                 } header: {
                     Text("Configuration")
@@ -108,7 +130,7 @@ struct SettingsView: View {
                                 Task { @MainActor in
                                     do { try await settings.flush() }
                                     catch {
-                                        if fileRequest == request { message = error.localizedDescription }
+                                        if fileRequest == request { dialogs.failure = error.localizedDescription }
                                     }
                                 }
                             }
@@ -124,19 +146,16 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
-                let request = beginFileRequest()
-                Task { @MainActor in
-                    do { try await settings.importFile(result.get()) }
-                    catch {
-                        if fileRequest == request { message = error.localizedDescription }
-                    }
+            .fileImporter(isPresented: $dialogs.importing, allowedContentTypes: [.json]) { result in
+                switch result {
+                case .success(let file): Task { @MainActor in try? await settings.importFile(file) }
+                case .failure(let error): dialogs.failure = error.localizedDescription
                 }
             }
-            .fileExporter(isPresented: $exporting, document: document, contentType: .json,
+            .fileExporter(isPresented: $dialogs.exporting, document: document, contentType: .json,
                           defaultFilename: "Socks5-settings") { [request = exportRequest] result in
                 guard let request, fileRequest == request else { return }
-                if case .failure(let error) = result { message = error.localizedDescription }
+                if case .failure(let error) = result { dialogs.failure = error.localizedDescription }
             }
         }
     }

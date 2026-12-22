@@ -25,6 +25,9 @@ final class SettingsStore: @MainActor ObservableObject {
     private(set) var change = Change(revision: 0, origin: .load)
     /// The latest Start/Stop choice. An edit of another field does not replace it.
     private(set) var serverRunningChange = Change(revision: 0, origin: .load)
+    /// What went wrong with the import of the last chosen file, until the user has read it.
+    /// An import can outlive the window in which its file was chosen.
+    private(set) var importFailure: String?
     var isImporting: Bool { pendingImport != nil || activeImport != nil }
     /// Why the values shown cannot be edited yet.
     var lockReason: String? { loadState == .ready ? nil : errorMessage ?? "Loading saved settings..." }
@@ -86,6 +89,7 @@ final class SettingsStore: @MainActor ObservableObject {
     private var pending: AppSettings?
     private var pendingImport: Import?
     private var activeImport: Import?
+    private var importCount = 0
     private var earlyEdits: [PartialKeyPath<AppSettings>: (inout AppSettings) -> Void] = [:]
     private var flushWaiters: [CheckedContinuation<Void, Error>] = []
     private var storageFailure: Error?
@@ -102,14 +106,16 @@ final class SettingsStore: @MainActor ObservableObject {
         let change: Change
         let serverRunning: Change
         let importing: Bool
+        let importFailure: String?
     }
     private var lastPublished = ViewState(value: AppSettings(), error: nil, load: .loading,
         pending: false, change: Change(revision: 0, origin: .load),
-        serverRunning: Change(revision: 0, origin: .load), importing: false)
+        serverRunning: Change(revision: 0, origin: .load), importing: false, importFailure: nil)
 
     private func publishChanges() {
         let next = ViewState(value: value, error: errorMessage, load: loadState,
-            pending: savePending, change: change, serverRunning: serverRunningChange, importing: isImporting)
+            pending: savePending, change: change, serverRunning: serverRunningChange,
+            importing: isImporting, importFailure: importFailure)
         guard next != lastPublished else { return }
         lastPublished = next
         objectWillChange.send()
@@ -170,11 +176,29 @@ final class SettingsStore: @MainActor ObservableObject {
     /// Validation and storage both run off MainActor. A successful import is
     /// published only after its file commit and if no later choice supersedes it.
     func importFile(_ url: URL) async throws {
-        try await withCheckedThrowingContinuation { (receipt: CheckedContinuation<Void, Error>) in
-            supersedeImports()
-            pendingImport = Import(file: url, tab: value.selectedTab, receipt: receipt)
-            pump()
+        importCount += 1
+        let number = importCount
+        importFailure = nil
+        do {
+            try await withCheckedThrowingContinuation { (receipt: CheckedContinuation<Void, Error>) in
+                supersedeImports()
+                pendingImport = Import(file: url, tab: value.selectedTab, receipt: receipt)
+                pump()
+            }
+        } catch {
+            // A file that was chosen meanwhile reports its own outcome.
+            if number == importCount {
+                importFailure = error.localizedDescription
+                publishChanges()
+            }
+            throw error
         }
+    }
+
+    /// The user has read `importFailure`.
+    func clearImportFailure() {
+        importFailure = nil
+        publishChanges()
     }
 
     private func supersedeImports() {

@@ -9,6 +9,7 @@ import Foundation
         try await importedStart()
         try await tabs()
         try await importsAndTabs()
+        try await failedImports()
         try await loading()
         try await failedLoad()
         try await fileOperations()
@@ -62,8 +63,14 @@ import Foundation
         }
     }
 
+    /// An alert comes about a second after its reason.
+    static func noAlert(_ window: AppWindow, _ requirement: String = "", line: UInt = #line) async {
+        await window.settle(1500)
+        check(window.alert == nil, requirement, line: line)
+    }
+
     static func stop(_ window: AppWindow) async {
-        if window.texts.contains("OK") { await window.press("OK") }
+        if window.alert != nil { await window.press("OK") }
         await window.press("Server")
         if window.button("Stop").enabled { await window.press("Stop") }
         await window.expect("the stopped server") { window.texts.contains("Stopped") }
@@ -212,7 +219,7 @@ import Foundation
         }
         await window.expect("the import on the opened tab") { window.texts.contains("Running") }
         check(EngineProbe.starts == starts + 1 && window.field("Listen Port").text.wrappedValue == "20011")
-        check(!window.texts.contains("OK"), "A finished import shows a message")
+        await noAlert(window, "A finished import shows a message")
         await window.expect("the save of both") {
             (try? saved.selectedTab) == .server && (try? saved.server.listenPort) == "20011"
         }
@@ -230,6 +237,85 @@ import Foundation
         await window.press("Settings")
         check(!window.texts.contains("Importing settings..."))
         print("PASS: opening a tab leaves an import alone; Stop ends it, and the open tab says so")
+    }
+
+    /// Whatever is opened, closed or chosen while a file is read: the user learns why it was not imported.
+    static func failedImports() async throws {
+        let refusal = "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535."
+        let invalid = settings(port: 99999, running: true), valid = settings(port: 20019, running: false, tab: .settings)
+        let process = try launch(settings(port: 20018, running: false, tab: .settings).encoded())
+        var window = AppWindow(process)
+        await window.expect("the Settings tab") {
+            window.texts.contains("Export JSON") && window.button("Export JSON").enabled
+        }
+        func open(_ dialog: String) async {
+            await window.press(dialog)
+            await window.expect("the dialog") { window.openDialog != nil }
+        }
+        func close() async {
+            window.openDialog!.wrappedValue = false
+            await window.settle()
+        }
+        func read(_ reason: String) async {
+            await window.expect(reason) { window.alert == reason }
+            await window.press("OK")
+        }
+        for dialog in ["Import JSON", "Export JSON"] {
+            try await whileReading(window, valid) {
+                await open(dialog)
+                await close()
+                await window.press("Server")
+                await window.replace("Workers", with: "3")
+            }
+            await read(SettingsError.superseded.localizedDescription)
+            check(window.field("Listen Port").text.wrappedValue == "20018")
+            try await whileReading(window, invalid) { await open(dialog) }
+            await noAlert(window, "The alert comes while a file dialog is open")
+            check(!window.texts.contains("Importing settings..."))
+            await close()
+            await window.settle(300)
+            check(window.alert == nil, "The alert comes while the dialog still moves away")
+            await read(refusal)
+        }
+
+        // The window in which the file was chosen is gone, and later also the one with the alert.
+        try await whileReading(window, invalid) { window = AppWindow(process) }
+        await window.expect("the reason in a new window") { window.alert == refusal }
+        window = AppWindow(process)
+        await read(refusal)
+        window = AppWindow(process)
+        await noAlert(window, "A reason that was read comes again")
+
+        // Another file, too, is chosen before the reason could be shown.
+        try await whileReading(window, invalid) { await open("Import JSON") }
+        await window.expect("the end of the import") { !window.texts.contains("Importing settings...") }
+        await window.pick(.success(try document(valid.encoded())))
+        await window.expect("the other import") { (try? saved) == valid }
+        await noAlert(window, "The reason for an older file covers a newer import")
+
+        // The failure of an export or a retry waits for its turn, or takes the first one.
+        try await whileReading(window, invalid) { await open("Export JSON") }
+        await window.expect("the end of the import") { !window.texts.contains("Importing settings...") }
+        let exporter = window.exporter!
+        await close()
+        await window.expect("the reason after the dialog") { window.alert == refusal }
+        exporter.finish(.failure(SettingsError.invalid("No space")))
+        await window.settle(1500)
+        await read(refusal)
+        await read("No space")
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        await window.press("Server")
+        await window.replace("Workers", with: "4")
+        await window.press("Settings")
+        await window.expect("the failed save") { window.texts.contains("Retry Save") }
+        let unsaved = window.texts.first { $0.hasPrefix("Settings could not be saved: ") }!
+        try await whileReading(window, valid) { await window.press("Retry Save") }
+        await window.expect("the reason of the retry") { window.alert.map(unsaved.hasSuffix) ?? false }
+        await window.press("OK")
+        await read("The settings destination is not a file.")
+        await noAlert(window)
+        print("PASS: no dialog, edit, new window or other failure hides why a file was not imported")
     }
 
     static func loading() async throws {
@@ -280,7 +366,7 @@ import Foundation
             if recovery == "import" {
                 await window.press("Import JSON")
                 await window.pick(.success(try document(broken)))
-                await window.expect("the refused import") { window.texts.contains("OK") }
+                await window.expect("the refused import") { window.alert != nil }
                 await window.press("OK")
                 check(try Data(contentsOf: file) == broken && !notice().isEmpty)
                 await window.press("Import JSON")
@@ -319,13 +405,13 @@ import Foundation
         var exporter = await export()
         check(try AppSettings.decoded(exporter.data) == start)
         await finish(exporter)
-        check(!window.texts.contains("OK"))
+        await noAlert(window)
         await finish(await export(), "No space")
-        check(window.texts.contains("No space") && !window.button("Export JSON").enabled)
+        await window.expect("the error of the export") { window.alert == "No space" && !window.button("Export JSON").enabled }
         await window.press("OK")
-        check(!window.texts.contains("No space") && window.button("Export JSON").enabled)
+        check(window.alert == nil && window.button("Export JSON").enabled)
         await importing(.failure(SettingsError.invalid("No provider")))
-        await window.expect("the error of the picker") { window.texts.contains("No provider") }
+        await window.expect("the error of the picker") { window.alert == "No provider" }
         await window.press("OK")
 
         // The completion of an older export must not hide what came after it.
@@ -334,17 +420,17 @@ import Foundation
         await importing(.success(try document(other.encoded())))
         await window.expect("the import") { (try? saved) == other }
         exporter.finish(.failure(SettingsError.invalid("Old error")))
-        await window.settle(50)
-        check(!window.texts.contains("Old error"))
+        await noAlert(window, "The error of an older export covers a newer import")
         exporter = await export()
         await finish(exporter)
         let latest = await export()
         exporter.finish(.failure(SettingsError.invalid("Old error")))
         await window.settle(50)
-        check(!window.texts.contains("Old error") && window.exporter != nil)
+        check(window.exporter != nil)
         await finish(latest, "New error")
-        check(window.texts.contains("New error"))
+        await window.expect("the error of the last export") { window.alert == "New error" }
         await window.press("OK")
+        await noAlert(window, "The error of an older export follows that of a newer one")
 
         // The document is prepared in the background; the picker that opens meanwhile stays alone.
         window.button("Export JSON").press()
@@ -365,8 +451,7 @@ import Foundation
         await importing(.success(try document(other.encoded())))
         gate.signal()
         await window.expect("the newer import") { (try? saved) == other }
-        await window.settle(50)
-        check(!window.texts.contains("OK"), "The error of an older import hides the newer one")
+        await noAlert(window, "The error of an older import hides the newer one")
         Provider.answer = { url, _, read in read(url) }
         print("PASS: an export holds the saved values, and only the latest file operation reports its outcome")
     }
@@ -384,12 +469,13 @@ import Foundation
         await window.expect("Stop without a save") { window.texts.contains("Stopped") }
         await window.press("Settings")
         await window.press("Retry Save")
-        await window.expect("the outcome of the retry") { window.texts.contains("OK") }
+        await window.expect("the outcome of the retry") { window.alert != nil }
         await window.press("OK")
         try FileManager.default.removeItem(at: file)
         await window.press("Retry Save")
         await window.expect("the save") { !window.texts.contains("Storage error") && (try? saved.server.listenPort) == "20017" }
-        check(try !saved.serverRunning && !window.texts.contains("OK"))
+        await noAlert(window)
+        check(try !saved.serverRunning)
         print("PASS: a failed save stops neither Start nor Stop, is shown on both tabs and can be retried")
     }
 }

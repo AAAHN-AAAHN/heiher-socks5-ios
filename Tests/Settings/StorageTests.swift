@@ -214,10 +214,14 @@ import Combine
             try await store.importFile(document)
             check(try store.value == next && fixture.saved == next && store.change.origin == .imported)
             check(try fixture.bytes == next.encoded() && !store.savePending && store.errorMessage == nil && !store.isImporting)
+            check(store.importFailure == nil)
         }
         let before = store.change, bytes = try fixture.bytes
+        var shown: String?
+        let observation = store.objectWillChange.sink { _ in shown = store.importFailure }
         func refuse(_ document: URL, _ what: String) async throws {
-            _ = await failure { try await store.importFile(document) }
+            let reason = await failure { try await store.importFile(document) }
+            check(shown == reason && store.importFailure == reason, "Nobody learns why \(what) was refused")
             check(try store.value == next && store.change == before && fixture.bytes == bytes, "\(what) changed the settings")
             check(try !store.savePending && store.errorMessage == nil && fixture.backups.isEmpty)
         }
@@ -239,6 +243,9 @@ import Combine
         let writes = disk.count(.write)
         try await store.flush()
         check(disk.count(.write) == writes, "A refused import left something to save")
+        try await store.importFile(valid)
+        check(store.importFailure == nil && store.value == example(3))
+        observation.cancel()
         try fixture.end()
         print("PASS: an import replaces everything after it is validated and saved, or changes nothing")
     }
@@ -267,7 +274,8 @@ import Combine
                 let live = store.value
                 fixture.disk.release()
                 let reason = await failure { try await task.value }
-                check(reason.contains("another setting was changed"), "The user does not learn why the import ended: " + reason)
+                check(reason.contains("another setting was changed") && store.importFailure == reason,
+                      "The user does not learn why the import ended: " + reason)
                 try await store.flush()
                 check(try store.value == live && fixture.saved == live, "A late import changed a newer choice")
                 check(!store.isImporting && store.errorMessage == nil && store.serverRunningChange.origin != .imported)
@@ -326,11 +334,13 @@ import Combine
             fixture.disk.release()
             _ = await failure { try await first.value }
             _ = await failure { try await second.value }
-            let result = await third.result
+            var reason: String?
+            do { try await third.value } catch { reason = error.localizedDescription }
+            check((reason == nil) == (last.first == UInt8(ascii: "{")))
+            check(store.importFailure == reason, "An older import reports beside the last one")
             try await store.flush()
-            if case .success = result { check(try store.value == example(3) && fixture.saved == example(3)) }
-            else { check(try store.value == example(1) && fixture.saved == example(1)) }
-            check(((try? result.get()) != nil) == (last.first == UInt8(ascii: "{")))
+            let expected = example(reason == nil ? 3 : 1)
+            check(try store.value == expected && fixture.saved == expected)
             check(fixture.disk.count(.pick) == 2, "A superseded import was read")
             try fixture.end()
         }

@@ -5,10 +5,23 @@ import Foundation
 
 struct TagElement { let value: AnyHashable }
 struct TabItemElement { let label: Primitive }
-/// Covers what it is attached to. Its buttons are ordinary buttons.
+/// Covers what it is attached to. As in iOS, each of its buttons also closes it.
 struct AlertElement {}
 struct ImporterElement { let isPresented: Binding<Bool>, finish: (Result<URL, any Error>) -> Void }
 struct ExporterElement { let isPresented: Binding<Bool>, data: Data, finish: (Result<URL, any Error>) -> Void }
+
+/// Work that starts again for another value. That value, or the end of the view, cancels it.
+@MainActor final class ValueTask<Value: Equatable>: Effect {
+    private let value: Value, action: @MainActor () async -> Void
+    private var task: Task<Void, Never>?
+    init(_ value: Value, _ action: @escaping @MainActor () async -> Void) { self.value = value; self.action = action }
+    func run(after previous: (any Effect)?) {
+        if let previous = previous as? ValueTask, previous.value == value { task = previous.task; return }
+        previous?.end()
+        task = Task { [action] in await action() }
+    }
+    func end() { task?.cancel() }
+}
 
 /// The tab bar is a row of buttons. All tabs keep their state and effects; one is visible.
 @MainActor func TabView<Value: Hashable>(selection: Binding<Value>,
@@ -47,10 +60,21 @@ extension View {
     }
     func tag(_ value: some Hashable) -> Primitive { Primitive(TagElement(value: value), around: [self]) }
     func navigationTitle(_: String) -> Self { self }
+    func task<Value: Equatable>(id value: Value, _ action: @escaping @MainActor () async -> Void) -> Primitive {
+        Primitive(ValueTask(value, action), around: [self])
+    }
     func alert(_ title: String, isPresented: Binding<Bool>, @ViewBuilder actions: () -> Primitive,
                @ViewBuilder message: () -> Primitive) -> Primitive {
         guard isPresented.wrappedValue else { return Primitive(nil, around: [self]) }
-        return Primitive(AlertElement(), around: [disabled(true), Text(title), message(), actions()])
+        func closing(_ node: Node) -> Node {
+            var element = node.element
+            if let button = element as? ButtonElement {
+                element = ButtonElement { button.action(); isPresented.wrappedValue = false }
+            }
+            return Node(path: node.path, element: element, children: node.children.map(closing))
+        }
+        let buttons = actions()
+        return Primitive(AlertElement(), around: [disabled(true), Text(title), message(), Primitive { closing(buttons.node($0)) }])
     }
     func fileImporter(isPresented: Binding<Bool>, allowedContentTypes: [UTType],
                       onCompletion: @escaping (Result<URL, any Error>) -> Void) -> Primitive {
@@ -103,6 +127,23 @@ extension AppWindow {
         picker!.isPresented.wrappedValue = false
         picker!.finish(result)
         await settle()
+    }
+
+    /// Whether a file dialog is open, which iOS sets to false when the user leaves it.
+    var openDialog: Binding<Bool>? {
+        var found: Binding<Bool>?
+        visit { node, _ in
+            let state = (node.element as? ImporterElement)?.isPresented ?? (node.element as? ExporterElement)?.isPresented
+            if state?.wrappedValue == true { found = state }
+        }
+        return found
+    }
+
+    /// The text of the open alert.
+    var alert: String? {
+        var text: String?
+        visit { node, _ in if node.element is AlertElement { text = node.texts.dropLast().last } }
+        return text
     }
 
     /// The document the exporter offers, and its completion as it was when it was presented.
