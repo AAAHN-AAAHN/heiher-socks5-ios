@@ -36,14 +36,16 @@ A datagram of 48,001 bytes makes room for 48,500 bytes. If the largest one after
 
 ### UDP inside the control connection
 
-Clients that know this extension of the engine can send UDP as frames in the TCP connection (command 5). Sizes, names and buffers follow the same rules. The three bytes that are reserved in a datagram carry the lengths of a frame, so they are checked against the address instead. A malformed or incomplete frame ends the association. So does an answer that the client does not take before the timeout, because a cut frame makes the rest of the stream unreadable.
+Clients that know this extension of the engine can send UDP as frames in the TCP connection (command 5). Sizes, names and buffers follow the same rules. The three bytes that are reserved in a datagram carry the lengths of a frame, so they are checked against the address instead.
+
+A client that has finished sending still receives the answers to its requests until the association has been idle for its time. The same holds after a malformed or incomplete frame, behind which nothing more can be read. If no request was forwarded before, the association ends at once. It also ends at once when an answer cannot be written completely, for example because the client does not take it before the timeout: behind a cut frame the client could read no other.
 
 ### Errors and the end of an association
 
 - A datagram that cannot be sent is skipped, and the following ones are sent.
 - An error message of the network, for example after a client closed its socket, ends no direction. Later requests and answers pass.
 - If a socket cannot be registered or bound, the association ends at once and releases everything.
-- An association ends with its control connection. What had arrived before is still forwarded, up to one receive batch: ten datagrams, or fewer if a second one of them exceeds 1,500 bytes.
+- An association ends with its control connection, or as described above if that connection carries the frames. Datagrams that had arrived before are still forwarded, up to one receive batch: ten of them, or fewer if a second one exceeds 1,500 bytes.
 - An association without traffic ends after 60 seconds, also if no answer or no datagram at all ever arrived. It needs no CPU time while it waits.
 
 ## Implementation and ownership
