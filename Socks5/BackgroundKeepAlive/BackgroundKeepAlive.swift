@@ -17,6 +17,8 @@ final class BackgroundKeepAlive: NSObject, @MainActor ObservableObject, @preconc
     private(set) var lastRead: Date?
     private(set) var audioState = "Off"
     private(set) var audioDetail = ""
+    /// Inside another app, which may change the same audio session at any time.
+    let audioIsBestEffort = ProcessKind.current == .guest
 
     private var locationManager: CLLocationManager?
     private var updating = false

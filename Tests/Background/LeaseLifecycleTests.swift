@@ -35,8 +35,6 @@ private final class Request: @unchecked Sendable {
 }
 
 private let time = ExecutionTimeSim.shared
-private let app = "/private/var/containers/Bundle/Application/A/Socks5.app/Socks5"
-private let container = "/private/var/containers/Bundle/Application/B/LiveContainer.app"
 
 let leaseCases: [String: AudioCase] = [
     "orders": {
@@ -127,7 +125,7 @@ let leaseCases: [String: AudioCase] = [
         check(time.use { $0.begun.count == 4 && $0.ended.count == 3 && $0.wrongEnds == 0 && $0.activitiesBegun == 0 }, "TASKS_NOT_BALANCED")
     },
     "expiring-activity": {
-        loadedImage = container + "/PlugIns/LiveProcess.appex/LiveProcess"
+        loadedImages = [LoadedImage(path: liveContainer + "/PlugIns/LiveProcess.appex/LiveProcess")]
         let provider = RecoveryExecutionLease.platformProvider()
         let expired = Shared(0)
         func lease() -> RecoveryExecutionLease { RecoveryExecutionLease(provider: provider, expired: { expired.use { $0 += 1 } }) }
@@ -161,23 +159,5 @@ let leaseCases: [String: AudioCase] = [
         await until("REFUSAL_NOT_REPORTED") { expired.use { $0 } == 2 }
         refused.finish()
         check(time.use { $0.begun.isEmpty && $0.activitiesBegun == 4 && $0.activities.isEmpty }, "EXTENSION_USED_A_BACKGROUND_TASK")
-    },
-    "process-kind": {
-        // What a guest is told about its bundle does not matter, only the real executable does.
-        let kinds: [(image: String?, isExtension: Bool)] = [
-            (app, false), (container + "/LiveContainer", false), (nil, false),
-            (container + "/PlugIns/LiveProcess.appex/LiveProcess", true),
-            ("/private/var/containers/Bundle/Application/A/My.appex.tools/Socks5.app/Socks5", false)
-        ]
-        for (image, isExtension) in kinds {
-            loadedImage = image
-            let before = time.use { ($0.begun.count, $0.activitiesBegun) }
-            let lease = RecoveryExecutionLease(provider: RecoveryExecutionLease.platformProvider())
-            lease.start()
-            let after = time.use { ($0.begun.count, $0.activitiesBegun) }
-            check(after.0 - before.0 == (isExtension ? 0 : 1) && after.1 - before.1 == (isExtension ? 1 : 0),
-                  "WRONG_PROTECTION_FOR_THE_PROCESS", image ?? "none")
-            lease.finish()
-        }
     }
 ]

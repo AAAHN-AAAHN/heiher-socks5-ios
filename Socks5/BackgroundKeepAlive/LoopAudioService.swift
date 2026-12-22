@@ -923,9 +923,12 @@ private nonisolated final class AudioEndpoint: NSObject, LoopAudioEndpoint {
                         try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
                     }
                     guard context.mayStart() else { completion(.init(superseded: true)); return }
-                    try? atStep(.alerts, context: context) { try session.setPrefersNoInterruptionsFromSystemAlerts(true) }
-                    guard context.mayStart() else { completion(.init(superseded: true)); return }
-                    try? atStep(.disconnect, context: context) { try session.setPrefersInterruptionOnRouteDisconnect(false) }
+                    // Both apply to the whole session, which a guest may share with its host.
+                    if ProcessKind.current != .guest {
+                        try? atStep(.alerts, context: context) { try session.setPrefersNoInterruptionsFromSystemAlerts(true) }
+                        guard context.mayStart() else { completion(.init(superseded: true)); return }
+                        try? atStep(.disconnect, context: context) { try session.setPrefersInterruptionOnRouteDisconnect(false) }
+                    }
                     configuredEpoch = context.epoch
                 }
                 guard context.mayStart() else { completion(.init(superseded: true)); return }

@@ -45,25 +45,73 @@ private let sim = AudioSim.shared
     func echo() { keepAlive.syncAudio(audioEnabled) }
 }
 
+private let guestBundle = "/var/mobile/Containers/Data/Application/C/Documents/Applications/hev.Socks5.app"
+
+/// The service that the app really uses, in a process that looks like this from inside.
+@MainActor private func production(_ images: [LoadedImage], bundle: String = installedApp,
+                                   inExtension: Bool = false, inOtherApp: Bool = false) async {
+    loadedImages = images
+    mainBundlePath = bundle
+    let app = BackgroundKeepAlive(), time = ExecutionTimeSim.shared
+    app.setAudio(true)
+    await until("START_DID_NOT_PLAY") { app.audioState.hasPrefix("Playing") }
+    // Every claim so far, if all of them are given back and of the right kind.
+    let claims = {
+        time.use { world in
+            inExtension ? (world.begun.isEmpty && world.activities.isEmpty ? world.activitiesReturned : 0)
+                : (world.activitiesBegun == 0 && world.tasks.isEmpty ? world.ended.count : 0)
+        }
+    }
+    await until("WRONG_PROTECTION_FOR_THE_PROCESS") { claims() == 1 }
+    sim.interrupt()
+    await until("RECOVERY_WITHOUT_EXECUTION_TIME") { claims() >= 2 && sim.use { $0.playing } && app.audioState.hasPrefix("Playing") }
+    // Both apply to the whole session, so they are only for one of our own.
+    let set = ["alerts", "disconnect"].filter { sim.count($0) > 0 }
+    check(set.count == (inOtherApp ? 0 : 2), inOtherApp ? "PREFERENCES_OF_ANOTHER_APP_CHANGED" : "PREFERENCES_NOT_SET", "\(set)")
+    check(app.audioIsBestEffort == inOtherApp, "WRONG_PROMISE_ON_THE_SCREEN")
+    app.setAudio(false)
+    await until("OFF_LEFT_PLAYBACK") { app.audioState == "Off" && sim.use { !$0.active && $0.players == 0 } }
+}
+
 private func notification(_ name: Notification.Name, _ info: [String: Any]? = nil) -> Notification {
     Notification(name: name, userInfo: info)
 }
 
 let facadeCases: [String: AudioCase] = [
     // MARK: Audio
-    "production-service": {
-        // The service that the app really uses, with its notifications and execution time.
-        let app = BackgroundKeepAlive(), time = ExecutionTimeSim.shared
-        app.setAudio(true)
-        await until("START_DID_NOT_PLAY") { app.audioState.hasPrefix("Playing") }
-        check(time.use { $0.begun.count == 1 && $0.tasks.isEmpty && $0.ended.count == 1 }, "START_WITHOUT_EXECUTION_TIME")
-        sim.interrupt()
-        await until("RECOVERY_WITHOUT_EXECUTION_TIME") {
-            time.use { $0.begun.count >= 2 && $0.tasks.isEmpty } && sim.use { $0.playing } && app.audioState.hasPrefix("Playing")
-        }
-        app.setAudio(false)
-        await until("OFF_LEFT_PLAYBACK") { app.audioState == "Off" && sim.use { !$0.active && $0.players == 0 } }
+    "process-app": { await production([LoadedImage(path: installedApp + "/Socks5")]) },
+    "process-app-with-inserted-library": {
+        await production([LoadedImage(path: "/usr/lib/libMainThreadChecker.dylib", type: MH_DYLIB), LoadedImage(path: installedApp + "/Socks5")])
     },
+    "process-app-with-similar-name": {
+        let bundle = "/private/var/containers/Bundle/Application/A/My.appex.tools/Socks5.app"
+        await production([LoadedImage(path: bundle + "/Socks5")], bundle: bundle)
+    },
+    "process-app-through-link": {
+        // As on a device, /var is a link to /private/var, and the two sides may differ in it.
+        let root = FileManager.default.temporaryDirectory.path + "/process-\(getpid())", app = "/containers/Bundle/Application/A/Socks5.app"
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try! FileManager.default.createDirectory(atPath: root + "/private/var" + app, withIntermediateDirectories: true)
+        try! Data().write(to: URL(fileURLWithPath: root + "/private/var" + app + "/Socks5"))
+        try! FileManager.default.createSymbolicLink(atPath: root + "/var", withDestinationPath: "private/var")
+        await production([LoadedImage(path: root + "/private/var" + app + "/Socks5")], bundle: root + "/var" + app)
+    },
+    "process-extension": {
+        await production([LoadedImage(path: liveContainer + "/PlugIns/LiveProcess.appex/LiveProcess")], bundle: guestBundle, inExtension: true)
+    },
+    "process-guest": {
+        await production([LoadedImage(path: liveContainer + "/LiveContainer")], bundle: guestBundle, inOtherApp: true)
+    },
+    "process-guest-in-app-group": {
+        let bundle = "/private/var/mobile/Containers/Shared/AppGroup/D/LiveContainer/Applications/hev.Socks5.app"
+        await production([LoadedImage(path: liveContainer + "/LiveContainer")], bundle: bundle, inOtherApp: true)
+    },
+    "process-guest-of-hidden-host": {
+        // LiveContainer can show the guest's own executable instead of itself.
+        setenv("LC_HOME_PATH", "/var/mobile/Containers/Data/Application/C", 1)
+        await production([LoadedImage(path: guestBundle + "/Socks5")], bundle: guestBundle, inOtherApp: true)
+    },
+    "process-unknown": { await production([], inOtherApp: true) },
     "nested-off": {
         // An observer that turns audio off while On is still being published wins.
         let test = Fixture(), app = test.app!

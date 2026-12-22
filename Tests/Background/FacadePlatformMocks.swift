@@ -28,22 +28,42 @@ final class ObservableObjectPublisher {
 }
 #endif
 
+let installedApp = "/private/var/containers/Bundle/Application/A/Socks5.app"
+let liveContainer = "/private/var/containers/Bundle/Application/B/LiveContainer.app"
+/// How the process looks from inside: the installed app itself, unless a test changes
+/// this before the first use of the audio service.
+nonisolated(unsafe) var mainBundlePath = installedApp
+nonisolated(unsafe) var loadedImages = [LoadedImage(path: installedApp + "/Socks5")]
+struct LoadedImage {
+    let path: String
+    var type = MH_EXECUTE
+}
+
+let MH_EXECUTE: Int32 = 2
+let MH_DYLIB: Int32 = 6
+struct mach_header { let filetype: UInt32 }
+func _dyld_image_count() -> UInt32 { UInt32(loadedImages.count) }
+func _dyld_get_image_header(_ index: UInt32) -> UnsafePointer<mach_header>? {
+    guard index < loadedImages.count else { return nil }
+    let header = UnsafeMutablePointer<mach_header>.allocate(capacity: 1)
+    header.initialize(to: mach_header(filetype: UInt32(loadedImages[Int(index)].type)))
+    return UnsafePointer(header)
+}
+func _dyld_get_image_name(_ index: UInt32) -> UnsafePointer<CChar>? {
+    guard index < loadedImages.count, let copy = strdup(loadedImages[Int(index)].path) else { return nil }
+    return UnsafePointer(copy)
+}
+
 /// The bundled file is wherever the test puts it.
 enum Bundle {
     static let main = Files()
     struct Files: Sendable {
+        var bundlePath: String { mainBundlePath }
         func url(forResource name: String, withExtension type: String) -> URL? {
             AudioSim.shared.enter("asset")
             return AudioSim.shared.use { $0.asset }
         }
     }
-}
-
-/// The real executable of the process; an app in an app process unless a test changes it.
-nonisolated(unsafe) var loadedImage: String? = "/private/var/containers/Bundle/Application/A/Socks5.app/Socks5"
-func _dyld_get_image_name(_ index: UInt32) -> UnsafePointer<CChar>? {
-    guard index == 0, let loadedImage, let copy = strdup(loadedImage) else { return nil }
-    return UnsafePointer(copy)
 }
 
 /// Both ways to get execution time, with what the system would do about them.

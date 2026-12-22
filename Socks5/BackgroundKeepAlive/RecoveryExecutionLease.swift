@@ -57,15 +57,44 @@ final class RecoveryExecutionLease: @unchecked Sendable {
 }
 
 #if canImport(UIKit)
+/// The process that runs the app, which decides how to get execution time and whose the
+/// audio session is. Whatever is not certain counts as `guest`.
+enum ProcessKind {
+    case app // The app itself, for example installed by SideStore.
+    case appExtension // LiveProcess, in which LiveContainer runs a guest for multitasking.
+    case guest // Another app, for example LiveContainer without multitasking.
+
+    /// Found out once. LiveContainer gives a guest the guest's own main bundle, but the
+    /// list of loaded images still names the program that iOS has started.
+    static let current: ProcessKind = {
+        guard let image = mainImage else { return .guest }
+        if image.contains(".appex/") { return .appExtension }
+        // LiveContainer can hide itself from that list, but it always sets this variable.
+        guard getenv("LC_HOME_PATH") == nil else { return .guest }
+        return resolved(image).hasPrefix(resolved(Bundle.main.bundlePath) + "/") ? .app : .guest
+    }()
+
+    /// Not simply the first image: libraries that Xcode inserts come before the program.
+    private static var mainImage: String? {
+        for index in 0..<_dyld_image_count() {
+            let header: UnsafePointer<mach_header>? = _dyld_get_image_header(index)
+            guard header?.pointee.filetype == UInt32(MH_EXECUTE) else { continue }
+            let name: UnsafePointer<CChar>? = _dyld_get_image_name(index)
+            return name.map { String(cString: $0) }
+        }
+        return nil
+    }
+
+    /// Follows links such as /var, which leads to /private/var.
+    private static func resolved(_ path: String) -> String {
+        URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+    }
+}
+
 extension RecoveryExecutionLease {
-    /// Chosen once for the process that runs the app. An app extension cannot rely on
-    /// UIApplication background tasks. LiveContainer runs a guest app either in its own
-    /// app process or in its LiveProcess extension and reports the guest's bundle and
-    /// executable path in both. The first loaded image is still the real executable.
+    /// An app extension cannot rely on UIApplication background tasks.
     @MainActor static func platformProvider() -> Provider {
-        let image: UnsafePointer<CChar>? = _dyld_get_image_name(0)
-        let path = image.map { String(cString: $0) } ?? ""
-        return path.contains(".appex/") ? expiringActivity : backgroundTask(UIApplication.shared)
+        ProcessKind.current == .appExtension ? expiringActivity : backgroundTask(UIApplication.shared)
     }
 
     private static func backgroundTask(_ app: UIApplication) -> Provider {

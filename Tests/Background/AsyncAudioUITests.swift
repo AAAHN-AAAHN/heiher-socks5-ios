@@ -117,6 +117,22 @@ final class AsyncAudioUITests: XCTestCase {
         expect("Off", app)
     }
 
+    @MainActor func testBestEffortIsNamedOnlyInsideAnotherApp() {
+        let app = launch(), audio = toggle("Loop silent WAV", app), limit = app.staticTexts["background.audioHost"]
+        XCTAssertFalse(limit.exists, "The app takes its own process for that of another app")
+        app.terminate()
+        app.launchEnvironment["LC_HOME_PATH"] = "/" // LiveContainer sets it for its guests.
+        app.launch()
+        open("Background", app)
+        XCTAssertTrue(limit.waitForExistence(timeout: 10), "The line about best effort is missing")
+        XCTAssertEqual(limit.label, "Running inside another app: playback is best effort.")
+        audio.tap()
+        expect(playing, app)
+        screenshot("background-audio-inside-another-app")
+        audio.tap()
+        expect("Off", app)
+    }
+
     @MainActor func testLocationTextNamesIOSSettings() {
         let app = launch()
         let text = app.staticTexts["Allow location access in iOS Settings. Precise Location is not required."]

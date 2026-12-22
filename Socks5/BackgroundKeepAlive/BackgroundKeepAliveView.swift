@@ -24,6 +24,10 @@ struct BackgroundKeepAliveView: View {
                         Text(keepAlive.audioDetail).font(.footnote)
                             .accessibilityIdentifier("background.audioDetail")
                     }
+                    if keepAlive.audioIsBestEffort {
+                        Text("Running inside another app: playback is best effort.").font(.footnote)
+                            .accessibilityIdentifier("background.audioHost")
+                    }
                 } header: {
                     Text("Audio")
                 } footer: {
