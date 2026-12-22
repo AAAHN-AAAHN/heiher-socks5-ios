@@ -1,114 +1,138 @@
+diff --git a/include/hev-socks5.h b/include/hev-socks5.h
+index 3e9d6486d0cf9d9e3ee2063f87d93b78f0337f2d..59fac04dddd321767927384f8eb6ce5eb5cd381b 100644
+--- a/include/hev-socks5.h
++++ b/include/hev-socks5.h
+@@ -51,6 +51,7 @@ struct _HevSocks5
+     unsigned int type : 2;
+     unsigned int udp_associated : 1;
+     HevSocks5AddrFamily addr_family;
++    struct sockaddr_in6 udp_peer;
+ };
+ 
+ struct _HevSocks5Class
+diff --git a/src/hev-socks5-server.c b/src/hev-socks5-server.c
+index 2a6ea1f05a4ba78ff6b258d4ca2ccf0737f129e1..7beb6cdfcb64bbe085c0c00edda0399455fb986b 100644
+--- a/src/hev-socks5-server.c
++++ b/src/hev-socks5-server.c
+@@ -409,7 +409,7 @@ hev_socks5_server_udp_peer (HevSocks5Server *self, struct sockaddr_in6 *addr)
+     socklen_t alen;
+     int res;
+ 
+-    if (!hev_socks5_server_addr_is_any (addr))
++    if (addr->sin6_port && !hev_socks5_server_addr_is_any (addr))
+         return 0;
+ 
+     alen = sizeof (struct sockaddr_in6);
+@@ -537,6 +537,7 @@ hev_socks5_server_udp_bind (HevSocks5Server *self, int sock,
+ 
+     hev_socks5_server_udp_drain (sock);
+     HEV_SOCKS5 (self)->udp_associated = !!client->sin6_port;
++    HEV_SOCKS5 (self)->udp_peer = *client;
+ 
+     len = sizeof (struct sockaddr_in6);
+     res = hev_task_io_socket_getsockname (sock, (struct sockaddr *)local, &len);
 diff --git a/src/hev-socks5-udp.c b/src/hev-socks5-udp.c
-index defeecf9ffcfaf89640ee7ffd8d91842872b49a8..ecfb5d89060206d62e384da4f1d0abfadefc5426 100644
+index 44dcc2aaa54a41739321ef14ab7d38887cb139e9..91d3c28ffbcc9e8093a2f113f5f75b76e6a39a18 100644
 --- a/src/hev-socks5-udp.c
 +++ b/src/hev-socks5-udp.c
-@@ -364,19 +364,21 @@ static int
+@@ -476,11 +476,41 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+     return rlen;
+ }
+ 
++/*
++ * The first valid sender at the address of the control connection becomes the
++ * peer. Datagrams that were queued before connect can still come from others.
++ */
++static int
++hev_socks5_udp_check_peer (HevSocks5UDP *self, int fd,
++                           struct sockaddr_in6 *addr)
++{
++    struct sockaddr_in6 *peer = &HEV_SOCKS5 (self)->udp_peer;
++    int res;
++
++    udp_addr_normalize (addr);
++    if (memcmp (&peer->sin6_addr, &addr->sin6_addr, 16) ||
++        (peer->sin6_scope_id != addr->sin6_scope_id))
++        return -1;
++
++    if (peer->sin6_port)
++        return (peer->sin6_port == addr->sin6_port) ? 0 : -1;
++
++    res = hev_task_io_socket_connect (fd, (struct sockaddr *)addr,
++                                      sizeof (struct sockaddr_in6),
++                                      task_io_yielder, self);
++    if (res < 0)
++        return -1;
++
++    peer->sin6_port = addr->sin6_port;
++
++    return 0;
++}
++
+ static int
  hev_socks5_udp_recvmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
                               unsigned int num, int nonblock)
  {
 -    struct sockaddr_in6 taddr;
-+    struct sockaddr_in6 taddr[num], peer;
-+    socklen_t alen = sizeof (peer);
++    struct sockaddr_in6 taddr[num];
      struct mmsghdr mvec[num];
      struct iovec iov[num];
--    int i, fd, res;
-+    int i, fd, res, count = 0;
- 
-     fd = hev_socks5_udp_get_fd (self);
- 
-     if (nonblock)
-         nonblock = MSG_DONTWAIT;
- 
-+retry:
-     for (i = 0; i < num; i++) {
--        mvec[i].msg_hdr.msg_name = NULL;
--        mvec[i].msg_hdr.msg_namelen = 0;
-+        mvec[i].msg_hdr.msg_name = &taddr[i];
-+        mvec[i].msg_hdr.msg_namelen = sizeof (taddr[i]);
-         mvec[i].msg_hdr.msg_control = NULL;
-         mvec[i].msg_hdr.msg_controllen = 0;
-         mvec[i].msg_hdr.msg_iov = &iov[i];
-@@ -386,11 +388,6 @@ hev_socks5_udp_recvmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
-         iov[i].iov_len = msgv[i].len;
+     int i, fd, res;
+@@ -503,8 +533,10 @@ hev_socks5_udp_recvmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
      }
  
--    if (!HEV_SOCKS5 (self)->udp_associated) {
+     if (!HEV_SOCKS5 (self)->udp_associated) {
 -        mvec[0].msg_hdr.msg_name = &taddr;
 -        mvec[0].msg_hdr.msg_namelen = sizeof (taddr);
--    }
--
++        for (i = 0; i < num; i++) {
++            mvec[i].msg_hdr.msg_name = &taddr[i];
++            mvec[i].msg_hdr.msg_namelen = sizeof (struct sockaddr_in6);
++        }
+     }
+ 
      res = hev_task_io_socket_recvmmsg (fd, mvec, num, nonblock, task_io_yielder,
-                                        self);
+@@ -512,18 +544,11 @@ hev_socks5_udp_recvmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
      if (res <= 0) {
-@@ -399,27 +396,44 @@ hev_socks5_udp_recvmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+         if (res != -1 || errno != EAGAIN)
+             LOG_D ("%p socks5 udp read udp", self);
++        else if (HEV_SOCKS5 (self)->udp_peer.sin6_port)
++            HEV_SOCKS5 (self)->udp_associated = 1;
          return res;
      }
  
 -    if (!HEV_SOCKS5 (self)->udp_associated) {
--        hev_socks5_udp_addr_normalize (&taddr);
--        if (hev_task_io_socket_connect (fd, (struct sockaddr *)&taddr,
--                                        sizeof (taddr), task_io_yielder,
--                                        self) < 0)
+-        struct sockaddr *saddr = mvec[0].msg_hdr.msg_name;
+-        udp_addr_normalize (&taddr);
+-        if (hev_task_io_socket_connect (fd, saddr, sizeof (taddr),
+-                                        task_io_yielder, self) < 0)
 -            return -1;
 -        HEV_SOCKS5 (self)->udp_associated = 1;
 -    }
-+    /* Port-zero discovery must retain the control connection's peer IP.
-+     * Check connected batches too: datagrams queued before connect may remain. */
-+    i = HEV_SOCKS5 (self)->udp_associated ? fd : HEV_SOCKS5 (self)->fd;
-+    if (hev_task_io_socket_getpeername (i, (struct sockaddr *)&peer, &alen) < 0)
-+        return -1;
-+    hev_socks5_udp_addr_normalize (&peer);
- 
+-
      for (i = 0; i < res; i++) {
          HevSocks5UDPHdr *udp = msgv[i].buf;
--        int addrlen = hev_socks5_addr_len (&udp->addr);
-+        int addrlen;
-         int doff;
- 
-+        hev_socks5_udp_addr_normalize (&taddr[i]);
-+        if (memcmp (&peer.sin6_addr, &taddr[i].sin6_addr,
-+                    sizeof (peer.sin6_addr)) ||
-+            peer.sin6_scope_id != taddr[i].sin6_scope_id ||
-+            (HEV_SOCKS5 (self)->udp_associated &&
-+             peer.sin6_port != taddr[i].sin6_port))
-+            continue;
-+
-+        if (!HEV_SOCKS5 (self)->udp_associated) {
-+            if (hev_task_io_socket_connect (fd, (struct sockaddr *)&taddr[i],
-+                                            sizeof (taddr[i]), task_io_yielder,
-+                                            self) < 0)
-+                return -1;
-+            peer = taddr[i];
-+            HEV_SOCKS5 (self)->udp_associated = 1;
-+        }
-+
-         msgv[i].len = mvec[i].msg_len;
-         if ((msgv[i].len < 4) || (mvec[i].msg_hdr.msg_flags & MSG_TRUNC)) {
-             msgv[i].addr = NULL;
-             msgv[i].len = 0;
-+            msgv[count++] = msgv[i];
+         int addrlen = hev_socks5_addr_len (&udp->addr);
+@@ -536,7 +561,7 @@ hev_socks5_udp_recvmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
              continue;
          }
  
-+        addrlen = hev_socks5_addr_len (&udp->addr);
-         if (addrlen <= 0) {
-             LOG_D ("%p socks5 udp addr", self);
+-        if (udp->rsv[2]) {
++        if (udp->rsv[0] || udp->rsv[1] || udp->rsv[2]) {
              msgv[i].addr = NULL;
-@@ -438,9 +452,16 @@ hev_socks5_udp_recvmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+             msgv[i].len = 0;
+             continue;
+@@ -557,6 +582,14 @@ hev_socks5_udp_recvmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+             continue;
+         }
+ 
++        if (!HEV_SOCKS5 (self)->udp_associated &&
++            (hev_socks5_udp_check_peer (self, fd, &taddr[i]) < 0)) {
++            LOG_D ("%p socks5 udp peer", self);
++            msgv[i].addr = NULL;
++            msgv[i].len = 0;
++            continue;
++        }
++
          msgv[i].addr = &udp->addr;
          msgv[i].buf += doff;
          msgv[i].len -= doff;
-+        msgv[count++] = msgv[i];
-     }
- 
--    return res;
-+    if (!count) {
-+        /* A discarded batch does not mean the socket queue is empty. */
-+        if (task_io_yielder (HEV_TASK_YIELD, self))
-+            return -1;
-+        goto retry;
-+    }
-+    return count;
- }
- 
- int

@@ -1,0 +1,151 @@
+diff --git a/src/hev-socks5-udp.c b/src/hev-socks5-udp.c
+index 67b652f63372def4b7a68c166e0f321ec6363501..dde72980e817fe6e83889a366a28fb1982b73ea1 100644
+--- a/src/hev-socks5-udp.c
++++ b/src/hev-socks5-udp.c
+@@ -316,7 +316,7 @@ hev_socks5_udp_sendmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+         uint8_t hdrlen;
+     } __attribute__ ((packed)) prefix[num];
+     struct msghdr mh;
+-    int i, res;
++    int i, res, len = 0;
+ 
+     mh.msg_name = NULL;
+     mh.msg_namelen = 0;
+@@ -343,11 +343,12 @@ hev_socks5_udp_sendmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+         iov[i * 3 + 1].iov_len = addrlen;
+         iov[i * 3 + 2].iov_base = msgv[i].buf;
+         iov[i * 3 + 2].iov_len = msgv[i].len;
++        len += prefix[i].hdrlen + msgv[i].len;
+     }
+ 
+     res = hev_task_io_socket_sendmsg (hev_socks5_udp_get_fd (self), &mh,
+                                       MSG_WAITALL, task_io_yielder, self);
+-    if (res <= 0) {
++    if (res != len) {
+         LOG_D ("%p socks5 udp write tcp", self);
+         return -1;
+     }
+@@ -503,7 +504,7 @@ hev_socks5_udp_sendmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+ 
+     if ((num > 1) && udp_gso_max_size) {
+         res = hev_socks5_udp_sendmmsg_udp_gso (self, msgv, num, iov, mvec);
+-        if ((res > 0) || ((errno != EINVAL) && (errno != EMSGSIZE)))
++        if ((res > 0) || (res == -2))
+             return res;
+     }
+ #endif /* __linux__ && UDP_SEGMENT */
+@@ -556,6 +557,15 @@ udp_next_size (int fd, void *buf)
+ #endif
+         size = next;
+     }
++#ifndef _WIN32
++    if (size < 0 && errno != EAGAIN) {
++        socklen_t len = sizeof (int);
++        int error;
++
++        /* Unlike a receive, a peek leaves the error pending. */
++        getsockopt (fd, SOL_SOCKET, SO_ERROR, &error, &len);
++    }
++#endif
+ #endif
+ 
+     return size;
+@@ -565,14 +575,15 @@ static int
+ udp_recvmmsg (HevSocks5UDP *self, int fd, struct mmsghdr *vec, unsigned int num,
+               int flags, HevSocks5UDPBuffer *buffer)
+ {
++    int retries = num;
+     int used = 0;
+-    int i;
++    int i = 0;
+ 
+     if (!buffer)
+         return hev_task_io_socket_recvmmsg (fd, vec, num, flags,
+                                             task_io_yielder, self);
+ 
+-    for (i = 0; i < num; i++) {
++    while (i < num) {
+         struct msghdr *mh = &vec[i].msg_hdr;
+         struct iovec *iov = mh->msg_iov;
+         struct iovec slot = *iov;
+@@ -597,6 +608,9 @@ udp_recvmmsg (HevSocks5UDP *self, int fd, struct mmsghdr *vec, unsigned int num,
+                                               self);
+         if (res < 0) {
+             *iov = slot;
++            /* An error is about a sent datagram, look for the next one. */
++            if (errno != EAGAIN && retries--)
++                continue;
+             break;
+         }
+ 
+@@ -604,6 +618,7 @@ udp_recvmmsg (HevSocks5UDP *self, int fd, struct mmsghdr *vec, unsigned int num,
+         used |= iov->iov_len > UDP_BUF_SIZE;
+         if (res > UDP_BUF_SIZE)
+             udp_buffer_need (buffer, res);
++        i++;
+     }
+ 
+     return i ? i : -1;
+@@ -937,6 +952,7 @@ hev_socks5_udp_fwd_b (HevSocks5UDP *self, int fd, void *buf,
+     if (res > 0) {
+         HevSocks5UDPMsg dvec[res];
+         char saddr[res][19];
++        int ret;
+ 
+         for (i = 0, n = 0; i < res; i++) {
+             dvec[n].buf = svec[i].msg_hdr.msg_iov->iov_base;
+@@ -951,13 +967,21 @@ hev_socks5_udp_fwd_b (HevSocks5UDP *self, int fd, void *buf,
+             if (!(svec[i].msg_hdr.msg_flags & MSG_TRUNC))
+                 n++;
+         }
+-        if (n)
+-            res = hev_socks5_udp_sendmmsg (self, dvec, n);
+-    }
+-    if (res <= 0) {
++
++        for (i = 0; i < n; i += ret) {
++            ret = hev_socks5_udp_sendmmsg (self, &dvec[i], n - i);
++            if (ret <= 0) {
++                if (ret == -2 ||
++                    HEV_SOCKS5 (self)->type == HEV_SOCKS5_TYPE_UDP_IN_TCP)
++                    return -1;
++                LOG_D ("%p socks5 udp fwd b send", self);
++                ret = 1;
++            }
++        }
++    } else {
+         if (res == -1 && errno == EAGAIN)
+             return 0;
+-        LOG_D ("%p socks5 udp fwd b recv send", self);
++        LOG_D ("%p socks5 udp fwd b recv", self);
+         return -1;
+     }
+ 
+@@ -998,6 +1022,10 @@ udp_splice_active (HevSocks5UDP *self, int fd_b, int *res_f, int *res_b,
+                              0;
+         udp_buffer_clean (buffer);
+ 
++        /* No error of a single datagram ends a direction, so both are over. */
++        if (*res_f < 0 || *res_b < 0)
++            break;
++
+         if (*res_f > 0 || *res_b > 0)
+             hev_socks5_udp_stage_update (self, stage, *res_b > 0);
+ 
+@@ -1047,10 +1075,12 @@ hev_socks5_udp_splicer (HevSocks5UDP *self, int fd_b)
+     hev_socks5_udp_stage_init (self, &stage);
+ 
+     fd_a = hev_socks5_udp_get_fd (self);
+-    if (hev_task_mod_fd (task, fd_a, POLLIN | POLLOUT) < 0)
+-        hev_task_add_fd (task, fd_a, POLLIN | POLLOUT);
+-    if (hev_task_add_fd (task, fd_b, POLLIN | POLLOUT) < 0)
+-        hev_task_mod_fd (task, fd_b, POLLIN | POLLOUT);
++    if (hev_task_mod_fd (task, fd_a, POLLIN | POLLOUT) < 0 &&
++        hev_task_add_fd (task, fd_a, POLLIN | POLLOUT) < 0)
++        return -1;
++    if (hev_task_add_fd (task, fd_b, POLLIN | POLLOUT) < 0 &&
++        hev_task_mod_fd (task, fd_b, POLLIN | POLLOUT) < 0)
++        return -1;
+ 
+     for (;;) {
+         if (!idle || udp_splice_pending (fd_a, fd_b, res_f, res_b, bind)) {

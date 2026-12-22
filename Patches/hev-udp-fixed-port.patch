@@ -1,0 +1,14 @@
+diff --git a/src/hev-socks5-session.c b/src/hev-socks5-session.c
+index d7ef48703231069a996d358633ca12ca46dd27ff..c86fbd54ea4de4e94968ebe8db36e0477f4027d8 100644
+--- a/src/hev-socks5-session.c
++++ b/src/hev-socks5-session.c
+@@ -78,7 +78,8 @@ udp_port_alloc (HevSocks5Session *self, const struct sockaddr_in6 *dst)
+         return 0;
+ 
+ #ifdef HEV_UDP_CONNECT_DEMUX
+-    if (dst->sin6_port)
++    /* A fixed port is shared, only a range has other ports to offer. */
++    if (dst->sin6_port || num == 1)
+         return beg + off;
+ #endif
+ 

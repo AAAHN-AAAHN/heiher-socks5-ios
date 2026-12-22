@@ -7,7 +7,7 @@
   "patches": [
     {
       "file": "hev-udp-port-zero.patch",
-      "repository": "."
+      "repository": "src/core"
     },
     {
       "file": "hev-udp-sockaddr.patch",
@@ -15,10 +15,20 @@
     },
     {
       "file": "hev-udp-peer-filter.patch",
-      "repository": "src/core"
+      "repository": "src/core",
+      "replaces": [
+        "test_relay_drops_other_ip_before_client_dst"
+      ]
     },
     {
       "file": "hev-udp-dynamic-buffer.patch",
+      "repository": "src/core",
+      "replaces": [
+        "test_oversize_datagram_is_survivable"
+      ]
+    },
+    {
+      "file": "hev-udp-relay-errors.patch",
       "repository": "src/core"
     },
     {
@@ -28,6 +38,18 @@
     {
       "file": "hev-udp-domain.patch",
       "repository": "src/core"
+    },
+    {
+      "file": "hev-udp-fixed-port.patch",
+      "repository": ".",
+      "replaces": [
+        "test_udp_port_fixed_dst_address",
+        "test_udp_port_fixed_same_client"
+      ]
+    },
+    {
+      "file": "hev-udp-idle-timeout.patch",
+      "repository": "."
     }
   ],
   "sources": {
