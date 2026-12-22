@@ -43,6 +43,7 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
     private final class Slot {
         var client: Socks5UDPClient?
         var usedAt: UInt64?         // Last use of a ready association.
+        var idleEnd: UInt64 = 0     // How long the last association was unused when it ended.
         var retries = 0
         var retryAt: UInt64?        // Without a client, when to connect again.
         var nextRound: UInt64?      // Rounds stay on the grid of the first one.
@@ -181,6 +182,7 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
             if edited { slot.nextRound = nil }
             if reconnects {
                 close(slot)
+                slot.idleEnd = 0
                 slot.retries = 0
             }
             slot.cursor = nil
@@ -362,11 +364,14 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
             slot.blocked = false
         case .failed(let message):
             let pause = slot.cursor == nil ? slot.usedAt.map { now - $0 } ?? 0 : 0
+            let before = slot.idleEnd
+            slot.idleEnd = pause
             close(slot)
             if let round = slot.nextRound, pause >= Self.second {
-                // The server ended an unused association. Remember its limit and
-                // connect again in time for the next round, or now if that is near.
-                idleLimit = min(idleLimit, pause)
+                // One unused association can end for any reason. A second end in a
+                // row after a similar pause shows the limit of the server.
+                if max(before, pause) - min(before, pause) <= pause / 8 { idleLimit = min(idleLimit, before, pause) }
+                // Connect again in time for the next round, or now if that is near.
                 slot.retryAt = max(now + renewalLead, round) - renewalLead
             } else {
                 slot.sent = false
@@ -387,6 +392,8 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
         guard let client = slot.client, client.isReady, !slot.blocked else { return }
         let start = DispatchTime.now().uptimeNanoseconds
         if slot.cursor == nil, slot.nextRound.map({ start >= $0 }) ?? true {
+            // This association has outlived the pause after which the last one ended.
+            if let usedAt = slot.usedAt, start - usedAt > slot.idleEnd { slot.idleEnd = 0 }
             slot.cursor = 0
             slot.batchAt = start
             slot.roundFailed = false

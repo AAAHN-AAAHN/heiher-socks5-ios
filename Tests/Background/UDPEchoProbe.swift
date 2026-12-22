@@ -92,7 +92,7 @@ private struct UDPEchoProbe {
             case "take": break
             case "resources":
                 answer["descriptors"] = (0..<getdtablesize()).filter { fcntl($0, F_GETFD) >= 0 }.count
-                answer["memory"] = memory()
+                answer["memory"] = try memory()
             case "processor": answer["processor"] = processorTime()
             default: preconditionFailure("Unknown command: " + line)
             }
@@ -112,12 +112,14 @@ private struct UDPEchoProbe {
         return usage
     }
 
-    /// The largest amount of memory the process has used, in bytes.
-    private static func memory() -> Int {
+    /// The largest amount of memory that this program has used, in bytes.
+    private static func memory() throws -> Int {
         #if canImport(Darwin)
         return usage().ru_maxrss
         #else
-        return usage().ru_maxrss * 1024
+        // On Linux that value is at least the one of the process that started the program.
+        let lines = try String(contentsOfFile: "/proc/self/status", encoding: .utf8).split(separator: "\n")
+        return Int(lines.first { $0.hasPrefix("VmHWM:") }!.split(separator: " ")[1])! * 1024
         #endif
     }
 
