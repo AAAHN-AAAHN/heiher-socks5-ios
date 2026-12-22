@@ -5,8 +5,8 @@ import socket
 import sys
 import time
 
-from udp_client import (PLAIN, QUIET, Server, datagram, encode, ended, exact, frame, framed_answer, pattern,
-                        receive, request, roundtrip)
+from udp_client import (PLAIN, QUIET, Server, accepted, arrival, datagram, encode, ended, exact, expect, frame,
+                        framed_answer, pattern, roundtrip)
 
 HOST = '127.0.0.1'
 UDP, FRAMES = 3, 5  # The commands UDP ASSOCIATE and UDP in TCP.
@@ -19,7 +19,7 @@ def between(value, low, high):
 def unused(server, command):
     """Without any datagram an association costs nothing and ends after udp-new-timeout."""
     with socket.create_connection((HOST, server.port), 5) as control:
-        assert request(control, command, encode('0.0.0.0', 0))[0] == 0
+        accepted(control, command, encode('0.0.0.0', 0))
         before, started = server.cpu(), time.monotonic()
         time.sleep(1)
         used = server.cpu() - before
@@ -35,7 +35,7 @@ def unanswered(server):
             udp.send(PLAIN + encode(*destination.getsockname()) + b'request')
             assert ended(control, 1.5) is None, 'The association ended too early'
         between(ended(control, 5), .4, 2.5)
-        assert len(receive(destination, 3)) == 3
+        expect(destination, [b'request'] * 3, 'Requests')
 
 
 def default_lifetime(server):
@@ -55,26 +55,26 @@ def last_datagram(server, command, used, size):
             data = PLAIN + address + payload
         else:
             control = sender = stack.enter_context(socket.create_connection((HOST, server.port), 5))
-            assert request(control, command, encode('0.0.0.0', 0))[0] == 0
+            accepted(control, command, encode('0.0.0.0', 0))
             data = frame(address, payload)
         if used:
             sender.sendall(data)
-            assert receive(destination, 1) == [payload]
+            expect(destination, [payload], 'First datagram')
         with server.stopped():
             sender.sendall(data)
             control.close()
-        assert receive(destination, 1) == [payload]
+        expect(destination, [payload], 'Last datagram')
 
 
 def finished_client(server):
     """A client of UDP in TCP that has finished sending still gets its answers. Then the idle time counts."""
     payloads = [pattern(size, 7) for size in (5, 0, 2048, 48001, 1)]
     with datagram(HOST) as destination, socket.create_connection((HOST, server.port), 5) as control:
-        assert request(control, FRAMES, encode('0.0.0.0', 0))[0] == 0
+        accepted(control, FRAMES, encode('0.0.0.0', 0))
         for payload in payloads:
             control.sendall(frame(encode(*destination.getsockname()), payload))
         control.shutdown(socket.SHUT_WR)
-        requests = [destination.recvfrom(70000) for _ in payloads]
+        requests = [arrival(destination, f'A frame of {len(payload)} bytes') for payload in payloads]
         time.sleep(.2)
         for payload, relay in requests:
             destination.sendto(payload, relay)
@@ -106,9 +106,9 @@ def closed_control(server, command):
             relay = roundtrip(udp, destination, b'before')
         else:
             control = stack.enter_context(socket.create_connection((HOST, server.port), 5))
-            assert request(control, command, encode('0.0.0.0', 0))[0] == 0
+            accepted(control, command, encode('0.0.0.0', 0))
             control.sendall(frame(address, b'before'))
-            _, relay = destination.recvfrom(100)
+            _, relay = arrival(destination, 'The request')
         destination.connect(relay)
         control.close()
         time.sleep(QUIET)
@@ -149,7 +149,7 @@ def unanswered_connect(server):
         control = stack.enter_context(socket.create_connection((HOST, server.port), 5))
         started = time.monotonic()
         control.sendall(b'\5\1\0' + b'\5\1\0' + address)
-        assert exact(control, 2) == b'\5\0'
+        assert exact(control, 2) == b'\5\0', 'The greeting was refused'
         reply = exact(control, 4)
         assert reply[:2] == b'\5\4', f'REP {reply[1]} instead of 4'
         between(time.monotonic() - started, .9, 3)

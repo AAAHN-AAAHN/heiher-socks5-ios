@@ -76,6 +76,14 @@ def free_port():
             return port
 
 
+def arrival(sock, what):
+    """The next datagram and its sender."""
+    try:
+        return sock.recvfrom(70000)
+    except socket.timeout:
+        raise AssertionError(f'{what} did not arrive within {sock.gettimeout()} seconds') from None
+
+
 def extra(sock):
     """The datagrams that still arrive until the socket is quiet."""
     found = []
@@ -87,9 +95,12 @@ def extra(sock):
     return found
 
 
-def receive(sock, count):
-    """The given number of datagrams, and any that should not be there."""
-    return [sock.recv(70000) for _ in range(count)] + extra(sock)
+def expect(sock, payloads, what):
+    """Exactly these datagrams arrive, in this order."""
+    found = [arrival(sock, f'{what}: datagram {index + 1} of {len(payloads)}')[0]
+             for index in range(len(payloads))] + extra(sock)
+    assert found == payloads, '{}: {} instead of {}'.format(
+        what, *([(len(data), data[:24]) for data in items] for items in (found, payloads)))
 
 
 def request(control, command, address):
@@ -103,9 +114,16 @@ def request(control, command, address):
     return reply, bound
 
 
+def accepted(control, command, address):
+    """A request that the server accepts. Returns the bound address."""
+    reply, bound = request(control, command, address)
+    assert reply == 0, f'Command {command} was answered with REP {reply}'
+    return bound
+
+
 def answer(udp, destination, payload):
     """The client gets one answer with the address of the destination."""
-    data = udp.recv(70000)
+    data, _ = arrival(udp, f'An answer of {len(payload)} bytes')
     source, received = decode(data[3:])
     assert data[:3] == PLAIN and source == destination.getsockname()[:2], f'Wrong header {data[:22]}'
     assert received == payload, f'An answer of {len(payload)} bytes arrived as {len(received)} other ones'
@@ -122,7 +140,7 @@ def framed_answer(control, destination, payload):
 def roundtrip(udp, destination, payload, answered=None, name=False):
     """A request reaches the destination unchanged and its answer the client. Returns the relay address."""
     udp.send(PLAIN + encode(*destination.getsockname()[:2], name) + payload)
-    received, relay = destination.recvfrom(70000)
+    received, relay = arrival(destination, f'A request of {len(payload)} bytes')
     assert received == payload, f'A request of {len(payload)} bytes arrived as {len(received)} other ones'
     answered = payload if answered is None else answered
     destination.sendto(answered, relay)
@@ -169,8 +187,9 @@ class Server:
             if self.process.poll() is not None:
                 break
             time.sleep(.02)
+        code = self.process.poll()
         self.process.kill()
-        raise RuntimeError('The server does not listen: ' + self.log.read_text())
+        raise RuntimeError(f'The server does not listen (exit code {code}): ' + self.log.read_text())
 
     def __exit__(self, *_):
         result = self.process.poll()
@@ -184,8 +203,7 @@ class Server:
         with socket.create_connection((host, self.port), LIMIT) as control, datagram(host) as udp:
             wildcard = '::' if ':' in host else '0.0.0.0'
             address = udp.getsockname()[:2] if known else (hint or wildcard, 0)
-            reply, relay = request(control, 3, encode(*address))
-            assert reply == 0, f'UDP ASSOCIATE was answered with REP {reply}'
+            relay = accepted(control, 3, encode(*address))
             assert relay[0] == (self.main['udp-listen-address'] or host) and relay[1], f'Wrong relay {relay}'
             udp.connect((host, relay[1]))
             yield control, udp

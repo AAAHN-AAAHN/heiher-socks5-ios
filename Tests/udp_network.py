@@ -7,8 +7,8 @@ import socket
 import struct
 import time
 
-from udp_client import (PLAIN, Server, answer, datagram, encode, ended, extra, frame, framed_answer, largest,
-                        pattern, receive, request, roundtrip)
+from udp_client import (PLAIN, Server, accepted, answer, arrival, datagram, encode, ended, expect, extra, frame,
+                        framed_answer, largest, pattern, roundtrip)
 
 IPV4, IPV6 = HOSTS = '127.0.0.1', '::1'
 PREFIXES = [b'\0\0\1', b'\0\0\x82', b'\0\0\xff', b'\1\0\0', b'\0\1\0', b'\xff\xff\xff']
@@ -28,25 +28,25 @@ def payloads(server, host, name=False, **client):
             with server.stopped():
                 for payload in queue:
                     udp.send(PLAIN + encode(*endpoint, name) + payload)
-            assert sorted(receive(destination, len(queue))) == sorted(queue), 'Queued requests changed'
+            expect(destination, queue, 'Queued requests')
             with server.stopped():
                 for payload in queue:
                     destination.sendto(payload, relay)
             answers = [PLAIN + encode(*endpoint) + payload for payload in queue]
-            assert sorted(receive(udp, len(queue))) == sorted(answers), 'Queued answers changed'
+            expect(udp, answers, 'Queued answers')
 
 
 def frames(server, host, name=False):
     """UDP in TCP keeps the size of every datagram, also when its header arrives in parts."""
     with datagram(host) as destination, socket.create_connection((host, server.port), 5) as control:
-        assert request(control, 5, encode('::' if ':' in host else '0.0.0.0', 0))[0] == 0
+        accepted(control, 5, encode('::' if ':' in host else '0.0.0.0', 0))
         address = encode(*destination.getsockname()[:2], name)
         for size in (0, 1, 1493, 1500, 1501, 2048, 4096, 30001, 48001, 65507 if host == IPV4 else 65527, 1):
             payload = pattern(size, 11)
             data = frame(address, payload)
             for part in data[:2], data[2:5], data[5:]:
                 control.sendall(part)
-            received, relay = destination.recvfrom(70000)
+            received, relay = arrival(destination, f'A frame of {size} bytes')
             assert received == payload, f'A frame of {size} bytes arrived as {len(received)} other ones'
             destination.sendto(payload, relay)
             framed_answer(control, destination, payload)
@@ -59,12 +59,13 @@ def bad_frames(server):
         for data in (b'\0\x08', struct.pack('!HB', 4, 9) + address + b'data', b'\0\1\5\x7f\0x',
                      struct.pack('!HB', 2048, 10) + address + b'short'):
             with socket.create_connection((IPV4, server.port), 5) as control:
-                assert request(control, 5, encode('0.0.0.0', 0))[0] == 0
+                accepted(control, 5, encode('0.0.0.0', 0))
                 control.sendall(data)
                 try:
                     control.shutdown(socket.SHUT_WR)
-                except OSError as error:  # The server may already have closed it.
-                    assert error.errno in (errno.ENOTCONN, errno.ECONNRESET, errno.EPIPE)
+                except OSError as error:
+                    if error.errno not in (errno.ENOTCONN, errno.ECONNRESET, errno.EPIPE):
+                        raise  # Otherwise the server has already closed it.
                 assert ended(control, 5) is not None, f'The connection stays open after {data[:16]}'
                 assert not extra(destination), f'A datagram came out of {data[:16]}'
 
@@ -104,7 +105,7 @@ def dropped(server, host, name=False, **client):
                 for header in bad:
                     udp.send(header + b'bad')
                 udp.send(PLAIN + address + payload)
-        assert sorted(receive(destination, len(good))) == sorted(good), 'Wrong selection'
+        expect(destination, good, 'Good datagrams between bad ones')
         roundtrip(udp, destination, b'after', name=name)
 
 
@@ -125,7 +126,7 @@ def foreign_sender(server, host, foreign):
                     other.sendto(header + b'other port', (host, port))
                     stranger.sendto(header + b'stranger', (foreign, port))
                 udp.send(header + b'last')
-            assert receive(destination, 2) == [b'first', b'last'], 'Queued strangers were served'
+            expect(destination, [b'first', b'last'], 'Queue with strangers')
             roundtrip(udp, destination, b'client')
 
 
@@ -151,7 +152,7 @@ def closed_destination(server, host):
             for _ in range(12):
                 udp.send(PLAIN + address + b'lost')
             udp.send(PLAIN + encode(*destination.getsockname()[:2]) + b'queued')
-        assert receive(destination, 1) == [b'queued']
+        expect(destination, [b'queued'], 'Queue behind failing requests')
         assert not select.select([control], [], [], 0)[0], 'The association ended'
 
 
@@ -180,7 +181,7 @@ def oversized_answer(server, known):
                 destination.sendto(payload, relay)
         for payload in (b'before', b'after', b''):
             answer(udp, destination, payload)
-        assert not extra(udp)
+        assert not extra(udp), 'An oversized answer was cut instead of dropped'
         roundtrip(udp, destination, b'last')
 
 
@@ -191,8 +192,8 @@ def isolation(server, known):
         header = PLAIN + encode(*destination.getsockname())
         for index, (_, udp) in enumerate(items):
             udp.send(header + pattern(64, index))
-        for _ in items:
-            destination.sendto(*destination.recvfrom(70000))
+        for index in range(len(items)):
+            destination.sendto(*arrival(destination, f'Request {index + 1} of {len(items)}'))
         for index, (_, udp) in enumerate(items):
             answer(udp, destination, pattern(64, index))
         for used in items[0]:
