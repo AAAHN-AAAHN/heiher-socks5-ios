@@ -1,24 +1,16 @@
 {
-  "base_commit": "e30ded4906f98c2ef494fdfb5f3fd98759cc3818",
-  "features": [
-    "server"
-  ],
   "name": "server-control",
   "patches": [
-    {
-      "file": "hev-server-lifecycle.patch",
-      "repository": "."
-    },
-    {
-      "file": "hev-server-startup-stop.patch",
-      "repository": "."
-    }
+    {"file": "hev-server-lifecycle.patch", "repository": "."},
+    {"file": "hev-server-startup-stop.patch", "repository": "."}
   ],
-  "sources": {
-    ".": "d23aaad702eb532ddb7c03be4598ed6f79cb79c1",
-    "src/core": "b43fa857fb39c854da01d13bc55eded66b4f4a3b",
-    "third-part/hev-task-system": "ded55c412b3951bc7decb5cb3b9135701e762998",
-    "third-part/yaml": "0c82efd10dc67b9e7f159d2c7f5d1dc3c1b5bc11"
-  },
-  "upstream_app": "180012e8b9dbaa2002a68ebd2c75bccebcfb789c"
+  "owns": ["Patches/hev-server-", "Socks5.xcodeproj/", "Socks5/", "Tests/ServerControl/"],
+  "checks": [
+    {"name": "tcp-smoke", "stage": "native", "command": ["python3", "Tests/tcp_smoke.py", "{core}/bin/hev-socks5-server"]},
+    {"name": "server-control", "stage": "host", "command": ["python3", "Tests/ServerControl/run_checks.py"]},
+    {"name": "server-control-engine", "stage": "native", "command": ["python3", "Tests/ServerControl/native_checks.py", "--core", "{core}", "--out", "{out}"]}
+  ],
+  "ui": [
+    {"name": "server-control", "tests": "Tests/ServerControl/ServerControlUITests.swift"}
+  ]
 }
