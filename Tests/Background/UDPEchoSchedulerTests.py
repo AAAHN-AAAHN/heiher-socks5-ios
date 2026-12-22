@@ -1,8 +1,6 @@
 """The service's rounds, connections and states, seen from its socket calls and from a peer."""
 import collections
 import functools
-import os
-import socket
 import statistics
 import threading
 import time
