@@ -1,3 +1,29 @@
+diff --git a/README.md b/README.md
+index fbd26f6075782cbbfb42f405939769e62267f1e3..28ddbe9e65435f6bf3dc070a9a35b734b71f242f 100644
+--- a/README.md
++++ b/README.md
+@@ -104,7 +104,7 @@ main:
+   listen-address: '::'
+   # UDP listen port (0: random, a-b: range)
+   # A port serves one UDP ASSOCIATE with DST port 0 per client IP at a time,
+-  # so a fixed port allows one and a range of N ports allows N. Others are
++  # so a range of N ports allows N, while a fixed port is shared. Others are
+   # rejected. On Windows a port serves one UDP ASSOCIATE at a time, whatever
+   # the client IP and DST port.
+ # udp-port: 0
+diff --git a/conf/main.yml b/conf/main.yml
+index fbd8179baf765c8e10b6304a08972717c0f01938..9440a1fa631cd7cc733d096706df2a13b610066e 100644
+--- a/conf/main.yml
++++ b/conf/main.yml
+@@ -9,7 +9,7 @@ main:
+   listen-address: '::'
+   # UDP listen port (0: random, a-b: range)
+   # A port serves one UDP ASSOCIATE with DST port 0 per client IP at a time,
+-  # so a fixed port allows one and a range of N ports allows N. Others are
++  # so a range of N ports allows N, while a fixed port is shared. Others are
+   # rejected. On Windows a port serves one UDP ASSOCIATE at a time, whatever
+   # the client IP and DST port.
+ # udp-port: 0
 diff --git a/src/hev-socks5-session.c b/src/hev-socks5-session.c
 index d7ef48703231069a996d358633ca12ca46dd27ff..e2749f2231c999f7be699e65172fec0254035ae6 100644
 --- a/src/hev-socks5-session.c

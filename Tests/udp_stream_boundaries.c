@@ -300,12 +300,13 @@ receive (int atype, size_t len, size_t cut, int before, int managed)
     res = hev_socks5_udp_recvmmsg_buf (self, msg, before + 1, 1,
                                        managed ? &buffer : NULL);
     assert (consumed == available);
+    /* A pause only counts as silence between two frames. */
     if (cut == total)
         assert (res == before + 1);
-    else if (cut < 5 && before)
-        assert (res == 1);
+    else if (cut)
+        assert (res == -1 && errno == EPIPE);
     else
-        assert (res <= 0);
+        assert (res == (before ? 1 : end_result));
     if (res > 0 && before)
         assert (msg[0].len == 6 && !memcmp (msg[0].buf, "before", 6));
     if (cut == total) {
@@ -387,7 +388,7 @@ forward (int count)
 {
     char buf[UDP_BUF_SIZE * 2 * count];
     HevSocks5UDPBuffer buffer = { 0 };
-    int bind = 0;
+    int bind = binds && !bind_result;
     int res;
 
     res = hev_socks5_udp_fwd_f (self, BACK, buf, count, &bind, &buffer);
@@ -478,6 +479,34 @@ forward_sends (void)
         assert (call_index == call_count && delivered == sends[i].delivered);
     }
     puts ("PASS: requests, a failed one is skipped alone");
+}
+
+/* Replies are only of use for a client that has finished sending. */
+static void
+forward_ends (void)
+{
+    static const Call first[] = { { 1, 1 } };
+    int cut, used;
+
+    for (used = 0; used < 2; used++) {
+        for (cut = 0; cut < 10 + lengths[0]; cut++) {
+            reset (HEV_SOCKS5_TYPE_UDP_IN_TCP);
+            calls = first;
+            call_count = used;
+            if (used) {
+                available = frame (wire, HEV_SOCKS5_ADDR_TYPE_IPV4, payloads[0],
+                                   lengths[0]);
+                assert (forward (1) == 1 && binds == 1);
+            }
+            end_result = 0;
+            frame (wire + available, HEV_SOCKS5_ADDR_TYPE_IPV4, payloads[0],
+                   lengths[0]);
+            available += cut;
+            assert (forward (4) == (used && !cut ? -2 : -1));
+            assert (call_index == call_count && delivered == used);
+        }
+    }
+    puts ("PASS: the end of the stream between two frames is not an error");
 }
 
 static void
@@ -576,6 +605,7 @@ receive_failures (void)
 
         receive_errors = 100;
         assert (backward () == -1 && receive_errors > 90);
+        assert (forward (4) == -1 && receive_errors > 80);
         receive_errors = 0;
     }
     puts ("PASS: errors of single datagrams end no direction, lasting ones do");
@@ -592,6 +622,7 @@ main (void)
     receive_frames ();
     frame_headers ();
     forward_sends ();
+    forward_ends ();
     backward_sends ();
     frame_names ();
     receive_failures ();

@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'Build/features.json').read_bytes())
@@ -55,12 +56,13 @@ def output(*command, limit=60):
 
 
 def project(folder, tests, bundle):
-    """Copy the committed app, link the patched framework and add the test file as a UI test target."""
+    """Copy the committed app, link the patched framework and add the test file with its support as a UI test target."""
     archive = subprocess.run(['git', '-C', str(ROOT), 'archive', 'HEAD'], check=True, stdout=subprocess.PIPE).stdout
     subprocess.run(['tar', '-x', '-C', str(folder)], input=archive, check=True)
     shutil.rmtree(folder / 'HevSocks5Server.xcframework')
     shutil.copytree(PRODUCT / 'HevSocks5Server.xcframework', folder / 'HevSocks5Server.xcframework')
     shutil.copy(ROOT / tests, folder / 'UITests.swift')
+    shutil.copy(ROOT / 'Build/UITestSupport.swift', folder)
     path = folder / 'Socks5.xcodeproj/project.pbxproj'
     value = json.loads(output('plutil', '-convert', 'json', '-o', '-', path))
     objects = value['objects']
@@ -74,10 +76,11 @@ def project(folder, tests, bundle):
         objects[key] = {'isa': isa, **fields}
         return key
 
-    source = add('PBXFileReference', lastKnownFileType='sourcecode.swift', path='UITests.swift', sourceTree='<group>')
+    sources = [add('PBXFileReference', lastKnownFileType='sourcecode.swift', path=name, sourceTree='<group>')
+               for name in ('UITests.swift', 'UITestSupport.swift')]
     product = add('PBXFileReference', explicitFileType='wrapper.cfbundle', path='UITests.xctest', sourceTree='BUILT_PRODUCTS_DIR')
     phase = add('PBXSourcesBuildPhase', buildActionMask='2147483647', runOnlyForDeploymentPostprocessing='0',
-                files=[add('PBXBuildFile', fileRef=source)])
+                files=[add('PBXBuildFile', fileRef=source) for source in sources])
     settings = {'PRODUCT_BUNDLE_IDENTIFIER': bundle + '.UITests', 'PRODUCT_NAME': 'UITests', 'TEST_TARGET_NAME': 'Socks5',
                 'GENERATE_INFOPLIST_FILE': 'YES', 'SWIFT_VERSION': '5.0', 'TARGETED_DEVICE_FAMILY': '1,2',
                 'LD_RUNPATH_SEARCH_PATHS': ['$(inherited)', '@executable_path/Frameworks', '@loader_path/Frameworks']}
@@ -89,7 +92,7 @@ def project(folder, tests, bundle):
                  productType='com.apple.product-type.bundle.ui-testing', buildConfigurationList=configurations,
                  buildPhases=[phase], buildRules=[], dependencies=[add('PBXTargetDependency', target=app, targetProxy=proxy)])
     root['targets'].append(target)
-    objects[root['mainGroup']]['children'].append(source)
+    objects[root['mainGroup']]['children'] += sources
     objects[root['productRefGroup']]['children'].append(product)
     path.write_bytes(plistlib.dumps(value))
     scheme = folder / 'Socks5.xcodeproj/xcshareddata/xcschemes/UITests.xcscheme'
@@ -116,6 +119,14 @@ def simulator():
                 subprocess.run(['xcrun', 'simctl', action, device], timeout=30)
             except subprocess.TimeoutExpired as error:
                 print('Simulator cleanup:', error, flush=True)
+
+
+def settle():
+    """A new device keeps the machine busy for minutes after its boot, and a test then waits longer than a person would."""
+    started = time.monotonic()
+    while (load := os.getloadavg()[0]) > os.cpu_count() and time.monotonic() - started < 300:
+        time.sleep(5)
+    print(f'load {load:.1f} with {os.cpu_count()} processors after {time.monotonic() - started:.0f} s', flush=True)
 
 
 @contextmanager
@@ -176,6 +187,7 @@ def main(name):
                  'MARKETING_VERSION=3.0.0', 'CURRENT_PROJECT_VERSION=1']
         run(out / 'ui-build.log', 900, 'xcodebuild', 'build-for-testing', *build)
         run(out / 'ui-boot.log', 120, 'xcrun', 'simctl', 'bootstatus', device, '-b')
+        settle()
         with fixture(entry.get('fixture'), out) as env:
             try:
                 run(out / 'ui-test.log', 900, 'xcodebuild', 'test-without-building', *build, '-resultBundlePath',

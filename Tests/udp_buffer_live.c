@@ -1,5 +1,5 @@
 /*
- * One association over almost nine minutes: the unchanged relay function, real
+ * One association over more than nine minutes: the unchanged relay function, real
  * sockets, tasks and timers. SPEED only shortens the time, 1 is the real clock.
  */
 #define _GNU_SOURCE
@@ -197,17 +197,21 @@ wait_until (double time)
         hev_task_sleep ((time - now ()) * 1000 / SPEED + 1);
 }
 
+/*
+ * The first datagram starts the cleanups, one every 60 seconds. The large sizes
+ * are last needed at 30 and 150 seconds, so no demand ends close to a cleanup.
+ */
 static void
 run_client (void *data)
 {
     int i;
 
     request (48001);
-    for (i = 1; i < 12; i++) {
+    for (i = 1; i < 15; i++) {
         wait_until (i * 10);
-        request (1478);
+        request (i == 3 ? 48001 : 1478);
     }
-    wait_until (120);
+    wait_until (150);
     request (30001);
 }
 
@@ -259,12 +263,13 @@ main (void)
     hev_task_system_fini ();
     printf ("%7.2f s: end of the association\n", ended);
 
+    /* Memory returns in the sixth minute after each demand. */
     assert (event_count == 3);
-    expect (0, 48500, 0, 60);
-    expect (1, 30500, 300, 360);
-    expect (2, 0, 420, 480);
+    expect (0, 48500, 0, 30);
+    expect (1, 30500, 330, 390);
+    expect (2, 0, 450, 510);
     /* 400 seconds after the last datagram, no cleanup counts as traffic. */
-    assert (ended >= 520 && ended < 600);
+    assert (ended >= 550 && ended < 630);
     printf ("PASS: memory returns on time at %d times the real speed\n", SPEED);
 
     return 0;

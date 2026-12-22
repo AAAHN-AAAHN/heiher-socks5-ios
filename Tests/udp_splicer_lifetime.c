@@ -93,7 +93,7 @@ typedef struct
     int stop; /* The server stops the association after 50 ms. */
     int result;
     unsigned int passed; /* The requests that reach the destination, as bits. */
-    int idle; /* It ends by the timeout, otherwise much earlier. */
+    int idle; /* It ends by the timeout, otherwise earlier. */
 } Case;
 
 static const Case cases[] = {
@@ -165,9 +165,7 @@ static const Case cases[] = {
       .late = 1,
       .close = 1,
       .cut = 3,
-      .answer = 1,
-      .passed = 1,
-      .idle = 1 },
+      .passed = 1 },
     { .name = "no memory for a datagram",
       .sizes = { 48001, 5 },
       .no_memory = 1,
@@ -183,9 +181,7 @@ static const Case cases[] = {
       .late = 1,
       .close = 1,
       .no_memory = 1,
-      .answer = 1,
-      .passed = 1,
-      .idle = 1 },
+      .passed = 1 },
     { .name = "stop", .sizes = { 48001 }, .stop = 1, .passed = 1 },
     { .name = "stop before any datagram", .stop = 1 },
 };
@@ -423,10 +419,11 @@ run (const Case *value, int buffers)
 
         assert (len > 6 && !memcmp (data + len - 6, "answer", 6));
     }
+    /* An established association would have ten times this timeout. */
     if (test->idle)
-        assert (elapsed >= TIMEOUT && elapsed < TIMEOUT * 2);
+        assert (elapsed >= TIMEOUT && elapsed < TIMEOUT * 5);
     else
-        assert (elapsed < TIMEOUT / 2);
+        assert (elapsed < TIMEOUT);
     /* An idle association sleeps. */
     assert (reads < 60);
     if (test->no_fd)

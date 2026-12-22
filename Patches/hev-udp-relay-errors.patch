@@ -1,5 +1,5 @@
 diff --git a/src/hev-socks5-udp.c b/src/hev-socks5-udp.c
-index 67b652f63372def4b7a68c166e0f321ec6363501..a3d139b2f2fa6535a7bd710e38eabd2fdb93ec2a 100644
+index 67b652f63372def4b7a68c166e0f321ec6363501..d095e5d34030197a680592f563c12087d006a9b5 100644
 --- a/src/hev-socks5-udp.c
 +++ b/src/hev-socks5-udp.c
 @@ -316,7 +316,7 @@ hev_socks5_udp_sendmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
@@ -86,7 +86,54 @@ index 67b652f63372def4b7a68c166e0f321ec6363501..a3d139b2f2fa6535a7bd710e38eabd2f
      }
  
      return i ? i : -1;
-@@ -937,6 +952,7 @@ hev_socks5_udp_fwd_b (HevSocks5UDP *self, int fd, void *buf,
+@@ -632,18 +647,21 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+ 
+         res = hev_task_io_socket_recv (fd, &udp, 5, nonblock, task_io_yielder,
+                                        self);
+-        if (res > 0 && res < 5)
++        if (res > 0 && res < 5) {
+             res += hev_task_io_socket_recv (fd, (void *)&udp + res, 5 - res,
+                                             MSG_WAITALL, task_io_yielder, self);
++            if (res != 5) {
++                /* The rest of the frame would be taken for the next one. */
++                LOG_D ("%p socks5 udp read udp head", self);
++                errno = EPIPE;
++                return -1;
++            }
++        }
+         if (res != 5) {
+             if (rlen > 0)
+                 break;
+             if (res != -1 || errno != EAGAIN)
+                 LOG_D ("%p socks5 udp read udp head", self);
+-            if (res > 0) {
+-                errno = EPIPE;
+-                return -1;
+-            }
+             return res;
+         }
+ 
+@@ -685,8 +703,7 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+                                           self);
+         if (res != (addrlen - 2 + udp.datlen)) {
+             LOG_D ("%p socks5 udp read udp data", self);
+-            if (res >= 0)
+-                errno = EPIPE;
++            errno = EPIPE;
+             return -1;
+         }
+ 
+@@ -920,7 +937,8 @@ hev_socks5_udp_fwd_f (HevSocks5UDP *self, int fd, void *buf, unsigned int num,
+         if (res == -1 && errno == EAGAIN)
+             return 0;
+         LOG_D ("%p socks5 udp fwd f recv", self);
+-        return -1;
++        /* Replies can follow the last request, but only if there was one. */
++        return (!res && *bind) ? -2 : -1;
+     }
+ 
+     return 1;
+@@ -937,6 +955,7 @@ hev_socks5_udp_fwd_b (HevSocks5UDP *self, int fd, void *buf,
      if (res > 0) {
          HevSocks5UDPMsg dvec[res];
          char saddr[res][19];
@@ -94,7 +141,7 @@ index 67b652f63372def4b7a68c166e0f321ec6363501..a3d139b2f2fa6535a7bd710e38eabd2f
  
          for (i = 0, n = 0; i < res; i++) {
              dvec[n].buf = svec[i].msg_hdr.msg_iov->iov_base;
-@@ -951,13 +967,21 @@ hev_socks5_udp_fwd_b (HevSocks5UDP *self, int fd, void *buf,
+@@ -951,13 +970,21 @@ hev_socks5_udp_fwd_b (HevSocks5UDP *self, int fd, void *buf,
              if (!(svec[i].msg_hdr.msg_flags & MSG_TRUNC))
                  n++;
          }
@@ -121,18 +168,17 @@ index 67b652f63372def4b7a68c166e0f321ec6363501..a3d139b2f2fa6535a7bd710e38eabd2f
          return -1;
      }
  
-@@ -998,6 +1022,10 @@ udp_splice_active (HevSocks5UDP *self, int fd_b, int *res_f, int *res_b,
+@@ -998,6 +1025,9 @@ udp_splice_active (HevSocks5UDP *self, int fd_b, int *res_f, int *res_b,
                               0;
          udp_buffer_clean (buffer);
  
-+        /* Replies can follow the last request, but only if there was one. */
-+        if (*res_b < 0 || (*res_f < 0 && !*bind))
++        if (*res_f == -1 || *res_b < 0)
 +            break;
 +
          if (*res_f > 0 || *res_b > 0)
              hev_socks5_udp_stage_update (self, stage, *res_b > 0);
  
-@@ -1047,10 +1075,12 @@ hev_socks5_udp_splicer (HevSocks5UDP *self, int fd_b)
+@@ -1047,10 +1077,12 @@ hev_socks5_udp_splicer (HevSocks5UDP *self, int fd_b)
      hev_socks5_udp_stage_init (self, &stage);
  
      fd_a = hev_socks5_udp_get_fd (self);

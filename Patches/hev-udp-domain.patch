@@ -1,8 +1,8 @@
 diff --git a/src/hev-socks5-udp.c b/src/hev-socks5-udp.c
-index a3d139b2f2fa6535a7bd710e38eabd2fdb93ec2a..285b6ef0661e10e38462706433c988409c1ef082 100644
+index d095e5d34030197a680592f563c12087d006a9b5..da334f55f5de66077ae135ecfa18f4036c234db7 100644
 --- a/src/hev-socks5-udp.c
 +++ b/src/hev-socks5-udp.c
-@@ -662,13 +662,13 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+@@ -665,13 +665,13 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
              return res;
          }
  
@@ -18,7 +18,7 @@ index a3d139b2f2fa6535a7bd710e38eabd2fdb93ec2a..285b6ef0661e10e38462706433c98840
          udp.datlen = ntohs (udp.datlen);
          size = addrlen + udp.datlen;
          if (buffer && (size > UDP_BUF_SIZE)) {
-@@ -720,6 +720,17 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+@@ -722,6 +722,17 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
      return rlen;
  }
  
@@ -36,7 +36,7 @@ index a3d139b2f2fa6535a7bd710e38eabd2fdb93ec2a..285b6ef0661e10e38462706433c98840
  /*
   * The first valid sender at the address of the control connection becomes the
   * peer. Datagrams that were queued before connect can still come from others.
-@@ -827,7 +838,8 @@ hev_socks5_udp_recvmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+@@ -829,7 +840,8 @@ hev_socks5_udp_recvmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
          }
  
          if (!HEV_SOCKS5 (self)->udp_associated &&
@@ -46,7 +46,7 @@ index a3d139b2f2fa6535a7bd710e38eabd2fdb93ec2a..285b6ef0661e10e38462706433c98840
              LOG_D ("%p socks5 udp peer", self);
              msgv[i].addr = NULL;
              msgv[i].len = 0;
-@@ -886,7 +898,7 @@ hev_socks5_udp_fwd_f (HevSocks5UDP *self, int fd, void *buf, unsigned int num,
+@@ -888,7 +900,7 @@ hev_socks5_udp_fwd_f (HevSocks5UDP *self, int fd, void *buf, unsigned int num,
          for (i = 0, n = 0; i < res; i++) {
              int family;
  
