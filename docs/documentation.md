@@ -1,55 +1,54 @@
-# Documentation inheritance and frozen-code contract
+# Documentation rules
 
 ## Purpose and scope
 
-Documentation describes the final implemented behavior, its ownership, the reasons for its design, its verification and its actual limits. The document contract allows explanatory material to be organized without changing the application, native patches, functional test inputs or product configuration.
+The documents record supported systems, installation environments, exact behavior, reasons, conditions of use, evidence and known limits of the present implementation. These rules keep them uniform and keep every copy in the branch structure equal to its owner's text.
 
-The upstream README, upstream license and governing user principles are exact source documents. They remain verbatim rather than being rewritten into the project's editorial style. All project-authored implementation guides use the same section order and describe functionality rather than a chronology of edits.
+The original README, the license and the governing principles are kept verbatim and are exempt from the style rules.
 
 ## Functional behavior
 
-Each branch carries its current document parent's complete explanatory-document set. A parent's root README is preserved under `docs/branches`, while the child's root README describes the child's own composition. Shared paths inherited from multiple parents must agree byte-for-byte. The main branch retains the upstream README at `docs/upstream/README.md` and its own guide at both `README.md` and `docs/main-baseline.md`.
-
-UDP compatibility and server control are document parents of traffic statistics and settings persistence respectively. Independent features inherit main. The integrated release inherits the six feature document sets. Parent revisions are actual Git ancestors, not merely names written in prose. The document manifest records the precise parent snapshot so a detached checkout can be verified reproducibly; live-parent verification additionally checks the remote branch tips.
-
-The root README and the branch's own feature specification are identical. Parent copies retain their original bytes, including links. Guides use repository-qualified links where the same body is stored at more than one directory depth. A current implementation's OS requirements, wire format, schema identifiers and timing constants remain meaningful technical information; document titles and prose do not carry dated progress reports or an edit log.
+- Every document has the same seven sections in the same order as this one.
+- The text describes the final implementation: what it does, how, why, at which cost and with which limits. Dates, version history, changes and comparisons with earlier versions are left out.
+- Minimum system, target environment, build environment and executed environment are stated separately. Behavior that was not executed is never described as verified.
+- Minor presentation details and statements that only repeat another document are left out.
+- A branch contains the documents of all its parents unchanged. Its own README describes its own composition and has an identical copy as its feature document.
+- A parent's README is kept under docs/branches with the branch name, because its original path is used by the child.
 
 ## Implementation and ownership
 
-`docs/documentation.json` identifies the branch, the frozen functional-source boundary, the document parents, owned documents, README mirror and approved document-validation files. `Build/documentation-baseline.json` independently approves this branch and frozen source in the committed HEAD. Its working bytes, mode and index must match that committed approval; changing the document manifest cannot approve a different source. These files are verification metadata, not runtime configuration. Existing functional source pins remain in their original build manifests.
+`docs/documentation.json` is the manifest of a branch:
 
-`Build/check_documentation.py` and its documentation regression driver are byte-identical across the branch and its recorded repository parents; the checker rejects a divergent copy. Branch-specific frozen-source approval resides in the baseline record, not in checker code. `Build/check_documentation.py` checks the working files against this contract. It verifies the complete document inventory, parent ancestry and exact parent copies, protected upstream text, README mirrors, required headings, link destinations and document formatting. It also compares both working-file and staged-index contents and modes against the frozen source. Inherited prose is checked for content, Git mode and index consistency. Only explicitly identified documentation-validation changes and related document-reference metadata are exempted from the unchanged-file comparison; those permitted files are themselves checked against their approved content identities.
+| Key | Meaning |
+| --- | --- |
+| `branch` | Name of the branch |
+| `parents` | Each parent branch with the merged commit |
+| `frozen_source` | Commit whose files, except documents, are the final code |
+| `owned_documents` | Documents of this branch |
+| `readme_mirror` | Feature document that equals the README |
 
-Where an existing source guard also checked prose against an executable-source revision, only that documentation portion uses the document contract. Native patch order, application modules, SDK settings, feature behavior, functional test cases and failure thresholds remain under their original checks. Feature membership retains its code-owned mappings; documentation-owned mappings are checked by the document contract instead of binding prose to a different purpose's source identifier.
+UDP compatibility is the parent of traffic statistics and background, server control the parent of settings persistence. UDP compatibility, server control and app icon inherit main. The integrated release inherits all six features.
 
-`Tests/documentation_contract.py` creates disposable worktrees and verifies acceptance of the complete valid tree and rejection of damaged documentation or frozen inputs. It does not modify a user's working branch. The checker supports normal offline verification using available Git objects and a separate live-parent check when current remote refs are required.
-
-Repository-qualified document links are resolved against the current checkout and its recorded parent Git objects. Local files and heading anchors are checked directly. Ordinary external links are checked for an allowed URL form, not fetched to prove remote availability or authority. Link validation therefore does not replace reading the linked source or checking whether a technical statement matches the implementation.
+`Build/check_documentation.py` verifies the manifest, the exact copies, the sections and the references. Links to the repository name a branch and are resolved against the merged commit of that branch; only the branch itself and its ancestors can be linked. Every other file must equal the frozen commit, so a commit that changes documents cannot change code.
 
 ## Design rationale and resource cost
 
-Executable composition and explanatory documents have different ownership boundaries. Separating their references makes it possible to preserve a tested implementation while improving its explanation. Requiring actual parent ancestry and byte-identical inherited prose prevents a copied document from drifting independently of its owner.
-
-The unchanged-code comparison is broader than a check of application Swift alone: native patches, functional tests, workflows, build settings, dependencies, resources and executable modes remain protected unless an explicit documentation-only exception applies. The exceptions concern validation of documents, not permission to alter application behavior.
-
-All work occurs during documentation or source validation. No application timer, observer, allocation path, service or packet-processing work is added. Git queries and file/link scans scale with the source/document inventory. The contract is a reproducible repository check, not a defense against simultaneous malicious alteration of code and its approval metadata or every possible concurrent filesystem change.
+Exact copies let a detached checkout contain its complete documentation without a second edited version. The frozen commit separates work on documents from work on code: the verified code stays recognizable when only its explanation improves. Checking costs a few seconds during verification and nothing in the application.
 
 ## Verification contract
 
-The documentation tests cover broken parent copies, missing inherited documents, inconsistent README mirrors, malformed section structure, unresolved links or anchors, altered upstream text, narrative-history markers and unexpected document paths. Frozen-input probes cover edited source, changed executable modes, added or removed non-document files, staged-only changes hidden by restored working bytes, and modifications to an approved validation file. Parent-ref mismatches are distinct from content mismatches. The functional membership parent map must match the document parent map. Approval probes reject working or staged baseline edits, linked or executable baseline records, coordinated manifest/approval edits and a different existing frozen-source commit.
+`Tests/documentation_contract.py` creates temporary copies of the branch with one damage each, for example a changed parent document, a missing section, a broken link of every link form, a date, an unknown commit, or changed code, and requires the matching rejection. It also requires the undamaged branch to pass.
 
-Valid documents must still pass all applicable unchanged feature/source checks. The documentation checker does not convert model tests into runtime evidence or reuse an IPA generated from another source as a newly built product. Application behavior remains established by the frozen implementation's separately identified test and product records; this contract establishes that documentation work has not changed that implementation.
+External links are checked for their form only. Whether a statement matches the code needs a reader.
 
 ## Operation and limitations
 
-Run `python3 Build/check_documentation.py` from a full-history checkout. Run `python3 Build/check_documentation.py --live-parents` when the current remote parent tips must also match the document manifest. Run `python3 Tests/documentation_contract.py` for the documentation-specific rejection tests. Missing Git objects are reported rather than reconstructed from prose or a source ZIP.
+Commit code first. Then update the documents, set `frozen_source` to the code commit and `parents` to the merged parent commits, copy changed parent documents, and commit again. Work from parents to children, because every child records the final commit of its parents.
 
-An authorized change must keep parent snapshots consistent from main through dependent features and release. A changed frozen input requires a source snapshot first, followed by a commit that points both branch baseline and document manifest to that snapshot and records actual validator blobs. The approval is branch-local; the common checker does not carry unused pins for other branches. A new document at a shared path must have one unambiguous owner. Exact upstream text and governing principles are exempt from the authored-guide section template, but not from byte-identity verification. License dates in the preserved legal text are not editorial progress entries.
-
-The live-parent option checks the recorded direct and transitive repository branch parents. It deliberately keeps the upstream source revision pinned and does not turn it into a floating upstream update. It does not verify that the checkout is itself the current tip of its own remote branch; publication verification must compare that tip separately. A parent advanced after a check requires a new parent comparison before claiming current inheritance.
-
-Code freezing does not claim that every device environment is proven correct. SideStore standalone, LiveContainer guest operation, actual permissions/providers, interruption sequences, prolonged background execution and device resources require their own evidence. Documentation must distinguish a defined behavior, an executed check and an unperformed deployment test.
+Run `python3 Build/check_documentation.py` in a clone with complete history. The check needs the parent commits as Git objects; an unpacked source archive cannot be checked.
 
 ## Related documents
 
-The [shared baseline](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/main-baseline.md) identifies common functional inputs. The [build and verification guide](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md) describes evidence layers. The [governing principles](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/top-level-principles.md) retain the user's full requirements.
+- [Shared baseline](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/main-baseline.md)
+- [Build and verification](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md)
+- [Documentation map](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/README.md)

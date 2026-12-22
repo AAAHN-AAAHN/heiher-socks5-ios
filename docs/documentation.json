@@ -1,18 +1,12 @@
 {
   "branch": "feature/server-control",
-  "frozen_source": "de08490403eddf0ff6e3cc7a80a7d9ab6ede0951",
+  "parents": {
+    "main": "835baa57952c586421a56eb6989d5bef7f26d46d"
+  },
+  "frozen_source": "b5b062781c46fcbe9cc5d0d8b4657c763cc8f2e7",
   "owned_documents": [
     "README.md",
     "docs/features/server-control.md"
   ],
-  "parents": {
-    "main": "e30ded4906f98c2ef494fdfb5f3fd98759cc3818"
-  },
-  "readme_mirror": "docs/features/server-control.md",
-  "validation_files": {
-    "Build/check.py": "2db903fee6cf54496dbd805e8be30e6d0c9e6f91",
-    "Build/check_documentation.py": "73f890ee7192c0d3e6c6e13f8cd02bb463cae2e5",
-    "Build/check_ownership.py": "493798c9f3f4bead9277e05f5565184a029d36d0",
-    "Tests/documentation_contract.py": "f1490e1e3258f050c1489522beb0d4080a41ba30"
-  }
+  "readme_mirror": "docs/features/server-control.md"
 }
