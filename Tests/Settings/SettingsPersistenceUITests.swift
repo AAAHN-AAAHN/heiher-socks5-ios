@@ -15,14 +15,14 @@ final class SettingsPersistenceUITests: XCTestCase {
             XCUIDevice.shared.orientation = orientation
             reveal(start, in: app)
             start.tap()
-            XCTAssertTrue(waitUntil { listens("127.0.0.1") && listens("::1") })
+            expectServer(on: ["127.0.0.1", "::1"], in: app, "The listener serves IPv4 and IPv6")
             openSavedSettings(of: app)
             capture("settings-saved-\(name)")
             relaunch(app)
-            XCTAssertTrue(waitUntil { listens("127.0.0.1") && listens("::1") }, "A saved Start runs again")
+            expectServer(on: ["127.0.0.1", "::1"], in: app, "A saved Start runs again")
             open("Server", in: app)
             reveal(stop, in: app)
-            XCTAssertTrue(!start.isEnabled && stop.isEnabled)
+            XCTAssertTrue(waitUntil { !start.isEnabled && stop.isEnabled })
             stop.tap()
             XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled })
             XCTAssertFalse(listens("127.0.0.1") || listens("::1"))
@@ -33,7 +33,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         relaunch(app)
         XCTAssertFalse(waitUntil(2) { listens("127.0.0.1") }, "A saved Stop stays stopped")
         open("Server", in: app)
-        XCTAssertTrue(start.isEnabled && !stop.isEnabled)
+        XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled })
         openSavedSettings(of: app)
     }
 
@@ -49,14 +49,13 @@ final class SettingsPersistenceUITests: XCTestCase {
         relaunch(app)
         open("Server", in: app)
         XCTAssertTrue(app.staticTexts[refusal].waitForExistence(timeout: 5), "The saved Start is refused again")
-        XCTAssertEqual(port.value as? String, "99999")
-        XCTAssertTrue(start.isEnabled && stop.isEnabled)
+        XCTAssertTrue(waitUntil { port.value as? String == "99999" && start.isEnabled && stop.isEnabled })
         enter("1080", in: port, of: app)
         XCTAssertFalse(waitUntil(2) { listens("127.0.0.1") }, "Correcting the port must not start the server")
         XCTAssertTrue(app.staticTexts[refusal].exists)
         openSavedSettings(of: app)
         relaunch(app)
-        XCTAssertTrue(waitUntil { listens("127.0.0.1") }, "A new launch repeats the saved Start with the corrected port")
+        expectServer(in: app, "A new launch repeats the saved Start with the corrected port")
         open("Server", in: app)
         reveal(stop, in: app)
         stop.tap()
@@ -85,12 +84,15 @@ final class SettingsPersistenceUITests: XCTestCase {
         for (name, orientation) in orientations {
             XCUIDevice.shared.orientation = orientation
             open("Server", in: app)
-            XCTAssertTrue(reason.waitForExistence(timeout: 10))
+            XCTAssertTrue(waitUntil(10) { reason.exists && workers.exists })
             XCTAssertFalse(workers.isEnabled || start.isEnabled || stop.isEnabled, "Defaults must not replace unread settings")
             capture("server-locked-\(name)")
             openSettings(of: app)
             XCTAssertTrue(!export.isEnabled && app.buttons["Import JSON"].isEnabled)
-            for _ in 0..<4 where !retry.exists { app.swipeUp() }
+            for _ in 0..<4 {
+                if retry.exists { break }
+                app.swipeUp()
+            }
             XCTAssertTrue(retry.exists && reason.exists)
             capture("settings-unreadable-\(name)")
         }
@@ -123,14 +125,15 @@ final class SettingsPersistenceUITests: XCTestCase {
                 // The export page has no Cancel; a person drags it away.
                 let save = app.buttons["DOCPicker.actionButton"]
                 XCTAssertTrue(waitUntil(60) { save.exists && save.isHittable }, "The first dialog of a new device is slow")
-                XCTAssertEqual(app.textFields["DOCPicker.filenameTextField"].value as? String, "Socks5-settings")
+                let name = app.textFields["DOCPicker.filenameTextField"]
+                XCTAssertTrue(waitUntil { name.value as? String == "Socks5-settings" })
                 capture("dialog-export")
                 app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
                     .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
                     .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
                 XCTAssertTrue(waitUntil { button.isHittable && !save.exists })
             }
-            XCTAssertFalse(app.alerts.firstMatch.exists, "Cancelling is not an error")
+            XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 2), "Cancelling is not an error")
         }
         relaunch(app)
         XCTAssertFalse(waitUntil(2) { listens("127.0.0.1") }, "A cancelled dialog must preserve Stop")
@@ -173,7 +176,10 @@ final class SettingsPersistenceUITests: XCTestCase {
     @MainActor private func openSettings(of app: XCUIApplication) {
         open("Settings", in: app)
         let export = app.buttons["Export JSON"]
-        for _ in 0..<4 where !export.waitForExistence(timeout: 1) { app.swipeDown() }
+        for _ in 0..<4 {
+            if export.waitForExistence(timeout: 1) { return }
+            app.swipeDown()
+        }
         XCTAssertTrue(export.exists)
     }
 
@@ -205,7 +211,8 @@ final class SettingsPersistenceUITests: XCTestCase {
     @MainActor private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
         let form = app.scrollViews.firstMatch
         XCTAssertTrue(element.waitForExistence(timeout: 5))
-        for _ in 0..<12 where !element.isHittable {
+        for _ in 0..<12 {
+            if element.isHittable { return }
             if element.frame.midY > form.frame.midY { form.swipeUp() } else { form.swipeDown() }
         }
         XCTAssertTrue(element.isHittable, "Scrolling must reach \(element)")
@@ -213,10 +220,7 @@ final class SettingsPersistenceUITests: XCTestCase {
 
     @MainActor private func enter(_ text: String, in field: XCUIElement, of app: XCUIApplication) {
         reveal(field, in: app)
-        field.tap()
-        let previous = field.value as? String ?? ""
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count) + text)
-        XCTAssertTrue(waitUntil { field.value as? String == text }, "The field shows \(field.value ?? "nothing")")
+        field.enter(text)
     }
 
     private func waitUntil(_ seconds: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
@@ -235,23 +239,56 @@ final class SettingsPersistenceUITests: XCTestCase {
         add(image)
     }
 
-    /// A SOCKS5 greeting. The text Running alone does not prove a listener.
-    private func listens(_ host: String) -> Bool {
+    /// Every address must answer in time. A failure also tells what the greetings met, what the Server screen shows
+    /// and how a later greeting ends. The later one explains the failure and cannot undo it.
+    @MainActor private func expectServer(on hosts: [String] = ["127.0.0.1"], in app: XCUIApplication, _ rule: String,
+                                         file: StaticString = #filePath, line: UInt = #line) {
+        let began = Date()
+        var greetings = 0, met: [String] = []
+        let answered = waitUntil {
+            let problems = hosts.compactMap { problem(with: $0) }.joined(separator: ", ")
+            greetings += 1
+            if met.last != problems { met.append(problems) }
+            return problems.isEmpty
+        }
+        if answered { return }
+        continueAfterFailure = true
+        var screen = "The app is not in the foreground"
+        if app.wait(for: .runningForeground, timeout: 1) {
+            let tab = app.tabBars.buttons["Server"]
+            if tab.exists && tab.isHittable { tab.tap() }
+            let texts = app.staticTexts.matching(NSPredicate(format: "NOT label ENDSWITH ':'")).allElementsBoundByIndex
+            screen = "The Server screen shows \(texts.map { $0.label })"
+            capture("server-without-answer")
+        }
+        let later = hosts.map { problem(with: $0, limit: timeval(tv_sec: 5, tv_usec: 0)) ?? "\($0) answered" }
+        continueAfterFailure = false
+        XCTFail("\(rule). \(greetings) greetings: \(met.joined(separator: "; then ")). \(screen). "
+            + "After \(Int(Date().timeIntervalSince(began))) s: \(later.joined(separator: ", "))", file: file, line: line)
+    }
+
+    private func listens(_ host: String) -> Bool { problem(with: host) == nil }
+
+    /// Why a SOCKS5 greeting gets no answer, or nil. The text Running alone does not prove a listener.
+    private func problem(with host: String, limit: timeval = timeval(tv_sec: 0, tv_usec: 250_000)) -> String? {
+        func failed(_ step: String) -> String { "\(host) \(step): \(String(cString: strerror(errno)))" }
         var hints = addrinfo()
         hints.ai_flags = AI_NUMERICHOST
         hints.ai_socktype = SOCK_STREAM
         var found: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(host, "1080", &hints, &found) == 0, let address = found?.pointee else { return false }
+        guard getaddrinfo(host, "1080", &hints, &found) == 0, let address = found?.pointee else { return "\(host) is no address" }
         defer { freeaddrinfo(found) }
         let client = socket(address.ai_family, SOCK_STREAM, 0)
-        guard client >= 0 else { return false }
+        guard client >= 0 else { return failed("socket") }
         defer { close(client) }
-        var noSignal: Int32 = 1
-        var limit = timeval(tv_sec: 0, tv_usec: 250_000)
+        var noSignal: Int32 = 1, limit = limit
         setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout.size(ofValue: noSignal)))
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout.size(ofValue: limit)))
         var bytes: [UInt8] = [5, 1, 0]
-        return connect(client, address.ai_addr, address.ai_addrlen) == 0 && send(client, bytes, 3, 0) == 3
-            && recv(client, &bytes, 2, MSG_WAITALL) == 2 && bytes.starts(with: [5, 0])
+        guard connect(client, address.ai_addr, address.ai_addrlen) == 0 else { return failed("connect") }
+        guard send(client, bytes, 3, 0) == 3 else { return failed("send") }
+        let count = recv(client, &bytes, 2, MSG_WAITALL)
+        guard count >= 0 else { return failed("reply") }
+        return count == 2 && bytes.starts(with: [5, 0]) ? nil : "\(host) reply: \(bytes.prefix(count))"
     }
 }
