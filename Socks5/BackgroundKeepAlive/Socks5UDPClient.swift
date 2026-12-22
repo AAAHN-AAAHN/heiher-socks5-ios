@@ -135,14 +135,18 @@ final class Socks5UDPClient: @unchecked Sendable {
 
     /// The lock covers admission and a single nonblocking syscall, never a
     /// callback or queue wait. begin(false) synchronously closes that boundary.
+    /// A datagram needs the current generation. A connection opened in an older
+    /// one goes on until begin ends connections too.
     final class Admission: @unchecked Sendable {
         private let lock = NSLock()
         private var generation: UInt64 = 0
+        private var connections: UInt64 = 0
         private var enabled = false
-        @discardableResult func begin(enabled: Bool) -> UInt64 {
+        @discardableResult func begin(enabled: Bool, keepsConnections: Bool = false) -> UInt64 {
             lock.lock()
             defer { lock.unlock() }
             generation &+= 1
+            if !keepsConnections { connections = generation }
             self.enabled = enabled
             return generation
         }
@@ -151,15 +155,18 @@ final class Socks5UDPClient: @unchecked Sendable {
             defer { lock.unlock() }
             return self.generation == generation
         }
-        func permits(_ generation: UInt64) -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return enabled && self.generation == generation
-        }
-        fileprivate func perform<Result>(_ generation: UInt64, _ body: () -> Result) -> Result? {
+        func permits(_ generation: UInt64) -> Bool { perform(datagram: generation) { true } ?? false }
+        func keepsConnection(_ generation: UInt64) -> Bool { perform(connection: generation) { true } ?? false }
+        fileprivate func perform<Result>(datagram generation: UInt64, _ body: () -> Result) -> Result? {
             lock.lock()
             defer { lock.unlock() }
             guard enabled && self.generation == generation else { return nil }
+            return body()
+        }
+        fileprivate func perform<Result>(connection generation: UInt64, _ body: () -> Result) -> Result? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard enabled && generation >= connections else { return nil }
             return body()
         }
     }
@@ -171,6 +178,7 @@ final class Socks5UDPClient: @unchecked Sendable {
     private enum Phase {
         case idle, connecting, greeting, authentication, association, resolving, relayConnecting, ready, closed
     }
+    static let setupLimit: UInt64 = 5_000_000_000
     private let queue: DispatchQueue
     private let admission: Admission
     private let generation: UInt64
@@ -187,7 +195,8 @@ final class Socks5UDPClient: @unchecked Sendable {
     private var output: [UInt8] = []
     private var outputOffset = 0
     private var packet = [UInt8](repeating: 0, count: 23)
-    private var receiveBuffer = [UInt8](repeating: 0, count: 65_535)
+    // Replies are only consumed, so the rest of a longer datagram may be cut off.
+    private var receiveBuffer = [UInt8](repeating: 0, count: 2_048)
     private var receiveContinuation = false
     private(set) var setupDeadline: UInt64?
     var isReady: Bool { phase == .ready }
@@ -210,7 +219,7 @@ final class Socks5UDPClient: @unchecked Sendable {
 
     func start(configuration: Configuration, now: UInt64) {
         dispatchPrecondition(condition: .onQueue(queue))
-        guard phase == .idle, admission.permits(generation) else { return }
+        guard phase == .idle, admission.keepsConnection(generation) else { return }
         guard configuration.server.port != 0, !configuration.server.isUnspecified else {
             fail("Invalid SOCKS5 server endpoint.")
             return
@@ -223,13 +232,13 @@ final class Socks5UDPClient: @unchecked Sendable {
             }
         }
         self.configuration = configuration
-        let (deadline, overflow) = now.addingReportingOverflow(5_000_000_000)
+        let (deadline, overflow) = now.addingReportingOverflow(Self.setupLimit)
         setupDeadline = overflow ? UInt64.max : deadline
         let fd = Self.makeSocket(family: configuration.server.family, stream: true)
         guard fd >= 0 else { fail(Self.socketError("Create TCP socket", errno)); return }
         tcp = Channel(fd: fd, queue: queue)
         phase = .connecting
-        let result = admission.perform(generation) {
+        let result = admission.perform(connection: generation) {
             configuration.server.withSockAddr { address, length -> (Int32, Int32) in
                 let value = connect(fd, address, length)
                 return (value, errno)
@@ -265,7 +274,7 @@ final class Socks5UDPClient: @unchecked Sendable {
         output.removeAll(keepingCapacity: false)
     }
 
-    func send(to destination: Address, payload: [UInt8]) -> SendResult {
+    func send(to destination: Address, payload: [UInt8], generation: UInt64) -> SendResult {
         dispatchPrecondition(condition: .onQueue(queue))
         guard phase == .ready, let channel = udp, let peer = udpPeer else { return .closed }
         let header = destination.family == AF_INET ? 10 : 22
@@ -282,13 +291,13 @@ final class Socks5UDPClient: @unchecked Sendable {
         packet[header - 1] = UInt8(destination.port & 255)
         packet.replaceSubrange(header..<count, with: payload)
         for _ in 0..<4 {
-            let result = admission.perform(generation) {
+            let result = admission.perform(datagram: generation) {
                 packet.withUnsafeBytes { bytes -> (Int, Int32) in
                     let written = Self.writeSocket(channel.fd, bytes.baseAddress!, count)
                     return (written, errno)
                 }
             }
-            guard let (written, error) = result else { stop(); return .closed }
+            guard let (written, error) = result else { return .closed }
             if written >= 0 {
                 if written > 0 { observe(peer, written, true) }
                 return written == count ? .sent : .dropped(EIO)
@@ -306,7 +315,7 @@ final class Socks5UDPClient: @unchecked Sendable {
 
     private func finishConnect() {
         guard phase == .connecting, let channel = tcp else { return }
-        guard admission.permits(generation) else { stop(); return }
+        guard admission.keepsConnection(generation) else { stop(); return }
         var error: Int32 = 0
         var length = socklen_t(MemoryLayout<Int32>.size)
         guard getsockopt(channel.fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 else {
@@ -344,7 +353,7 @@ final class Socks5UDPClient: @unchecked Sendable {
     private func writeTCP() {
         guard let channel = tcp, let peer = tcpPeer, phase != .closed else { return }
         for _ in 0..<16 where outputOffset < output.count {
-            let result = admission.perform(generation) {
+            let result = admission.perform(connection: generation) {
                 output.withUnsafeBytes { bytes -> (Int, Int32) in
                     let written = Self.writeSocket(channel.fd, bytes.baseAddress!.advanced(by: outputOffset),
                                                    bytes.count - outputOffset)
@@ -374,7 +383,7 @@ final class Socks5UDPClient: @unchecked Sendable {
 
     private func readTCP() {
         guard let channel = tcp, let peer = tcpPeer, output.isEmpty, phase != .closed else { return }
-        guard admission.permits(generation) else { stop(); return }
+        guard admission.keepsConnection(generation) else { stop(); return }
         for _ in 0..<16 {
             let needed: Int
             switch phase {
@@ -461,10 +470,12 @@ final class Socks5UDPClient: @unchecked Sendable {
                 fail("Invalid SOCKS5 relay hostname."); return
             }
             phase = .resolving
-            RelayResolver.shared.resolve(name, port: port, family: source.family, queue: queue) {
-                [weak self] address in
+            RelayResolver.shared.resolve(name, port: port, family: source.family, queue: queue,
+                                         isWanted: { [admission, generation] in
+                                             admission.keepsConnection(generation)
+                                         }) { [weak self] address in
                 guard let self, self.phase == .resolving else { return }
-                guard self.admission.permits(self.generation) else { self.stop(); return }
+                guard self.admission.keepsConnection(self.generation) else { self.stop(); return }
                 guard let address else { self.fail("SOCKS5 relay hostname could not be resolved."); return }
                 self.connectRelay(address)
             }
@@ -484,12 +495,14 @@ final class Socks5UDPClient: @unchecked Sendable {
             // interpreted as belonging to the remote server.
             relay = Address(bytes: relay.bytes, port: relay.port, scope: routeScope)
         }
-        guard relay.family == source.family,
-              !relay.requiresScope || relay.scope != 0 else {
-            fail("SOCKS5 relay is incompatible with the UDP source address."); return
+        guard relay.family == source.family else {
+            fail("Unsupported SOCKS5 relay: its IP family differs from the server connection."); return
+        }
+        guard !relay.requiresScope || relay.scope != 0 else {
+            fail("SOCKS5 relay address has no usable scope."); return
         }
         phase = .relayConnecting
-        let result = admission.perform(generation) {
+        let result = admission.perform(connection: generation) {
             relay.withSockAddr { address, length -> (Int32, Int32) in
                 let value = connect(channel.fd, address, length)
                 return (value, errno)
@@ -507,7 +520,7 @@ final class Socks5UDPClient: @unchecked Sendable {
 
     private func finishRelayConnect() {
         guard phase == .relayConnecting, let channel = udp else { return }
-        guard admission.permits(generation) else { stop(); return }
+        guard admission.keepsConnection(generation) else { stop(); return }
         var error: Int32 = 0
         var length = socklen_t(MemoryLayout<Int32>.size)
         guard getsockopt(channel.fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 else {
@@ -537,7 +550,7 @@ final class Socks5UDPClient: @unchecked Sendable {
 
     private func readUDP() {
         guard phase == .ready, let channel = udp, let peer = udpPeer else { return }
-        guard admission.permits(generation) else { stop(); return }
+        guard admission.keepsConnection(generation) else { stop(); return }
         var errors = 0
         for _ in 0..<64 {
             let consumed = receiveBuffer.withUnsafeMutableBytes {
@@ -696,14 +709,17 @@ final class Socks5UDPClient: @unchecked Sendable {
             let port: UInt16
             let family: Int32
             let queue: DispatchQueue
+            let isWanted: @Sendable () -> Bool
             let completion: @Sendable (Address?) -> Void
         }
         private let lock = NSLock()
         private var busy = false
         private var pending: Request?
         func resolve(_ host: String, port: UInt16, family: Int32, queue: DispatchQueue,
+                     isWanted: @escaping @Sendable () -> Bool,
                      completion: @escaping @Sendable (Address?) -> Void) {
-            let request = Request(host: host, port: port, family: family, queue: queue, completion: completion)
+            let request = Request(host: host, port: port, family: family, queue: queue,
+                                  isWanted: isWanted, completion: completion)
             lock.lock()
             if busy {
                 pending = request
@@ -725,11 +741,12 @@ final class Socks5UDPClient: @unchecked Sendable {
                 #endif
                 hints.ai_protocol = Int32(IPPROTO_UDP)
                 var list: UnsafeMutablePointer<addrinfo>?
-                let result = request.host.withCString { host in
-                    String(request.port).withCString { getaddrinfo(host, $0, &hints, &list) }
+                // An Off while this request waited must not start its lookup.
+                let resolves = request.isWanted() && request.host.withCString { host in
+                    String(request.port).withCString { getaddrinfo(host, $0, &hints, &list) == 0 }
                 }
                 var address: Address?
-                if result == 0, let first = list {
+                if resolves, let first = list {
                     if let raw = first.pointee.ai_addr {
                         address = Address(raw, length: first.pointee.ai_addrlen)
                     }
