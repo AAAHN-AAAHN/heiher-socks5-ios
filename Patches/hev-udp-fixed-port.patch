@@ -1,5 +1,5 @@
 diff --git a/src/hev-socks5-session.c b/src/hev-socks5-session.c
-index d7ef48703231069a996d358633ca12ca46dd27ff..c86fbd54ea4de4e94968ebe8db36e0477f4027d8 100644
+index d7ef48703231069a996d358633ca12ca46dd27ff..e2749f2231c999f7be699e65172fec0254035ae6 100644
 --- a/src/hev-socks5-session.c
 +++ b/src/hev-socks5-session.c
 @@ -78,7 +78,8 @@ udp_port_alloc (HevSocks5Session *self, const struct sockaddr_in6 *dst)
@@ -12,3 +12,46 @@ index d7ef48703231069a996d358633ca12ca46dd27ff..c86fbd54ea4de4e94968ebe8db36e047
          return beg + off;
  #endif
  
+@@ -228,6 +229,7 @@ hev_socks5_session_udp_bind (HevSocks5Server *self, int sock,
+     int ipv6_only;
+     int one = 1;
+     int family;
++    int reuse;
+     int sport;
+     int res;
+ 
+@@ -236,13 +238,6 @@ hev_socks5_session_udp_bind (HevSocks5Server *self, int sock,
+     saddr = hev_config_get_udp_listen_address ();
+     ipv6_only = hev_config_get_listen_ipv6_only ();
+ 
+-#ifdef SO_REUSEPORT
+-    res = hev_task_io_socket_setsockopt (sock, SOL_SOCKET, SO_REUSEPORT, &one,
+-                                         sizeof (one));
+-    if (res < 0)
+-        return -1;
+-#endif
+-
+     if (ipv6_only) {
+         res = hev_task_io_socket_setsockopt (sock, IPPROTO_IPV6, IPV6_V6ONLY,
+                                              &one, sizeof (one));
+@@ -256,6 +251,20 @@ hev_socks5_session_udp_bind (HevSocks5Server *self, int sock,
+         return -1;
+     }
+ 
++    /* Only a configured port is shared, the system must not pick one twice. */
++    reuse = !!sport;
++    res = hev_task_io_socket_setsockopt (sock, SOL_SOCKET, SO_REUSEADDR, &reuse,
++                                         sizeof (reuse));
++    if (res < 0)
++        return -1;
++
++#ifdef SO_REUSEPORT
++    res = hev_task_io_socket_setsockopt (sock, SOL_SOCKET, SO_REUSEPORT, &reuse,
++                                         sizeof (reuse));
++    if (res < 0)
++        return -1;
++#endif
++
+     if (saddr) {
+         memset (local, 0, sizeof (struct sockaddr_in6));
+         res = hev_netaddr_resolve (local, saddr, NULL);
