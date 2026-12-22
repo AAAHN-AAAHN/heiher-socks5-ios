@@ -130,13 +130,13 @@ def late_round(probe, suspension, expected):
 def late_batches(probe):
     """After a suspension the rest of a round is not sent at once, and the next round keeps its time."""
     with Peer(replies=silent) as peer, Probe(probe) as client:
-        client.ask(client.server(peer), 'on 2000 ' + ','.join(addresses(2000)))
-        client.until(lambda: len(client.sends) == 2 * BATCH)        # At 0.45 s.
-        client.suspend(2)
+        client.ask(client.server(peer), 'on 4000 ' + ','.join(addresses(2000)))
+        client.until(lambda: len(client.sends) == 2 * BATCH)        # At 0.9 s.
+        client.suspend(4)
         client.until(lambda: len(client.sends) >= 2000 + BATCH)
         found = groups(client.sends[:2000 + BATCH])
         assert [size for _, size in found] == [BATCH, BATCH, BATCH, 2000 - 3 * BATCH, BATCH], found
-        assert near([at for at, _ in found], [0, 0.45, 2.47, 2.7, 4]), found
+        assert near([at for at, _ in found], [0, 0.9, 4.9, 5.35, 8], 0.2), found
 
 
 def replaced_destinations(probe, commands):
