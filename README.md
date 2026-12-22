@@ -38,13 +38,13 @@ A datagram of 48,001 bytes makes room for 48,500 bytes. If the largest one after
 
 Clients that know this extension of the engine can send UDP as frames in the TCP connection (command 5). Sizes, names and buffers follow the same rules. The three bytes that are reserved in a datagram carry the lengths of a frame, so they are checked against the address instead.
 
-A client that has finished sending still receives the answers to its requests until the association has been idle for its time. The same holds after a malformed or incomplete frame, behind which nothing more can be read. If no request was forwarded before, the association ends at once. It also ends at once when an answer cannot be written completely, for example because the client does not take it before the timeout: behind a cut frame the client could read no other.
+A client that has finished sending still receives the answers to its requests until the association has been idle for its time. Without a request before, the association ends at once. It also ends at once after a frame that is malformed, too large for the available memory, or incomplete because the stream ends or pauses for that time. Nothing behind such a frame can be read, and complete frames before it are lost if they arrived in the same receive batch. An answer that cannot be written completely, for example because the client does not take it before the timeout, ends the association as well: behind a cut frame the client could read no other.
 
 ### Errors and the end of an association
 
 - A datagram that cannot be sent is skipped, and the following ones are sent.
 - An error message of the network, for example after a client closed its socket, ends no direction. Later requests and answers pass.
-- If a socket cannot be registered or bound, the association ends at once and releases everything.
+- If a socket cannot be registered, bound or read, the association ends at once and releases everything.
 - An association ends with its control connection, or as described above if that connection carries the frames. Datagrams that arrived while it waited are still forwarded, up to one receive batch: ten of them, or fewer if a second one exceeds 1,500 bytes. One that arrives during another transfer and directly before the end can be lost, as it can upstream.
 - An association without traffic ends after 60 seconds, also if no answer or no datagram at all ever arrived. It needs no CPU time while it waits.
 
@@ -64,7 +64,7 @@ A client that has finished sending still receives the answers to its requests un
 
 `Build/features.json` names the repository of each patch and the order in which they apply. `replaces` lists the tests of upstream that describe a behavior which a patch changes on purpose.
 
-Almost all of the code is in `src/hev-socks5-udp.c` of the engine core. Datagrams are received only in `udp_recvmmsg` and sent only in `udp_sendmmsg`. Frames are received in `hev_socks5_udp_recvmmsg_tcp` and sent in `hev_socks5_udp_sendmmsg_tcp`. Another feature that counts bytes needs only these places. A size query does not transfer anything.
+Almost all of the code is in `src/hev-socks5-udp.c` of the engine core. Datagrams are relayed only by `udp_recvmmsg` and `udp_sendmmsg`, frames only by `hev_socks5_udp_recvmmsg_tcp` and `hev_socks5_udp_sendmmsg_tcp`. Two more functions read bytes and drop them: `hev_socks5_server_udp_drain` in `src/hev-socks5-server.c` empties a relay socket before the client learns its address, and `udp_check_ctrl` reads the control connection to notice its end. Apart from the SOCKS5 handshake, an association transfers bytes only in these six functions. A size query does not transfer anything.
 
 The task of an association owns its one heap buffer. The buffer grows before a datagram is read and shrinks after the batch with that datagram has been sent, so no pointer to it is in use at that moment.
 
@@ -72,7 +72,7 @@ The task of an association owns its one heap buffer. The buffer grows before a d
 
 Upstream keeps ten buffers of 1,500 bytes for each direction on the stack of the task and gives their pages back while the association is idle. That is enough for almost all traffic, so it stays. A permanent buffer for the largest datagram would cost every association 64 KB for each slot. Instead one heap block exists while large datagrams are in use. A batch contains at most one large datagram, which is why one block is enough.
 
-The size of a datagram must be known before it is read, because the rest of a datagram that was cut is lost. Linux and Darwin can tell the size without reading. This costs one more system call for each datagram, and Linux loses its reception of several datagrams with one call. It is the main cost of this feature. The other systems that upstream supports cannot tell the size. There a datagram of 1,500 bytes or more reserves the largest size until the next cleanup.
+The size of a datagram must be known before it is read, because the rest of a datagram that was cut is lost. Linux tells the size without copying anything. On Darwin the engine peeks at up to 1,500 bytes and asks again if a datagram has at least that size. This costs one more system call for each datagram, on Darwin two for a large one, and Linux loses its reception of several datagrams with one call. It is the main cost of this feature. The other systems that upstream supports cannot tell the size. There a datagram of 1,500 bytes or more reserves the largest size until the next cleanup.
 
 The memory rule needs the time of the last need for each step of 500 bytes, which is four bytes per step and no list of packets. The cleanup time is part of the normal wait of the task. There is no timer, thread or lock. A task with a heap buffer wakes up at most once a minute for it, a task without one does not.
 
@@ -82,18 +82,26 @@ Upstream ends an association that never had an answer after a pause of ten secon
 
 ## Verification contract
 
+| Environment | State |
+| --- | --- |
+| Minimum system | iOS 17.2 |
+| Target system | iPhone with iOS 27, through SideStore or in LiveContainer |
+| Build | Xcode 27.1 on GitHub Actions; the engine and its tests also with GCC or Clang on Linux |
+| Executed | `Tests/udp_checks.py` on macOS with the buffered transfers that the application uses, and on Linux with both transfer modes of the engine; the functional tests of upstream on Linux |
+| Not executed | The application on an iPhone, in SideStore or in LiveContainer; a session of Moonlight and Sunshine; by the workflow of this repository, the engine on Windows or FreeBSD |
+
 `Tests/udp_checks.py --core CORE --mode MODE --out DIR` runs everything for a built engine. It needs Python, a C compiler, Git and IPv6 on the loopback interface.
 
-- C tests include the patched source files unchanged, once with address and undefined behavior sanitizers and once optimized. They compare the rounding and time rules with a complete packet history. They cover failed allocations, every pair of header length and address type of a frame, frames cut at any byte, failing sends and receives, first senders, relay ports, scopes and names. Complete associations run from the first registration to the last released byte.
-- One C test runs an association over almost nine minutes with the clock of the buffer running 20 times faster. The sockets, tasks and timers are real.
+- C tests include the patched source files unchanged, once with address and undefined behavior sanitizers and once optimized. They compare the rounding and time rules with a complete packet history. They cover failed allocations, every pair of header length and address type of a frame, frames cut at any byte by the end of the stream, an error or a pause, failing sends and receives, first senders, relay ports, scopes and names. Complete associations run from the first registration to the last released byte.
+- One C test runs an association over more than nine minutes with the clock of the buffer running 20 times faster. The sockets, tasks and timers are real.
 - Network tests start the server with the default values of the application, except where a test is about another value. IPv4 and IPv6 clients on the loopback interface use all sizes in both directions, queues of good and bad datagrams, strangers, errors, simultaneous associations, fixed ports, and the end of associations. One association without answers waits the real 60 seconds.
 - A benchmark compares the CPU time of small datagrams with the unpatched engine. More than twice the time is a failure. Growing, shrinking and releasing the buffer once must take less than 0.1 milliseconds.
 
-On Linux the checks run for both transfer modes of the engine. There they also run the code for Darwin and for the remaining systems, with replaced system calls. On macOS they run for the buffered mode, which the application uses, with the real system calls of Darwin.
+On macOS the tests use the real system calls of Darwin. On Linux they also run the code for Darwin and for the remaining systems, with replaced system calls.
 
 The functional tests of upstream must pass except for four: two expect that a fixed port is refused to a second client, one that a large datagram is lost, and one that the kernel rejects a stranger before the first datagram.
 
-These are host tests. A build for iOS shows that the code compiles for the device, not how it behaves there. A session of Moonlight and Sunshine, runs on an iPhone, under SideStore and in LiveContainer: not executed. The code for Windows and FreeBSD is kept, but nothing is built or run there.
+These are host tests. The build for iOS shows that the code compiles for the device, not how it behaves there. The code for Windows and FreeBSD is kept, but the workflow of this repository neither builds nor runs it.
 
 ## Operation and limitations
 
@@ -112,7 +120,6 @@ The socket towards the destinations is bound once, for the address family of the
 - A destination name is resolved for each datagram that contains it.
 - iOS stops the engine while the application is suspended. No datagram passes in that time, and the cleanup of buffers waits as well.
 - The engine option `udp-copy-buffer-nums` keeps its default of ten, which the application never changes. Much larger values overflow the task stack, as they do upstream.
-- The configured minimum system is iOS 17.2. The application is meant for iOS 27 under SideStore or in LiveContainer.
 
 ## Related documents
 
