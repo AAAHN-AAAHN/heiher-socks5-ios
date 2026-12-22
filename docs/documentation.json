@@ -1,18 +1,12 @@
 {
   "branch": "feature/traffic-statistics",
-  "frozen_source": "6eb1e612d5ea8074a1bbaa5c63797a3b35ca0168",
+  "parents": {
+    "feature/udp-compat": "7dc6dc3dcb0d7748165cefff168102a3f2b1ace4"
+  },
+  "frozen_source": "31e8bd6e668398894c727ee0cb8c710bade81e86",
   "owned_documents": [
     "README.md",
     "docs/features/traffic-statistics.md"
   ],
-  "parents": {
-    "feature/udp-compat": "35e10c64ceb82d69f69b017088da8c79e4902a5b"
-  },
-  "readme_mirror": "docs/features/traffic-statistics.md",
-  "validation_files": {
-    "Build/check.py": "57ccedf4cfad22ded66f22232d645d452e3fb13d",
-    "Build/check_documentation.py": "73f890ee7192c0d3e6c6e13f8cd02bb463cae2e5",
-    "Tests/Statistics/audit.py": "82fac539d19af6cdc5912fc253175c903328630a",
-    "Tests/documentation_contract.py": "f1490e1e3258f050c1489522beb0d4080a41ba30"
-  }
+  "readme_mirror": "docs/features/traffic-statistics.md"
 }
