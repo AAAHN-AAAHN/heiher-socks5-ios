@@ -64,7 +64,7 @@ final class ServerControlUITests: XCTestCase {
             reveal(start, in: app)
             start.tap()
             XCTAssertTrue(waitUntil { listens("::1") })
-            XCTAssertEqual(listens("127.0.0.1"), !enabled)
+            XCTAssertEqual(waitUntil(2) { listens("127.0.0.1") }, !enabled)
             stop.tap()
             XCTAssertTrue(waitUntil { start.isEnabled && !listens("::1") })
         }
@@ -109,6 +109,11 @@ final class ServerControlUITests: XCTestCase {
         let fields = app.textFields
         for (index, text) in [(1, "::"), (2, "1080")] where fields.element(boundBy: index).value as? String != text {
             enter(text, in: fields.element(boundBy: index), of: app)
+        }
+        let ipv6Only = app.switches["Listen IPv6 only"].firstMatch
+        if ipv6Only.value as? String == "1" {
+            reveal(ipv6Only, in: app)
+            ipv6Only.tap()
         }
         return app
     }
