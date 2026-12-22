@@ -87,7 +87,7 @@ There is no timer and no automatic repetition of failed saves, and choosing the 
 
 `Tests/Settings/native_checks.py --core CORE --out DIR` runs the same application with the built engine on a Linux host with IPv6. Real clients log in while it imports, edits, starts, stops and restarts, with one and four workers.
 
-`Tests/Settings/SettingsPersistenceUITests.swift` runs in the iOS 27 Simulator: Start, Stop, options and tab across new processes, a refused start that returns refused, an unreadable file with its locked screens and recovery, and opening and closing both file dialogs. `Tests/Settings/verify_saved_file.py` then reads the file of the application. The file also runs in applications with more tabs.
+`Tests/Settings/SettingsPersistenceUITests.swift` runs in the iOS 27 Simulator: Start, Stop, options and tab across new processes, a refused start that returns refused, an unreadable file with its locked screens and recovery, and opening and closing both file dialogs. `Tests/Settings/verify_saved_file.py` then reads the settings file of the application. The same test also runs in applications with more tabs.
 
 No test transfers a file through the system dialogs or a cloud provider, or covers a device before its first unlock. Runs on an iPhone, under SideStore and in LiveContainer: not executed.
 
