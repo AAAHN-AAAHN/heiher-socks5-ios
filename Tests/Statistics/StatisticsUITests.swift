@@ -185,7 +185,7 @@ final class StatisticsUITests: XCTestCase {
         var found: [String] = []
         scrollToTop(in: app)
         for _ in 0..<20 {
-            let shown = headers.allElementsBoundByIndex.sorted { $0.frame.minY < $1.frame.minY }.map(\.label)
+            let shown = headers.allElementsBoundByIndex.sorted { $0.frame.minY < $1.frame.minY }.map { $0.label }
             found += shown.filter { !found.contains($0) }
             if isVisible(app.staticTexts["measurement-speed"]) { break }
             scrollDown(in: app)
