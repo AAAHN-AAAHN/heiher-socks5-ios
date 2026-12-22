@@ -225,8 +225,9 @@ def one_family_refused(probe):
     with Peer(at=lambda stage, association: association.index == 0) as peer, Probe(probe) as client:
         client.ask(client.server(peer), 'on 500 127.0.0.1,::1')
         client.until(lambda: len(peer.associations) == 5, 12)
-        accepted = [association.accepted - peer.associations[1].accepted for association in peer.associations[1:]]
-        assert near(accepted, [0, 1, 3, 7], 0.3), accepted
+        accepted = [association.accepted for association in peer.associations[1:]]
+        delays = [after - before for before, after in zip(accepted, accepted[1:])]
+        assert near(delays, [1, 2, 4], 0.3), delays
         gaps = [after - before for before, after in zip(client.sends, client.sends[1:])]
         assert len(client.sends) >= 14 and max(gaps) < 0.9, gaps
         assert {host for _, host in peer.datagrams} == {'127.0.0.1'} and client.text == CLOSED
