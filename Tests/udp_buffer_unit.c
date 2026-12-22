@@ -1,477 +1,404 @@
+/*
+ * The rules of the dynamic buffer and of the idle wait. The source under test is
+ * the patched file itself, only the clock, the allocator and the task wait are
+ * scripted.
+ */
 #define _GNU_SOURCE
-/* Actual production translation unit. Only time, sleep and allocator boundaries
- * are scripted. No production function body or configured interval is replaced. */
 #include <assert.h>
+#include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
-static uint64_t now_ns, suspended_ns, sleep_jump_ns;
-static unsigned int clock_calls, alloc_calls, fail_next, wait_calls;
-static unsigned int io_remaining;
-static size_t live_bytes, peak_bytes;
-static void *pointers[16];
-static size_t lengths[16];
-static unsigned int delays[32];
+#include <hev-task.h>
+#include <hev-memory-allocator.h>
 
-int audit_clock (clockid_t clock, struct timespec *ts);
-#if defined(__APPLE__)
-uint64_t audit_clock_ns (clockid_t clock);
-#endif
-void *audit_malloc (size_t size);
-void *audit_malloc0 (size_t size);
-void audit_free (void *ptr);
-unsigned int audit_sleep (unsigned int milliseconds);
+static uint64_t now_ms;
+static size_t live, live_size;
+static int allocations, clock_reads, fail_next;
+static unsigned int waits[256];
+static int wait_count, trims, swaps, yields;
+static unsigned int io_after;
 
-#define clock_gettime audit_clock
-#define clock_gettime_nsec_np audit_clock_ns
-#define hev_malloc audit_malloc
-#define hev_malloc0 audit_malloc0
-#define hev_free audit_free
-#define hev_task_sleep audit_sleep
-#define hev_socks5_task_io_yielder audit_yielder
-#include "hev-socks5-udp.c"
-#undef clock_gettime
-#undef clock_gettime_nsec_np
-#undef hev_malloc
-#undef hev_malloc0
-#undef hev_free
-#undef hev_task_sleep
-#undef hev_socks5_task_io_yielder
-
-#include <stdio.h>
-
-int
-audit_clock (clockid_t clock, struct timespec *ts)
+static int
+test_clock (clockid_t clock, struct timespec *ts)
 {
-    uint64_t value = now_ns;
-#if defined(__APPLE__) && defined(CLOCK_UPTIME_RAW)
-    if (clock == CLOCK_UPTIME_RAW)
-        value -= suspended_ns;
-    else
-        assert (clock == CLOCK_MONOTONIC);
-#else
-    if (clock == CLOCK_MONOTONIC)
-        value -= suspended_ns;
-#if defined(CLOCK_BOOTTIME)
-    else
-        assert (clock == CLOCK_BOOTTIME);
-#endif
-#endif
-    clock_calls++;
-    ts->tv_sec = value / UDP_NSEC_PER_SEC;
-    ts->tv_nsec = value % UDP_NSEC_PER_SEC;
+    assert (clock == CLOCK_MONOTONIC);
+    ts->tv_sec = now_ms / 1000;
+    ts->tv_nsec = now_ms % 1000 * 1000000;
+    clock_reads++;
     return 0;
 }
 
-#if defined(__APPLE__)
-uint64_t
-audit_clock_ns (clockid_t clock)
+static void *
+test_realloc (void *ptr, size_t size)
 {
-    assert (clock == CLOCK_MONOTONIC_RAW);
-    clock_calls++;
-    return now_ns;
-}
-#endif
-
-void *
-audit_malloc (size_t size)
-{
-    size_t i;
-    void *ptr;
-    alloc_calls++;
+    allocations++;
     if (fail_next) {
         fail_next = 0;
         return NULL;
     }
-    ptr = malloc (size);
+    ptr = realloc (ptr, size);
     assert (ptr);
-    for (i = 0; i < 16 && pointers[i]; i++)
-        ;
-    assert (i < 16);
-    pointers[i] = ptr;
-    lengths[i] = size;
-    live_bytes += size;
-    if (live_bytes > peak_bytes)
-        peak_bytes = live_bytes;
-    memset (ptr, 0xa5, size);
+    live_size = size;
     return ptr;
 }
 
-void *
-audit_malloc0 (size_t size)
+static void *
+test_malloc (size_t size)
 {
-    void *ptr = audit_malloc (size);
-    if (ptr)
-        memset (ptr, 0, size);
+    void *ptr = test_realloc (NULL, size);
+
+    if (ptr) {
+        memset (ptr, 0xa5, size);
+        live++;
+    }
     return ptr;
 }
 
-void
-audit_free (void *ptr)
+static void
+test_free (void *ptr)
 {
-    size_t i;
-    assert (ptr);
-    for (i = 0; i < 16 && pointers[i] != ptr; i++)
-        ;
-    assert (i < 16);
-    pointers[i] = NULL;
-    live_bytes -= lengths[i];
+    /* The slice allocator of the server does not accept NULL. */
+    assert (ptr && live == 1);
+    live--;
+    live_size = 0;
     free (ptr);
 }
 
-unsigned int
-audit_sleep (unsigned int milliseconds)
+static unsigned int
+test_sleep (unsigned int ms)
 {
-    assert (wait_calls < 32 && milliseconds >= io_remaining);
-    delays[wait_calls++] = milliseconds;
-    now_ns += (uint64_t)(milliseconds - io_remaining) * 1000000;
-    now_ns += sleep_jump_ns;
-    suspended_ns += sleep_jump_ns;
-    sleep_jump_ns = 0;
-    return io_remaining;
-}
-
-int
-audit_yielder (HevTaskYieldType type, void *self)
-{
-    (void)self;
-    assert (type == HEV_TASK_WAITIO || type == HEV_TASK_YIELD);
+    assert (wait_count < 256);
+    waits[wait_count++] = ms;
+    if (io_after && io_after < ms) {
+        now_ms += io_after;
+        return ms - io_after;
+    }
+    now_ms += ms;
     return 0;
 }
 
 static void
-init (UDPBuffer *buffer, UDPBuffers *owner, void *base)
+test_yield (HevTaskYieldType type)
 {
-    *owner = (UDPBuffers){ .slots = buffer, .count = 1 };
-    *buffer =
-        (UDPBuffer){ .base = base, .capacity = UDP_BUF_SIZE, .owner = owner };
+    assert (type == HEV_TASK_WAITIO);
+    yields++;
 }
 
 static void
-use (UDPBuffer *buffer, size_t needed)
+test_trim (void)
 {
-    assert (udp_buffer_reserve (buffer, needed) == 0);
-    udp_buffer_used (buffer, needed);
-    assert (buffer->capacity >= needed);
+    trims++;
+}
+
+static void
+test_swap (void)
+{
+    swaps++;
+}
+
+#define clock_gettime test_clock
+#define hev_malloc test_malloc
+#define hev_realloc test_realloc
+#define hev_free test_free
+#define hev_task_sleep test_sleep
+#define hev_task_yield test_yield
+#define hev_task_trim_stack test_trim
+#define hev_task_swap_out_stack test_swap
+#include "hev-socks5-udp.c"
+
+static unsigned int
+capacity (const HevSocks5UDPBuffer *buffer)
+{
+    return UDP_BUF_SIZE + buffer->steps * UDP_BUFFER_GROW_STEP;
+}
+
+static void
+need (HevSocks5UDPBuffer *buffer, unsigned int size)
+{
+    unsigned char *data = udp_buffer_grow (buffer, size);
+
+    assert (data && capacity (buffer) >= size);
+    /* The whole datagram fits behind the times of the grow steps. */
+    assert (data == (void *)(buffer->need_ts + buffer->steps));
+    assert (live_size == (size_t)(data - (unsigned char *)buffer->need_ts) +
+                             capacity (buffer));
+    memset (data, 0x5a, size);
+    udp_buffer_need (buffer, size);
 }
 
 static void
 rounding (void)
 {
-    const size_t inputs[] = { 0, 1500, 1501, 48000, 48001, 65536, 65537, 70001 };
-    const size_t outputs[] = { 1500,  1500,  2000,  48000,
-                               48500, 66000, 66000, 70500 };
-    size_t capacity;
-    for (size_t i = 0; i < sizeof (inputs) / sizeof (inputs[0]); i++) {
-        assert (udp_buffer_round (inputs[i], &capacity) == 0);
-        assert (capacity == outputs[i]);
+    static const unsigned int sizes[][2] = {
+        { 1501, 2000 },   { 2000, 2000 },   { 2001, 2500 },
+        { 48000, 48000 }, { 48001, 48500 }, { 65536, 66000 },
+        { 65537, 66000 }, { 70001, 70500 }, { 1000000, 1000000 },
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof (sizes) / sizeof (sizes[0]); i++) {
+        HevSocks5UDPBuffer buffer = { 0 };
+
+        allocations = 0;
+        need (&buffer, sizes[i][0]);
+        assert (capacity (&buffer) == sizes[i][1] && allocations == 1);
+        need (&buffer, 1501);
+        need (&buffer, sizes[i][1]);
+        assert (capacity (&buffer) == sizes[i][1] && allocations == 1);
+        test_free (buffer.need_ts);
     }
-    assert (udp_buffer_round (SIZE_MAX, &capacity) == -1 && errno == EOVERFLOW);
-    puts (
-        "PASS: 500-byte rounding; >65536 helper capacity; arithmetic overflow rejected");
+    puts ("PASS: one allocation per growth, rounded up by 500, no upper limit");
 }
 
+/*
+ * 48001 bytes at A, 30001 bytes two minutes later, nothing above 1500 after
+ * that. An earlier need moves the cleanup to every phase of its 60 seconds.
+ */
 static void
-workspace_boundaries (void)
+timeline (void)
 {
-    const size_t counts[] = { 1, 10, 11, 100, 342 };
-    UDPWorkspace workspace, unchanged;
-    UDPBuffer sentinel, *slots = &sentinel;
-    HevSocks5 self = { .timeout = 60000 };
-    unsigned int calls;
+    unsigned int phase;
 
-    for (int managed = 0; managed < 2; managed++) {
-        for (size_t i = 0; i < sizeof (counts) / sizeof (*counts); i++) {
-            size_t n = counts[i];
-            unsigned char *base =
-                udp_workspace_new (&workspace, n, managed ? &slots : NULL);
-            assert (base);
-            struct
-            {
-                void *pointer;
-                size_t bytes, alignment;
-            } spans[] = {
-                { base, managed ? n * 2 * sizeof (*slots) : 0,
-                  _Alignof (UDPBuffer) },
-                { workspace.messages, n * sizeof (*workspace.messages),
-                  _Alignof (struct mmsghdr) },
-                { workspace.iov, n * 3 * sizeof (*workspace.iov),
-                  _Alignof (struct iovec) },
-                { workspace.packets, n * sizeof (*workspace.packets),
-                  _Alignof (HevSocks5UDPMsg) },
-                { workspace.addresses, n * sizeof (*workspace.addresses),
-                  _Alignof (struct sockaddr_in6) },
-                { workspace.reply_addresses, n * 19, 1 },
-                { workspace.prefixes, n * 3, 1 },
-#if defined(__linux__) && defined(UDP_SEGMENT)
-                { workspace.controls, n * sizeof (*workspace.controls),
-                  _Alignof (UDPControl) },
-#endif
-            };
-            assert (sizeof (UDPPrefix) == 3 &&
-                    (!managed || (void *)slots == base));
-            uintptr_t end = (uintptr_t)base;
-            for (size_t j = 0; j < sizeof (spans) / sizeof (*spans); j++) {
-                uintptr_t start = (uintptr_t)spans[j].pointer;
-                assert (start >= end && start % spans[j].alignment == 0);
-                end = start + spans[j].bytes;
-                assert (end <= (uintptr_t)base + live_bytes);
-                memset (spans[j].pointer, (int)j + 1, spans[j].bytes);
+    for (phase = 0; phase < 60000; phase += 7) {
+        HevSocks5UDPBuffer buffer = { 0 };
+        uint64_t begin = now_ms + phase;
+        int lowered = 0;
+        int second = 0;
+        int wait;
+
+        if (phase)
+            need (&buffer, 1501);
+        now_ms = begin;
+        udp_buffer_clean (&buffer);
+        need (&buffer, 48001);
+        assert (capacity (&buffer) == 48500);
+
+        for (wait = udp_buffer_clean (&buffer); wait >= 0;
+             wait = udp_buffer_clean (&buffer)) {
+            uint64_t age;
+
+            assert (wait > 0 && wait <= 60000);
+            if (!second && now_ms + wait >= begin + 120000) {
+                now_ms = begin + 120000;
+                need (&buffer, 30001);
+                assert (capacity (&buffer) == 48500);
+                second = 1;
+                continue;
             }
-            for (size_t j = 0; j < sizeof (spans) / sizeof (*spans); j++) {
-                unsigned char *span = spans[j].pointer;
-                for (size_t k = 0; k < spans[j].bytes; k++)
-                    assert (span[k] == j + 1);
+            now_ms += wait;
+            clock_reads = 0;
+            if (udp_buffer_clean (&buffer) < 0)
+                break;
+            assert (clock_reads == 1);
+            age = now_ms - begin;
+            if (capacity (&buffer) == 48500) {
+                assert (age < 300000);
+            } else {
+                assert (capacity (&buffer) == 30500 && live == 1);
+                assert (lowered || (age >= 300000 && age < 360000));
+                assert (age < 420000);
+                lowered = 1;
             }
-            assert (end == (uintptr_t)base + live_bytes);
-            audit_free (base);
-            assert (!live_bytes);
         }
+        assert (second && lowered && !buffer.steps && !live);
+        assert (now_ms - begin >= 420000 && now_ms - begin < 480000);
     }
-    memset (&workspace, 0xa5, sizeof (workspace));
-    memcpy (&unchanged, &workspace, sizeof (workspace));
-    slots = &sentinel;
-    calls = alloc_calls;
-    assert (!udp_workspace_new (&workspace, 0, &slots) && errno == EINVAL);
-    assert (!udp_workspace_new (&workspace, SIZE_MAX, &slots) &&
-            errno == EOVERFLOW);
-    assert (alloc_calls == calls && slots == &sentinel &&
-            !memcmp (&workspace, &unchanged, sizeof (workspace)));
-    size_t size = PTRDIFF_MAX - 1, offset = 17;
-    assert (udp_workspace_span (&size, 1, 4, 4, &offset) == -1);
-    assert (errno == EOVERFLOW && size == PTRDIFF_MAX - 1 && offset == 17);
-    size = 0;
-    assert (udp_workspace_span (&size, (size_t)PTRDIFF_MAX / 4 + 1, 4, 1,
-                                &offset) == -1);
-    assert (errno == EOVERFLOW && !size && offset == 17);
-    fail_next = 1;
-    assert (!udp_workspace_new (&workspace, 10, &slots) && errno == ENOMEM);
-    assert (alloc_calls == calls + 1 && !live_bytes && slots == &sentinel &&
-            !memcmp (&workspace, &unchanged, sizeof (workspace)));
-    calls = alloc_calls;
-    assert (!hev_socks5_udp_sendmmsg (NULL, NULL, 0));
-    assert (!hev_socks5_udp_recvmmsg (NULL, NULL, 0, 1));
-    assert (hev_socks5_udp_sendmmsg (&self, NULL, UINT_MAX) == -1 &&
-            errno == EOVERFLOW);
-    assert (hev_socks5_udp_recvmmsg (&self, NULL, UINT_MAX, 1) == -1 &&
-            errno == EOVERFLOW);
-    self.timeout = 0;
-    assert (hev_socks5_udp_sendmmsg (&self, NULL, 10) == -1);
-    assert (hev_socks5_udp_recvmmsg (&self, NULL, 10, 1) == -1);
-    assert (alloc_calls == calls && !live_bytes);
-    puts (
-        "PASS: aligned disjoint workspace spans, checked arithmetic, transactional ENOMEM and allocation-free no-op/terminal API entries");
+
+    /* Without extra capacity there is no deadline and not even a clock read. */
+    {
+        HevSocks5UDPBuffer buffer = { 0 };
+
+        clock_reads = 0;
+        assert (udp_buffer_clean (&buffer) == -1 && !clock_reads);
+    }
+    puts ("PASS: 48500 until [A+5, A+6) minutes, 30500 until [A+7, A+8), "
+          "then no heap memory, for every phase of the cleanup");
 }
 
 static void
-timeline_and_failures (void)
+allocation_failures (void)
 {
-    unsigned char base[UDP_BUF_SIZE];
-    UDPBuffers owner;
-    UDPBuffer b;
-    uint64_t original_deadline;
-    unsigned int allocated, clocks;
-    void *old;
-    init (&b, &owner, base);
-    now_ns = 0;
-    use (&b, 48001);
-    assert (b.capacity == 48500 && b.history[93] == 300 * UDP_NSEC_PER_SEC);
-    original_deadline = owner.next_cleanup;
-    assert (original_deadline == 60 * UDP_NSEC_PER_SEC);
-    now_ns = 120 * UDP_NSEC_PER_SEC;
-    use (&b, 30001);
-    assert (owner.next_cleanup == original_deadline);
-    assert (b.history[57] == 420 * UDP_NSEC_PER_SEC);
-    allocated = alloc_calls;
-    clocks = clock_calls;
-    for (int i = 0; i < 100000; i++)
-        use (&b, 1500);
-    assert (alloc_calls == allocated && clock_calls == clocks);
-    udp_buffers_cleanup (&owner, 299 * UDP_NSEC_PER_SEC);
-    assert (b.capacity == 48500);
-    /* Choose an independent sweep phase, as in the user's [5,6)/[7,8) windows. */
-    owner.next_cleanup = 317 * UDP_NSEC_PER_SEC;
-    udp_buffers_cleanup (&owner, 317 * UDP_NSEC_PER_SEC);
-    assert (b.capacity == 30500 && b.history[57] == 420 * UDP_NSEC_PER_SEC);
-    udp_buffers_cleanup (&owner, 377 * UDP_NSEC_PER_SEC);
-    assert (b.capacity == 30500);
-    udp_buffers_cleanup (&owner, 437 * UDP_NSEC_PER_SEC);
-    assert (b.capacity == 1500 && !b.history && !owner.next_cleanup);
-    assert (udp_buffer_data (&b) == base && live_bytes == 0);
+    HevSocks5UDPBuffer buffer = { 0 };
+    unsigned int *need_ts;
 
-    now_ns = 1000 * UDP_NSEC_PER_SEC;
-    use (&b, 2001);
-    old = b.history;
-    original_deadline = owner.next_cleanup;
     fail_next = 1;
-    assert (udp_buffer_reserve (&b, 48001) < 0 && errno == ENOMEM);
-    assert (b.history == old && b.capacity == 2500);
-    assert (owner.next_cleanup == original_deadline);
-    use (&b, 48001);
-    now_ns += 120 * UDP_NSEC_PER_SEC;
-    use (&b, 30001);
-    now_ns += 181 * UDP_NSEC_PER_SEC;
-    old = b.history;
+    assert (!udp_buffer_grow (&buffer, 48001) && !buffer.steps && !live);
+    assert (udp_buffer_clean (&buffer) == -1);
+
+    need (&buffer, 2001);
+    need_ts = buffer.need_ts;
+    now_ms += 1000;
     fail_next = 1;
-    udp_buffers_cleanup (&owner, now_ns);
-    assert (b.history == old && b.capacity == 48500);
-    assert (owner.next_cleanup == now_ns + 60 * UDP_NSEC_PER_SEC);
-    allocated = alloc_calls;
-    udp_buffers_cleanup (&owner, now_ns + 1);
-    assert (allocated == alloc_calls);
-    now_ns += 60 * UDP_NSEC_PER_SEC;
-    udp_buffers_cleanup (&owner, now_ns);
-    assert (b.capacity == 30500);
-    assert (udp_buffer_resize (&b, 1500) == 0 && live_bytes == 0);
-    puts (
-        "PASS: exact 300s/60s timeline, small-packet zero timestamp/allocator calls, transactional growth/shrink failure");
+    assert (!udp_buffer_grow (&buffer, 48001));
+    assert (buffer.need_ts == need_ts && capacity (&buffer) == 2500);
+    assert (udp_buffer_clean (&buffer) == 59000);
+
+    /* A failed shrink keeps the larger buffer until the next cleanup. */
+    need (&buffer, 48001);
+    now_ms += 299000;
+    need (&buffer, 30001);
+    now_ms += 1000;
+    fail_next = 1;
+    assert (udp_buffer_clean (&buffer) == 60000);
+    assert (!fail_next && capacity (&buffer) == 48500);
+    now_ms += 60000;
+    assert (udp_buffer_clean (&buffer) == 60000);
+    assert (capacity (&buffer) == 30500);
+    test_free (buffer.need_ts);
+    puts ("PASS: a failed growth or shrink keeps the present buffer");
 }
 
-static uint32_t seed = 1827389;
-static uint32_t
-random32 (void)
+static unsigned int
+random_number (void)
 {
+    static uint32_t seed = 1827389;
+
     seed = seed * 1664525u + 1013904223u;
-    return seed;
+    return seed >> 4;
 }
 
+/* The per step times must give what a full history of all datagrams would. */
 static void
-reference_histories (void)
+histories (void)
 {
-    unsigned char base[UDP_BUF_SIZE];
-    uint64_t times[2400];
-    size_t sizes[2400];
-    unsigned long observations = 0, sweeps = 0;
-    for (int history = 0; history < 80; history++) {
-        UDPBuffers owner;
-        UDPBuffer b;
-        init (&b, &owner, base);
-        now_ns = UDP_NSEC_PER_SEC;
-        for (size_t event = 0; event < 2400; event++) {
-            now_ns += (random32 () % 700) * UINT64_C (10000000);
-            times[event] = now_ns;
-            sizes[event] = random32 () % 100001;
+    enum
+    {
+        EVENTS = 2400
+    };
+    static uint64_t times[EVENTS];
+    static unsigned int sizes[EVENTS];
+    unsigned long cleanups = 0;
+    int history, event, i;
+
+    for (history = 0; history < 80; history++) {
+        HevSocks5UDPBuffer buffer = { 0 };
+
+        /* The clock of the buffer has 32 bits and wraps within a history. */
+        now_ms = ((uint64_t)history + 1) * UINT32_MAX - 1000000;
+        for (event = 0; event < EVENTS; event++) {
+            unsigned int size = random_number () % 100001;
+            unsigned int before;
+
+            now_ms += random_number () % 7000;
             if (event % 5)
-                sizes[event] %= 8001;
-            use (&b, sizes[event]);
-            observations++;
-            if (owner.next_cleanup && now_ns >= owner.next_cleanup) {
-                size_t expected = UDP_BUF_SIZE;
-                for (size_t j = 0; j <= event; j++) {
-                    size_t capacity;
-                    if (now_ns - times[j] >= 300 * UDP_NSEC_PER_SEC)
-                        continue;
-                    assert (udp_buffer_round (sizes[j], &capacity) == 0);
-                    if (capacity > expected)
-                        expected = capacity;
+                size %= 8001;
+            times[event] = now_ms;
+            sizes[event] = size;
+            if (size > UDP_BUF_SIZE)
+                need (&buffer, size);
+            before = buffer.clean_ts;
+            udp_buffer_clean (&buffer);
+            if (buffer.steps && buffer.clean_ts != before) {
+                unsigned int wanted = UDP_BUF_SIZE;
+
+                for (i = event; i >= 0 && now_ms - times[i] < 300000; i--) {
+                    unsigned int rounded = (sizes[i] + 499) / 500 * 500;
+                    if (wanted < rounded)
+                        wanted = rounded;
                 }
-                udp_buffers_cleanup (&owner, now_ns);
-                assert (b.capacity == expected);
-                sweeps++;
+                assert (capacity (&buffer) == wanted);
+                cleanups++;
             }
         }
-        udp_buffers_cleanup (&owner, now_ns + 360 * UDP_NSEC_PER_SEC);
-        assert (b.capacity == UDP_BUF_SIZE && live_bytes == 0);
+        now_ms += 360000;
+        udp_buffer_clean (&buffer);
+        assert (!buffer.steps && !live);
     }
-    printf (
-        "PASS: %lu actual-helper demand updates and %lu sweeps match full packet-history reference\n",
-        observations, sweeps);
+    assert (cleanups > 5000);
+    printf ("PASS: %lu cleanups agree with a full packet history, with a "
+            "wrapping clock\n",
+            cleanups);
+}
+
+static int
+idle_until_end (HevSocks5 *self, HevSocks5UDPBuffer *buffer)
+{
+    int idle = 0;
+
+    wait_count = trims = swaps = yields = 0;
+    while (idle >= 0 && !yields)
+        idle = udp_idle_wait (self, idle, udp_buffer_clean (buffer));
+
+    return idle;
 }
 
 static void
-independent_wait (void)
+expect_waits (int count, const unsigned int *expected)
 {
-    unsigned char base[UDP_BUF_SIZE];
-    UDPBuffers owner;
-    UDPBuffer b;
-    HevSocks5 self = { .type = HEV_SOCKS5_TYPE_UDP_IN_TCP, .timeout = 130000 };
-    init (&b, &owner, base);
-    now_ns = UDP_NSEC_PER_SEC;
-    use (&b, 48001);
-    wait_calls = 0;
-    io_remaining = 0;
-    assert (udp_buffers_yield (HEV_TASK_WAITIO, &self, &owner) == 0);
-    udp_buffers_cleanup (&owner, now_ns);
-    assert (udp_buffers_yield (HEV_TASK_WAITIO, &self, &owner) == 0);
-    udp_buffers_cleanup (&owner, now_ns);
-    assert (udp_buffers_yield (HEV_TASK_WAITIO, &self, &owner) == -1);
-    assert (wait_calls == 3 && delays[0] == 60000 && delays[1] == 60000 &&
-            delays[2] == 10000);
-    assert (self.timeout == 130000);
-    self.timeout = 0;
-    assert (udp_buffers_yield (HEV_TASK_WAITIO, &self, &owner) == -1);
-    assert (wait_calls == 3);
+    assert (wait_count == count);
+    assert (!memcmp (waits, expected, count * sizeof (waits[0])));
+}
+
+static void
+idle_waits (void)
+{
+    HevSocks5 self = { .type = HEV_SOCKS5_TYPE_UDP_IN_TCP };
+    HevSocks5UDPBuffer buffer = { 0 };
+    uint64_t begin;
+
+    /* Upstream's idle time without extra capacity: release after 1 second. */
     self.timeout = 130000;
-    owner.idle_deadline = 0;
-    owner.next_cleanup = now_ns + 60 * UDP_NSEC_PER_SEC;
-    io_remaining = 45000;
-    assert (udp_buffers_yield (HEV_TASK_WAITIO, &self, &owner) == 0);
-    assert (!owner.idle_deadline);
-    io_remaining = 0;
+    begin = now_ms;
+    assert (idle_until_end (&self, &buffer) == -1);
+    expect_waits (2, (unsigned int[]){ 1000, 129000 });
+    assert (now_ms - begin == 130000 && trims == 1 && swaps == 1);
+
+    self.timeout = 700;
+    assert (idle_until_end (&self, &buffer) == -1);
+    expect_waits (1, (unsigned int[]){ 700 });
+
     self.timeout = -1;
-    owner.idle_deadline = UINT64_MAX;
-    assert (udp_buffer_resize (&b, 1500) == 0);
-    owner.next_cleanup = 0;
-    wait_calls = 0;
-    assert (udp_buffers_yield (HEV_TASK_WAITIO, &self, &owner) == 0);
-    assert (!wait_calls && !owner.idle_deadline);
-    puts (
-        "PASS: independent maintenance wakes preserve 130s timeout; I/O wake and Stop; no cleanup sleep without extensions");
-}
+    assert (idle_until_end (&self, &buffer) == 0);
+    expect_waits (1, (unsigned int[]){ 1000 });
+    assert (trims == 1 && swaps == 1 && yields == 1);
 
-static void
-sleep_clock_domains (void)
-{
-    unsigned char base[UDP_BUF_SIZE];
-    UDPBuffers owner;
-    UDPBuffer b;
-    HevSocks5 self = { .type = HEV_SOCKS5_TYPE_UDP_IN_TCP, .timeout = 60000 };
-    init (&b, &owner, base);
-    now_ns = 1000 * UDP_NSEC_PER_SEC;
-    suspended_ns = 400 * UDP_NSEC_PER_SEC;
-    assert (udp_timeout_now () == 600 * UDP_NSEC_PER_SEC);
-    use (&b, 48001);
-    assert (b.history[93] == 1300 * UDP_NSEC_PER_SEC);
-    wait_calls = 0;
-    io_remaining = 50000;
-    sleep_jump_ns = 120 * UDP_NSEC_PER_SEC;
-    assert (udp_buffers_yield (HEV_TASK_WAITIO, &self, &owner) == 0);
-    assert (wait_calls == 1 && delays[0] == 60000 && !owner.idle_deadline);
-    assert (udp_timeout_now () == 610 * UDP_NSEC_PER_SEC);
-    assert (udp_buffer_now () == 1130 * UDP_NSEC_PER_SEC);
-    udp_buffers_cleanup (&owner, now_ns);
-    assert (b.capacity == 48500);
+    self.timeout = 0;
+    assert (idle_until_end (&self, &buffer) == -1);
+    expect_waits (1, (unsigned int[]){ 0 });
+    assert (!trims && !swaps);
 
-    /* Maintenance consumes awake time, while retention ages across sleep. */
+    /* Cleanups in between neither end nor extend the communication timeout. */
     self.timeout = 130000;
-    io_remaining = 0;
-    sleep_jump_ns = 360 * UDP_NSEC_PER_SEC;
-    wait_calls = 0;
-    assert (udp_buffers_yield (HEV_TASK_WAITIO, &self, &owner) == 0);
-    assert (wait_calls == 1 && delays[0] == 60000);
-    assert (owner.idle_deadline == 740 * UDP_NSEC_PER_SEC);
-    udp_buffers_cleanup (&owner, now_ns);
-    assert (b.capacity == 1500 && !owner.next_cleanup && !live_bytes);
-    assert (udp_buffers_yield (HEV_TASK_WAITIO, &self, &owner) == -1);
-    assert (wait_calls == 2 && delays[1] == 70000);
-    suspended_ns = 0;
-    puts (
-        "PASS: distinct sleep/awake clocks preserve I/O and idle deadlines without extending buffer retention");
+    need (&buffer, 48001);
+    begin = now_ms;
+    assert (idle_until_end (&self, &buffer) == -1);
+    expect_waits (4, (unsigned int[]){ 1000, 59000, 60000, 10000 });
+    assert (now_ms - begin == 130000 && trims == 1 && swaps == 3);
+    assert (self.timeout == 130000 && capacity (&buffer) == 48500);
+
+    /* A cleanup and the timeout at the same moment. */
+    self.timeout = 50000;
+    assert (idle_until_end (&self, &buffer) == -1);
+    expect_waits (2, (unsigned int[]){ 1000, 49000 });
+
+    /* No limit: only the cleanups wake the association, then nothing does. */
+    self.timeout = -1;
+    assert (idle_until_end (&self, &buffer) == 0);
+    expect_waits (3, (unsigned int[]){ 1000, 59000, 60000 });
+    assert (yields == 1 && !buffer.steps && !live);
+
+    /* Traffic starts the idle time again. */
+    self.timeout = 130000;
+    io_after = 400;
+    assert (udp_idle_wait (&self, 5000, -1) == 0);
+    io_after = 0;
+    puts ("PASS: cleanup and communication timeout are independent, the idle "
+          "stack release is kept");
 }
 
 int
 main (void)
 {
-    workspace_boundaries ();
+    now_ms = 1000000;
     rounding ();
-    timeline_and_failures ();
-    reference_histories ();
-    independent_wait ();
-    sleep_clock_domains ();
-    assert (live_bytes == 0);
-    printf (
-        "PASS: all policy allocation ownership released; test peak=%zu bytes\n",
-        peak_bytes);
+    timeline ();
+    allocation_failures ();
+    histories ();
+    idle_waits ();
+
     return 0;
 }

@@ -1,0 +1,162 @@
+"""How long an association lives, what it costs while idle and what its end must not lose."""
+import concurrent.futures
+import contextlib
+import socket
+import struct
+import sys
+import time
+
+from udp_client import (PLAIN, QUIET, Server, datagram, encode, ended, exact, pattern, receive, request,
+                        roundtrip)
+
+HOST = '127.0.0.1'
+UDP, FRAMES = 3, 5  # The commands UDP ASSOCIATE and UDP in TCP.
+
+
+def between(value, low, high):
+    assert value is not None and low <= value <= high, f'{value} is not between {low} and {high} seconds'
+
+
+def unused(server, command):
+    """Without any datagram an association costs nothing and ends after udp-new-timeout."""
+    with socket.create_connection((HOST, server.port), 5) as control:
+        assert request(control, command, encode('0.0.0.0', 0))[0] == 0
+        before, started = server.cpu(), time.monotonic()
+        time.sleep(1)
+        used = server.cpu() - before
+        assert used < .1, f'{used:.2f} s of CPU time in one idle second'
+        assert ended(control, 5) is not None, 'The association without a datagram does not end'
+        between(time.monotonic() - started, 1.9, 4)
+
+
+def unanswered(server):
+    """Requests keep an association alive. It ends udp-new-timeout after the last one."""
+    with datagram(HOST) as destination, server.associate() as (control, udp):
+        for _ in range(3):
+            udp.send(PLAIN + encode(*destination.getsockname()) + b'request')
+            assert ended(control, 1.5) is None, 'The association ended too early'
+        between(ended(control, 5), .4, 2.5)
+        assert len(receive(destination, 3)) == 3
+
+
+def default_lifetime(server):
+    """An association without answers keeps one minute with the default configuration."""
+    with datagram(HOST) as destination, server.associate() as (control, udp):
+        udp.send(PLAIN + encode(*destination.getsockname()) + b'request')
+        between(ended(control, 90), 59, 65)
+
+
+def last_datagram(server, command, used, size):
+    """A datagram that arrived before the control connection closed is still delivered."""
+    payload = pattern(size)
+    with datagram(HOST) as destination, contextlib.ExitStack() as stack:
+        address = encode(*destination.getsockname())
+        if command == UDP:
+            control, sender = stack.enter_context(server.associate())
+            data = PLAIN + address + payload
+        else:
+            control = sender = stack.enter_context(socket.create_connection((HOST, server.port), 5))
+            assert request(control, command, encode('0.0.0.0', 0))[0] == 0
+            data = struct.pack('!HB', size, 3 + len(address)) + address + payload
+        if used:
+            sender.sendall(data)
+            assert receive(destination, 1) == [payload]
+        with server.stopped():
+            sender.sendall(data)
+            control.close()
+        assert receive(destination, 1) == [payload]
+
+
+def closed(sock):
+    """The connected UDP socket has no peer any more."""
+    try:
+        sock.send(b'late')
+        sock.recv(1)
+    except ConnectionRefusedError:
+        return True
+    except socket.timeout:
+        pass
+    return False
+
+
+def closed_control(server, command):
+    """An association ends with its control connection, all of its sockets are closed."""
+    with datagram(HOST) as destination, contextlib.ExitStack() as stack:
+        address = encode(*destination.getsockname())
+        if command == UDP:
+            control, udp = stack.enter_context(server.associate())
+            relay = roundtrip(udp, destination, b'before')
+        else:
+            control = stack.enter_context(socket.create_connection((HOST, server.port), 5))
+            assert request(control, command, encode('0.0.0.0', 0))[0] == 0
+            control.sendall(struct.pack('!HB', 6, 3 + len(address)) + address + b'before')
+            _, relay = destination.recvfrom(100)
+        destination.connect(relay)
+        control.close()
+        time.sleep(QUIET)
+        assert closed(destination), 'The destination socket is still open'
+        assert command == FRAMES or closed(udp), 'The relay socket is still open'
+
+
+def bind_failure(server):
+    """An association that cannot bind its destination socket ends at once. The server goes on."""
+    with datagram(HOST) as destination:
+        for _ in range(3):
+            with server.associate() as (control, udp):
+                udp.send(PLAIN + encode(*destination.getsockname()) + b'lost')
+                between(ended(control, 5), 0, 1)
+
+
+def silent_address(stack):
+    """A loopback address that ignores connections."""
+    if sys.platform == 'darwin':
+        return '127.0.0.2', 9  # Not configured, and packets to it are dropped.
+    busy = stack.enter_context(socket.socket())
+    busy.bind((HOST, 0))
+    busy.listen(1)
+    while True:  # The kernel ignores connections beyond a full queue.
+        client = stack.enter_context(socket.socket())
+        client.settimeout(.3)
+        try:
+            client.connect(busy.getsockname())
+        except socket.timeout:
+            return busy.getsockname()
+
+
+def unanswered_connect(server):
+    """A CONNECT to a host that does not answer ends with the reply "host unreachable"."""
+    with contextlib.ExitStack() as stack:
+        address = encode(*silent_address(stack))
+        control = stack.enter_context(socket.create_connection((HOST, server.port), 5))
+        started = time.monotonic()
+        control.sendall(b'\5\1\0' + b'\5\1\0' + address)
+        assert exact(control, 2) == b'\5\0'
+        reply = exact(control, 4)
+        assert reply[:2] == b'\5\4', f'REP {reply[1]} instead of 4'
+        between(time.monotonic() - started, .9, 3)
+
+
+def tests(binary, out):
+    """Name and action of every test. The one that takes a minute runs beside the others."""
+    def with_server(action, *arguments, main=None, **misc):
+        options = {key.replace('_', '-'): value for key, value in misc.items()}
+        with Server(binary, out, main={'workers': 1, **(main or {})}, misc=options) as server:
+            action(server, *arguments)
+
+    pool = concurrent.futures.ThreadPoolExecutor(1)
+    minute = pool.submit(with_server, default_lifetime)
+    names = {UDP: 'UDP', FRAMES: 'UDP in TCP'}
+    # The first option is the same for engines that do not know the second one.
+    for command in names:
+        yield (f'unused {names[command]}', lambda command=command: with_server(
+            unused, command, udp_read_write_timeout=2000, udp_new_timeout=2000))
+    yield 'unanswered', lambda: with_server(unanswered, udp_read_write_timeout=60000, udp_new_timeout=2000)
+    for command in names:
+        for used in (False, True):
+            for size in (5, 48001):
+                yield (f'last datagram {names[command]} {"running" if used else "new"} {size}',
+                       lambda arguments=(command, used, size): with_server(last_datagram, *arguments))
+        yield f'closed control {names[command]}', lambda command=command: with_server(closed_control, command)
+    yield 'bind failure', lambda: with_server(bind_failure, main={'bind-address-v4': '192.0.2.1'})
+    yield 'unanswered CONNECT', lambda: with_server(unanswered_connect, connect_timeout=1000)
+    yield 'default lifetime', minute.result

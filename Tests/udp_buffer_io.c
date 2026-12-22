@@ -1,362 +1,375 @@
+/*
+ * Receiving datagrams of every size from real sockets. On Linux the test is also
+ * built with the code of Darwin (PLATFORM_PATHS=1) and of the other systems
+ * (PLATFORM_PATHS=2), FIONREAD then answers SO_NREAD.
+ */
 #define _GNU_SOURCE
 #include <assert.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <netinet/in.h>
+#include <netinet/udp.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
+
 #include <hev-task.h>
 #include <hev-task-io.h>
 #include <hev-task-io-socket.h>
+#include <hev-memory-allocator.h>
 
-static int fail_allocation, short_query, query_error;
-static int query_interrupts, receive_interrupts, control_interrupts;
-static int receive_cancel;
-void *io_malloc (size_t size);
-void io_free (void *ptr);
-ssize_t io_recv (int fd, void *buf, size_t len, int flags);
-ssize_t io_recvmsg (int fd, struct msghdr *message, int flags);
-int io_getsockopt (int fd, int level, int option, void *value,
-                   socklen_t *length);
+#if defined(PLATFORM_PATHS)
+#undef __linux__
+#if PLATFORM_PATHS == 1
+#define __APPLE__ 1
+#define SO_NREAD 0x1020
+#endif
+#endif
 
-int io_recvmmsg (int fd, void *messages, unsigned int count, int flags,
-                 HevTaskIOYielder yielder, void *data);
+/* Systems that cannot tell the size of a datagram make room for the largest. */
+#if defined(PLATFORM_PATHS) && PLATFORM_PATHS == 2
+#define UNKNOWN_SIZE 1
+#else
+#define UNKNOWN_SIZE 0
+#endif
 
-#define hev_task_io_socket_recvmmsg io_recvmmsg
-#define hev_malloc io_malloc
-#define hev_free io_free
-#define recv io_recv
-#define recvmsg io_recvmsg
-#define getsockopt io_getsockopt
-#include "hev-socks5-udp.c"
-#undef hev_malloc
-#undef hev_free
-#undef recv
-#undef recvmsg
-#undef getsockopt
-#undef hev_task_io_socket_recvmmsg
+static int fail_allocation, fail_receive, small_hint, peeks;
 
-#include <stdio.h>
-
-void *
-io_malloc (size_t size)
+static void *
+test_malloc (size_t size)
 {
     if (fail_allocation)
         return NULL;
     return malloc (size);
 }
 
-void
-io_free (void *ptr)
+static ssize_t
+test_recv (int fd, void *buf, size_t len, int flags, HevTaskIOYielder yielder,
+           void *data)
 {
-    free (ptr);
+    if (flags & MSG_PEEK) {
+        peeks++;
+        /* A larger datagram arrives after an empty queue was seen. */
+        if (small_hint)
+            return 1;
+    }
+    return hev_task_io_socket_recv (fd, buf, len, flags, yielder, data);
 }
 
+static ssize_t
+test_recvmsg (int fd, struct msghdr *mh, int flags, HevTaskIOYielder yielder,
+              void *data)
+{
+    if (fail_receive) {
+        fail_receive--;
+        errno = ECONNREFUSED;
+        return -1;
+    }
+    return hev_task_io_socket_recvmsg (fd, mh, flags, yielder, data);
+}
+
+#if defined(PLATFORM_PATHS) && PLATFORM_PATHS == 1
 static int
-interrupt_once (int *pending)
+test_getsockopt (int fd, int level, int name, void *value, socklen_t *len)
 {
-    if (!*pending)
-        return 0;
-    --*pending;
-    errno = EINTR;
-    return 1;
+    if (name == SO_NREAD)
+        return ioctl (fd, FIONREAD, value);
+    return getsockopt (fd, level, name, value, len);
 }
-
-int
-io_recvmmsg (int fd, void *messages, unsigned int count, int flags,
-             HevTaskIOYielder yielder, void *data)
-{
-    if (receive_cancel) {
-        receive_cancel = 0;
-        errno = EINTR;
-        return -2;
-    }
-    if (interrupt_once (&receive_interrupts))
-        return -1;
-    return hev_task_io_socket_recvmmsg (fd, messages, count, flags, yielder,
-                                        data);
-}
-
-ssize_t
-io_recv (int fd, void *buf, size_t len, int flags)
-{
-#if defined(__linux__)
-    if (flags & MSG_PEEK) {
-        if (interrupt_once (&query_interrupts))
-            return -1;
-        if (query_error) {
-            errno = query_error;
-            return -1;
-        }
-        if (short_query)
-            return 1;
-    }
+#define getsockopt test_getsockopt
 #endif
-    if (!flags && len == 1 && interrupt_once (&control_interrupts))
-        return -1;
-    return recv (fd, buf, len, flags);
-}
 
-ssize_t
-io_recvmsg (int fd, struct msghdr *message, int flags)
-{
-    if (flags & MSG_PEEK) {
-        if (interrupt_once (&query_interrupts))
-            return -1;
-        if (query_error) {
-            errno = query_error;
-            return -1;
-        }
-        if (short_query) {
-            message->msg_flags &= ~MSG_TRUNC;
-            return 1;
-        }
-    }
-    return recvmsg (fd, message, flags);
-}
+#define hev_malloc test_malloc
+#define hev_realloc realloc
+#define hev_free free
+#define hev_task_io_socket_recv test_recv
+#define hev_task_io_socket_recvmsg test_recvmsg
+#include "hev-socks5-udp.c"
+#undef hev_task_io_socket_recv
+#undef hev_task_io_socket_recvmsg
+#undef getsockopt
 
-int
-io_getsockopt (int fd, int level, int option, void *value, socklen_t *length)
-{
-#if defined(__APPLE__)
-    if (option == SO_NREAD && interrupt_once (&query_interrupts))
-        return -1;
-    if (query_error && option == SO_NREAD) {
-        errno = query_error;
-        return -1;
-    }
-    if (short_query && option == SO_NREAD) {
-        assert (*length == sizeof (int));
-        *(int *)value = 1;
-        return 0;
-    }
-#endif
-    return getsockopt (fd, level, option, value, length);
-}
+#define NUM 4
 
-/* Nonblocking send completion is not receive readiness on every host.
- * Bound the fixture's readiness wait without changing production I/O policy. */
+static HevSocks5 self = { .type = HEV_SOCKS5_TYPE_UDP_IN_TCP, .timeout = 1000 };
+static HevSocks5UDPBuffer buffer;
+static unsigned char bytes[65507];
+static struct mmsghdr vec[NUM];
+static struct iovec iov[NUM];
+static unsigned char base[NUM][UDP_BUF_SIZE];
+static struct sockaddr_in6 names[NUM];
+static int in, out;
+
 static void
-wait_readable (int fd, uint64_t deadline)
+readable (int fd)
 {
-    uint64_t now = udp_buffer_now ();
     struct pollfd event = { .fd = fd, .events = POLLIN };
-    assert (now < deadline);
-    int delay = (int)((deadline - now) / 1000000 + 1);
-    assert (poll (&event, 1, delay) == 1 && (event.revents & POLLIN));
+
+    assert (poll (&event, 1, 2000) == 1);
 }
 
 static int
-receive_ready (HevSocks5 *self, int fd, struct mmsghdr *messages,
-               unsigned int num, UDPBuffer *buffers)
+receive (void)
 {
-    uint64_t deadline = udp_buffer_now () + 2 * UDP_NSEC_PER_SEC;
-    unsigned int done = 0;
-    while (done < num) {
-        int result;
-        wait_readable (fd, deadline);
-        result = udp_buffer_recvmmsg (self, fd, messages + done, num - done,
-                                      MSG_DONTWAIT, buffers + done);
-        if (result < 0 && errno == EAGAIN)
-            continue;
-        if (result <= 0)
-            return done ? (int)done : result;
-        done += result;
-        if (!HEV_SOCKS5 (self)->timeout)
-            break;
+    int i;
+
+    for (i = 0; i < NUM; i++) {
+        iov[i].iov_base = base[i];
+        iov[i].iov_len = UDP_BUF_SIZE;
+        vec[i].msg_hdr = (struct msghdr){ .msg_iov = &iov[i],
+                                          .msg_iovlen = 1,
+                                          .msg_name = &names[i],
+                                          .msg_namelen = sizeof (names[i]) };
     }
-    return done;
+
+    return udp_recvmmsg ((HevSocks5UDP *)&self, in, vec, NUM, MSG_DONTWAIT,
+                         &buffer);
 }
 
 static void
-family_test (int family)
+submit (unsigned int size)
 {
-    UDPBuffers owner = { 0 };
-    UDPBuffer buffers[3] = { 0 };
-    unsigned char base[3][UDP_BUF_SIZE], payload[48001], received[48001];
-    struct sockaddr_in6 target = { 0 }, peers[3];
-    struct mmsghdr messages[3] = { 0 };
-    struct iovec vectors[3];
-    HevSocks5 self = { .type = HEV_SOCKS5_TYPE_UDP_IN_TCP, .timeout = 60000 };
-    int input = socket (family, SOCK_DGRAM, 0);
-    int output = socket (family, SOCK_DGRAM, 0);
-    int sendspace = 256 * 1024;
-    socklen_t length = sizeof (target);
+    assert (send (out, bytes, size, 0) == size);
+    readable (in);
+}
 
-    assert (input >= 0 && output >= 0);
-    assert (setsockopt (output, SOL_SOCKET, SO_SNDBUF, &sendspace,
-                        sizeof (sendspace)) == 0);
-    if (family == AF_INET6) {
-        target.sin6_family = AF_INET6;
-        target.sin6_addr = in6addr_loopback;
-#if defined(__APPLE__)
-        target.sin6_len = sizeof (target);
-#endif
-        assert (bind (input, (struct sockaddr *)&target, sizeof (target)) == 0);
+static void
+expect (int i, unsigned int size)
+{
+    assert (vec[i].msg_len == size);
+    assert (!(vec[i].msg_hdr.msg_flags & MSG_TRUNC));
+    assert (!memcmp (iov[i].iov_base, bytes, size));
+    assert ((size > UDP_BUF_SIZE - UNKNOWN_SIZE) ==
+            (iov[i].iov_base != base[i]));
+}
+
+static void
+expect_steps (unsigned int size)
+{
+    if (UNKNOWN_SIZE)
+        size = UINT16_MAX;
+    assert (buffer.steps == (size + 499) / 500 - 3);
+}
+
+static void
+release (void)
+{
+    if (buffer.steps)
+        free (buffer.need_ts);
+    buffer.steps = 0;
+}
+
+static int
+loopback (int family, struct sockaddr_storage *addr, socklen_t *len)
+{
+    int space = 512 * 1024;
+    int fd;
+
+    fd = socket (family, SOCK_DGRAM, 0);
+    assert (fd >= 0);
+    assert (!setsockopt (fd, SOL_SOCKET, SO_SNDBUF, &space, sizeof (space)));
+    assert (!setsockopt (fd, SOL_SOCKET, SO_RCVBUF, &space, sizeof (space)));
+    memset (addr, 0, sizeof (*addr));
+    addr->ss_family = family;
+    if (family == AF_INET) {
+        struct sockaddr_in *sa = (struct sockaddr_in *)addr;
+
+        sa->sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+        *len = sizeof (*sa);
     } else {
-        struct sockaddr_in *v4 = (struct sockaddr_in *)&target;
-        v4->sin_family = AF_INET;
-        v4->sin_addr.s_addr = htonl (INADDR_LOOPBACK);
-#if defined(__APPLE__)
-        v4->sin_len = sizeof (*v4);
-#endif
-        assert (bind (input, (struct sockaddr *)v4, sizeof (*v4)) == 0);
+        ((struct sockaddr_in6 *)addr)->sin6_addr = in6addr_loopback;
+        *len = sizeof (struct sockaddr_in6);
     }
-    assert (getsockname (input, (struct sockaddr *)&target, &length) == 0);
-    assert (connect (output, (struct sockaddr *)&target, length) == 0);
-    assert (fcntl (input, F_SETFL, O_NONBLOCK) == 0);
-    owner.slots = buffers;
-    owner.count = 3;
-    for (int i = 0; i < 3; i++) {
-        buffers[i].base = base[i];
-        buffers[i].capacity = UDP_BUF_SIZE;
-        buffers[i].owner = &owner;
-        vectors[i] = (struct iovec){ base[i], sizeof (base[i]) };
-        messages[i].msg_hdr.msg_iov = &vectors[i];
-        messages[i].msg_hdr.msg_iovlen = 1;
-        messages[i].msg_hdr.msg_name = &peers[i];
-        messages[i].msg_hdr.msg_namelen = sizeof (peers[i]);
-    }
-    assert (udp_buffer_datagram_size (input, &buffers[0]) < 0 &&
-            errno == EAGAIN);
-    for (size_t i = 0; i < sizeof (payload); i++)
-        payload[i] = i % 251;
-    assert (send (output, payload, 0, 0) == 0);
-    assert (send (output, payload, 2048, 0) == 2048);
-    assert (send (output, payload, sizeof (payload), 0) == sizeof (payload));
-    wait_readable (input, udp_buffer_now () + 2 * UDP_NSEC_PER_SEC);
-    assert (udp_buffer_datagram_size (input, &buffers[0]) == 0);
-    assert (receive_ready (&self, input, messages, 3, buffers) == 3);
-    const unsigned int sizes[] = { 0, 2048, 48001 };
-    for (int i = 0; i < 3; i++) {
-        size_t capacity;
-#if defined(__APPLE__) || defined(__linux__)
-        assert (udp_buffer_round (sizes[i], &capacity) == 0);
-#else
-        capacity = UDP_BUF_SIZE;
-        while (capacity < sizes[i])
-            capacity *= 2;
-#endif
-        assert (buffers[i].capacity == capacity);
-        assert (messages[i].msg_len == sizes[i]);
-        assert (!(messages[i].msg_hdr.msg_flags & MSG_TRUNC));
-        assert (!memcmp (udp_buffer_data (&buffers[i]), payload, sizes[i]));
-    }
-    assert (recv (input, received, sizeof (received), 0) < 0 &&
-            errno == EAGAIN);
-    for (int i = 0; i < 3; i++)
-        assert (udp_buffer_resize (&buffers[i], UDP_BUF_SIZE) == 0);
+    assert (!bind (fd, (struct sockaddr *)addr, *len));
+    assert (!getsockname (fd, (struct sockaddr *)addr, len));
+    assert (!fcntl (fd, F_SETFL, O_NONBLOCK));
 
-    /* Force only the non-consuming size hint wrong. Real kernel truncation must
-     * remain flagged and must not become a recorded successful full demand. */
-    short_query = 1;
-    assert (send (output, payload, 2048, 0) == 2048);
-    assert (receive_ready (&self, input, messages, 1, buffers) == 1);
-    assert (messages[0].msg_hdr.msg_flags & MSG_TRUNC);
-    assert (!buffers[0].history);
-    short_query = 0;
+    return fd;
+}
 
-    /* A successful small prefix survives allocation failure of the next slot.
-     * The oversized datagram is not consumed as a misleading prefix. */
+static void
+sizes (int family)
+{
+    static const unsigned int each[] = { 0,    1,     1499,  1500,  1501,
+                                         2000, 2001,  4096,  30001, 48001,
+                                         1500, 65000, 65507, 7 };
+    struct sockaddr_storage addr;
+    socklen_t len;
+    size_t i;
+
+    in = loopback (family, &addr, &len);
+    out = socket (family, SOCK_DGRAM, 0);
+    i = 256 * 1024;
+    assert (!setsockopt (out, SOL_SOCKET, SO_SNDBUF, &i, sizeof (int)));
+    assert (!connect (out, (struct sockaddr *)&addr, len));
+
+    assert (receive () == -1 && errno == EAGAIN);
+    for (i = 0; i < sizeof (each) / sizeof (each[0]); i++) {
+        submit (each[i]);
+        assert (receive () == 1);
+        expect (0, each[i]);
+    }
+    expect_steps (65507);
+    release ();
+
+    /* Mixed queue: order and boundaries stay, a batch holds one large one. */
+    submit (0);
+    submit (2048);
+    submit (7);
+    submit (48001);
+    submit (1200);
+    assert (receive () == 3);
+    expect (0, 0);
+    expect (1, 2048);
+    expect (2, 7);
+    expect_steps (2048);
+    assert (receive () == 2);
+    expect (0, 48001);
+    expect (1, 1200);
+    expect_steps (48001);
+    release ();
+
+    /* No memory: that datagram is cut and marked, the next one is intact. */
     fail_allocation = 1;
-    assert (send (output, payload, 7, 0) == 7);
-    assert (send (output, payload, 2048, 0) == 2048);
-    assert (receive_ready (&self, input, messages, 2, buffers) == 1);
-    assert (messages[0].msg_len == 7 && !self.timeout);
-    assert (recv (input, received, sizeof (received), 0) == 2048);
-    assert (!memcmp (received, payload, 2048));
+    submit (2048);
+    submit (9);
+    assert (receive () == 2);
+    assert (vec[0].msg_hdr.msg_flags & MSG_TRUNC);
+    expect (1, 9);
+    assert (!buffer.steps);
     fail_allocation = 0;
 
-    /* A portable size probe may grow storage before returning its length.
-     * Resource failure there is terminal too; ordinary query errors retain
-     * their existing state. Every rejected query leaves the datagram intact. */
-    const int query_errors[] = { ENOMEM, EOVERFLOW, EAGAIN };
-    for (size_t i = 0; i < sizeof (query_errors) / sizeof (*query_errors);
-         i++) {
-        self.timeout = 60000;
-        assert (send (output, payload, 2048, 0) == 2048);
-        wait_readable (input, udp_buffer_now () + 2 * UDP_NSEC_PER_SEC);
-        query_error = query_errors[i];
-        assert (udp_buffer_recvmmsg (&self, input, messages, 1, MSG_DONTWAIT,
-                                     buffers) == -1);
-        assert (errno == query_error);
-        assert (
-            self.timeout ==
-            (query_error == ENOMEM || query_error == EOVERFLOW ? 0 : 60000));
-        assert (!buffers[0].history && buffers[0].capacity == UDP_BUF_SIZE);
-        query_error = 0;
-        assert (recv (input, received, sizeof (received), 0) == 2048);
-        assert (!memcmp (received, payload, 2048));
+    /* A cut datagram is no need for more capacity. */
+    submit (2048);
+    small_hint = 1;
+    peeks = 0;
+    assert (receive () == 1);
+    small_hint = 0;
+    assert (peeks == 2 && (vec[0].msg_hdr.msg_flags & MSG_TRUNC));
+    assert (!buffer.steps);
+
+    close (in);
+    close (out);
+}
+
+/* Errors of sent datagrams stay behind or in front of the received ones. */
+static void
+errors (void)
+{
+    struct sockaddr_storage local, addr;
+    socklen_t len;
+    int i;
+
+    in = loopback (AF_INET, &local, &len);
+    out = loopback (AF_INET, &addr, &len);
+    assert (!connect (in, (struct sockaddr *)&addr, len));
+    assert (!connect (out, (struct sockaddr *)&local, len));
+
+    /* An error between both calls loses neither the datagram nor the slot. */
+    submit (2100);
+    fail_receive = 1;
+    assert (receive () == 1);
+    expect (0, 2100);
+    submit (2100);
+    fail_receive = NUM + 1;
+    assert (receive () == -1 && errno == ECONNREFUSED && !fail_receive);
+    for (i = 0; i < NUM; i++)
+        assert (iov[i].iov_base == base[i] && iov[i].iov_len == UDP_BUF_SIZE);
+    assert (receive () == 1);
+    expect (0, 2100);
+
+    submit (21);
+    submit (2100);
+    close (out);
+    assert (send (in, "x", 1, 0) == 1);
+    usleep (20000);
+    for (i = 0; i < 2;) {
+        int res = receive ();
+
+        assert (res > 0);
+        expect (0, i ? 2100 : 21);
+        if (res > 1)
+            expect (1, 2100);
+        i += res;
     }
-    /* No-transfer interruption is retried before yielding or disabling a
-     * direction. The real queued datagram is consumed once, in full. */
-    int *interruptions[] = { &query_interrupts, &receive_interrupts };
-    for (size_t i = 0; i < 2; i++) {
-        self.timeout = 60000;
-        assert (send (output, payload, 2048, 0) == 2048);
-        *interruptions[i] = 3;
-        assert (receive_ready (&self, input, messages, 1, buffers) == 1);
-        assert (!*interruptions[i] && self.timeout == 60000);
-        assert (messages[0].msg_len == 2048);
-        assert (!(messages[0].msg_hdr.msg_flags & MSG_TRUNC));
-        assert (!memcmp (udp_buffer_data (&buffers[0]), payload, 2048));
-        assert (recv (input, received, sizeof (received), 0) == -1 &&
-                errno == EAGAIN);
-        assert (udp_buffer_resize (&buffers[0], UDP_BUF_SIZE) == 0);
-    }
-    self.timeout = 60000;
-    assert (send (output, payload, 7, 0) == 7);
-    wait_readable (input, udp_buffer_now () + 2 * UDP_NSEC_PER_SEC);
-    receive_cancel = 1;
-    assert (udp_buffer_recvmmsg (&self, input, messages, 1, MSG_DONTWAIT,
-                                 buffers) == -2);
-    assert (!receive_cancel);
-    assert (recv (input, received, sizeof (received), 0) == 7);
-    assert (!memcmp (received, payload, 7));
-    close (input);
-    close (output);
-    puts (
-        family == AF_INET ?
-            "PASS: actual IPv4 length/consume/empty/mixed queue, truncation and allocation failure" :
-            "PASS: actual IPv6 length/consume/empty/mixed queue, truncation and allocation failure");
+    assert (receive () == -1 && errno == EAGAIN);
+    release ();
+    close (in);
+
+    /* An error that stays is reported after a limited number of tries. */
+    in = -1;
+    peeks = 0;
+    assert (receive () == -1 && errno == EBADF);
+    assert (peeks == NUM + 1);
+}
+
+/* Without a buffer the public functions read a whole batch with one call. */
+static void
+plain (void)
+{
+    struct sockaddr_storage addr;
+    socklen_t len;
+
+    in = loopback (AF_INET, &addr, &len);
+    out = loopback (AF_INET, &(struct sockaddr_storage){ 0 }, &len);
+    assert (!connect (out, (struct sockaddr *)&addr, len));
+    submit (7);
+    receive ();
+    submit (7);
+    submit (2048);
+    peeks = 0;
+    assert (udp_recvmmsg ((HevSocks5UDP *)&self, in, vec, NUM, MSG_DONTWAIT,
+                          NULL) >= 1);
+    assert (!peeks);
+    close (in);
+    close (out);
 }
 
 static void
-control_test (void)
+control (void)
 {
-    int sockets[2];
+    HevSocks5 udp = { .type = HEV_SOCKS5_TYPE_UDP_IN_UDP, .timeout = 1000 };
+    int fds[2];
     char byte;
-    HevSocks5 self = { .type = HEV_SOCKS5_TYPE_UDP_IN_UDP, .timeout = 60000 };
-    assert (socketpair (AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
-    assert (fcntl (sockets[0], F_SETFL, O_NONBLOCK) == 0);
-    self.fd = sockets[0];
-    control_interrupts = 3;
-    assert (udp_control_check (&self) == 0 && self.timeout == 60000);
-    assert (!control_interrupts);
-    assert (send (sockets[1], "x", 1, 0) == 1);
-    control_interrupts = 3;
-    assert (udp_control_check (&self) == 0 && self.timeout == 60000);
-    assert (!control_interrupts);
-    assert (recv (sockets[0], &byte, 1, 0) == -1 && errno == EAGAIN);
-    assert (shutdown (sockets[1], SHUT_WR) == 0);
-    control_interrupts = 3;
-    assert (udp_control_check (&self) == -1 && self.timeout == 0);
-    assert (!control_interrupts);
-    control_interrupts = 3;
-    assert (task_io_yielder (HEV_TASK_YIELD, &self) == -1);
-    assert (control_interrupts == 3);
-    control_interrupts = 0;
-    close (sockets[0]);
-    close (sockets[1]);
-    puts (
-        "PASS: interrupted control check preserves live/data/EOF and terminal no-I/O boundaries");
+
+    assert (!socketpair (AF_UNIX, SOCK_STREAM, 0, fds));
+    assert (!fcntl (fds[0], F_SETFL, O_NONBLOCK));
+    udp.fd = fds[0];
+    assert (!udp_check_ctrl (&udp) && udp.timeout == 1000);
+    assert (send (fds[1], "x", 1, 0) == 1);
+    assert (!udp_check_ctrl (&udp) && udp.timeout == 1000);
+    assert (recv (fds[0], &byte, 1, 0) == -1 && errno == EAGAIN);
+    assert (!shutdown (fds[1], SHUT_WR));
+    assert (udp_check_ctrl (&udp) == -1 && !udp.timeout);
+    close (fds[0]);
+    close (fds[1]);
 }
 
 int
-main (void)
+main (int argc, char *argv[])
 {
-    control_test ();
-    family_test (AF_INET);
-    family_test (AF_INET6);
+    size_t i;
+
+    for (i = 0; i < sizeof (bytes); i++)
+        bytes[i] = i % 251;
+
+    sizes (AF_INET);
+    puts ("PASS: IPv4 sizes 0 to 65507, mixed queue, no memory, late growth");
+    if (argc < 2) {
+        sizes (AF_INET6);
+        puts ("PASS: the same with IPv6");
+    }
+    errors ();
+    puts ("PASS: pending errors hide no datagram, lasting errors end");
+    plain ();
+    control ();
+    puts ("PASS: public receive path and control connection");
+
     return 0;
 }
