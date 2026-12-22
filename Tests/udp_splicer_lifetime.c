@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -249,6 +250,15 @@ udp_socket (struct sockaddr_in6 *addr)
     return fd;
 }
 
+/* Darwin delivers datagrams on the loopback interface with a delay. */
+static int
+readable (int fd, int milliseconds)
+{
+    struct pollfd event = { .fd = fd, .events = POLLIN };
+
+    return poll (&event, 1, milliseconds);
+}
+
 static void
 request (int size, int cut)
 {
@@ -309,6 +319,8 @@ run_client (void *data)
         while (recv (destination, buf, sizeof (buf), MSG_PEEK) < 0)
             hev_task_sleep (1);
         request (test->sizes[count - 1], test->cut);
+        /* No other task runs until it has arrived. */
+        assert (readable (front, 2000) == 1);
         assert (!shutdown (control[1], SHUT_WR));
     }
     while (!returned) {
@@ -374,8 +386,10 @@ run (const Case *value, int buffers)
 
     for (count = 0; test->sizes[count]; count++)
         ;
-    for (i = 0; i < count - !!test->late; i++)
+    for (i = 0; i < count - !!test->late; i++) {
         request (test->sizes[i], i == count - 1 ? test->cut : 0);
+        assert (readable (front, 2000) == 1);
+    }
     if (test->close && !test->late)
         assert (!shutdown (control[1], SHUT_WR));
 
@@ -388,15 +402,15 @@ run (const Case *value, int buffers)
     hev_task_run (task, run_client, NULL);
     hev_task_system_run ();
 
-    for (;;) {
+    while (readable (destination, passed == test->passed ? 20 : 2000)) {
         ssize_t len = recv (destination, data, sizeof (data), 0);
 
-        if (len < 0)
-            break;
         for (i = 0; i < count; i++) {
             if (test->sizes[i] == len && !memcmp (data, bytes, len))
-                passed |= 1 << i;
+                break;
         }
+        assert (i < count && !(passed & 1 << i));
+        passed |= 1 << i;
     }
     printf ("%-32s result=%d elapsed=%d reads=%d allocations=%d left=%d "
             "passed=%u binds=%d\n",

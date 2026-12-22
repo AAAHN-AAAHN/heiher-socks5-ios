@@ -1,6 +1,7 @@
 /*
  * The destination of a request as a socket address: names, numeric names and
- * plain addresses keep their family, port and IPv6 scope. Only DNS is scripted.
+ * plain addresses keep their family and port, resolved names also their IPv6
+ * scope. Only DNS is scripted.
  */
 #define _GNU_SOURCE
 #include <assert.h>
@@ -19,13 +20,14 @@ static const struct
     int dns;
     int scope;
 } names[] = {
-    { "fe80::1%1", "fe80::1", AF_INET6, 1, 1 },
-    { "fe80::2%7", "fe80::2", AF_INET6, 1, 7 },
+    { "local.test", "fe80::3", AF_INET6, 1, 5 },
     { "v6.test", "2001:db8::5", AF_INET6, 1, 0 },
     { "v4.test", "198.51.100.9", AF_INET, 1, 0 },
     { "::1", "::1", AF_INET6, 0, 0 },
     { "127.0.0.1", "127.0.0.1", AF_INET, 0, 0 },
     { "::ffff:192.0.2.9", "::ffff:192.0.2.9", AF_INET6, 0, 0 },
+    { "fe80::1%1", "fe80::1", AF_INET6, 1, 1 },
+    { "fe80::2%7", "fe80::2", AF_INET6, 1, 7 },
 };
 
 static size_t current;
@@ -81,9 +83,15 @@ convert (const unsigned char *wire, int family, const char *address, int scope)
 
     for (configured = 0; configured < 2; configured++) {
         int result = configured ? family : AF_UNSPEC;
+        char text[INET6_ADDRSTRLEN];
 
         memset (&addr, 0, sizeof (addr));
         assert (!hev_socks5_addr_into_sockaddr6 ((void *)wire, &addr, &result));
+        inet_ntop (AF_INET6, &addr.sin6_addr, text, sizeof (text));
+        printf ("%s, scope %d: family %d, port %d, address %s, scope %u\n",
+                address, scope, result, ntohs (addr.sin6_port), text,
+                (unsigned int)addr.sin6_scope_id);
+        fflush (stdout);
         assert (addr.sin6_family == AF_INET6 && result == family);
         assert (addr.sin6_port == htons (5300) && addr.sin6_scope_id == scope);
         if (family == AF_INET) {
@@ -104,14 +112,21 @@ main (void)
     unsigned char wire[64];
 
     for (current = 0; current < sizeof (names) / sizeof (names[0]); current++) {
+        const char *address = names[current].address;
         size_t len = strlen (names[current].name);
+        int scope = names[current].scope;
+        struct in6_addr zone;
 
         wire[0] = HEV_SOCKS5_ADDR_TYPE_NAME;
         wire[1] = len;
         memcpy (wire + 2, names[current].name, len);
         memcpy (wire + 2 + len, port, 2);
-        convert (wire, names[current].family, names[current].address,
-                 names[current].scope);
+        /* Darwin takes a numeric name with its zone, nothing is resolved. */
+        if (inet_pton (AF_INET6, names[current].name, &zone) == 1) {
+            address = names[current].name;
+            scope = 0;
+        }
+        convert (wire, names[current].family, address, scope);
     }
 
     wire[0] = HEV_SOCKS5_ADDR_TYPE_IPV4;

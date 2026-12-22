@@ -104,15 +104,7 @@ static struct mmsghdr vec[NUM];
 static struct iovec iov[NUM];
 static unsigned char base[NUM][UDP_BUF_SIZE];
 static struct sockaddr_in6 names[NUM];
-static int in, out;
-
-static void
-readable (int fd)
-{
-    struct pollfd event = { .fd = fd, .events = POLLIN };
-
-    assert (poll (&event, 1, 2000) == 1);
-}
+static int in, out, mark;
 
 static int
 receive (void)
@@ -132,11 +124,16 @@ receive (void)
                          &buffer);
 }
 
+/* Darwin delivers with a delay but in order, so the mark arrives behind it. */
 static void
 submit (unsigned int size)
 {
+    struct pollfd event = { .fd = mark, .events = POLLIN };
+    char byte;
+
     assert (send (out, bytes, size, 0) == size);
-    readable (in);
+    assert (send (mark, "x", 1, 0) == 1);
+    assert (poll (&event, 1, 2000) == 1 && recv (mark, &byte, 1, 0) == 1);
 }
 
 static void
@@ -354,10 +351,14 @@ control (void)
 int
 main (int argc, char *argv[])
 {
+    struct sockaddr_storage addr;
+    socklen_t len;
     size_t i;
 
     for (i = 0; i < sizeof (bytes); i++)
         bytes[i] = i % 251;
+    mark = loopback (AF_INET, &addr, &len);
+    assert (!connect (mark, (struct sockaddr *)&addr, len));
 
     sizes (AF_INET);
     puts ("PASS: IPv4 sizes 0 to 65507, mixed queue, no memory, late growth");
