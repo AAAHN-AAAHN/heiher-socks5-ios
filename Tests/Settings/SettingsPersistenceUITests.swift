@@ -216,7 +216,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         field.tap()
         let previous = field.value as? String ?? ""
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count) + text)
-        XCTAssertEqual(field.value as? String, text)
+        XCTAssertTrue(waitUntil { field.value as? String == text }, "The field shows \(field.value ?? "nothing")")
     }
 
     private func waitUntil(_ seconds: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
