@@ -88,10 +88,9 @@ final class SettingsPersistenceUITests: XCTestCase {
             XCTAssertTrue(reason.waitForExistence(timeout: 10))
             XCTAssertFalse(workers.isEnabled || start.isEnabled || stop.isEnabled, "Defaults must not replace unread settings")
             capture("server-locked-\(name)")
-            open("Settings", in: app)
-            XCTAssertTrue(export.waitForExistence(timeout: 5))
+            openSettings(of: app)
             XCTAssertTrue(!export.isEnabled && app.buttons["Import JSON"].isEnabled)
-            for _ in 0..<4 where !retry.exists { app.collectionViews.firstMatch.swipeUp() }
+            for _ in 0..<4 where !retry.exists { app.swipeUp() }
             XCTAssertTrue(retry.exists && reason.exists)
             capture("settings-unreadable-\(name)")
         }
@@ -169,19 +168,27 @@ final class SettingsPersistenceUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Export JSON"].waitForExistence(timeout: 10), "The last tab opens again")
     }
 
+    /// The top of the Settings tab. Its form keeps its position, and only its visible rows exist.
+    @MainActor private func openSettings(of app: XCUIApplication) {
+        open("Settings", in: app)
+        let export = app.buttons["Export JSON"]
+        for _ in 0..<4 where !export.waitForExistence(timeout: 1) { app.swipeDown() }
+        XCTAssertTrue(export.exists)
+    }
+
     /// Only the Settings tab shows whether a change still waits for its save.
     @MainActor private func openSavedSettings(of app: XCUIApplication) {
-        open("Settings", in: app)
+        openSettings(of: app)
         XCTAssertTrue(waitUntil(10) {
-            app.buttons["Export JSON"].exists && app.buttons["Export JSON"].isEnabled
-                && !app.staticTexts["Saving changes..."].exists && !app.buttons["Retry Save"].exists
+            app.buttons["Export JSON"].isEnabled && !app.staticTexts["Saving changes..."].exists && !app.buttons["Retry Save"].exists
         }, "The settings must be saved")
     }
 
     // MARK: Actions and observations
 
     @MainActor private func open(_ name: String, in app: XCUIApplication) {
-        if app.keyboards.firstMatch.exists {
+        // A server that starts disables the fields, and the keyboard goes by itself.
+        if !waitUntil(2, { !app.keyboards.firstMatch.exists }) {
             // The number pad covers the tabs and has no return key; an address field closes it.
             let address = app.textFields.element(boundBy: 5)
             reveal(address, in: app)
@@ -196,6 +203,7 @@ final class SettingsPersistenceUITests: XCTestCase {
 
     @MainActor private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
         let form = app.scrollViews.firstMatch
+        XCTAssertTrue(element.waitForExistence(timeout: 5))
         for _ in 0..<12 where !element.isHittable {
             if element.frame.midY > form.frame.midY { form.swipeUp() } else { form.swipeDown() }
         }
