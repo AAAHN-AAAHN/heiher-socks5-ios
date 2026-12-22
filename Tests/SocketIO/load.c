@@ -22,6 +22,7 @@
 #include <libproc.h>
 #include <mach/mach_time.h>
 #endif
+#include "expect.h"
 
 static int ports[2], pids[2], turns, count, window, size;
 static int fds[2], service;
@@ -93,13 +94,18 @@ static int
 bound_socket (int type)
 {
     struct sockaddr_in addr = { .sin_family = AF_INET };
+    struct linger reset = { .l_onoff = 1 };
     struct timeval limit = { .tv_sec = 5 };
     int fd = socket (AF_INET, type, 0);
 
     addr.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
-    assert (fd >= 0);
-    assert (!setsockopt (fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof (limit)));
-    assert (!bind (fd, (struct sockaddr *)&addr, sizeof (addr)));
+    expect (fd >= 0, 1);
+    expect (setsockopt (fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof (limit)),
+            0);
+    /* A normal end would keep the port in use for a while, and thousands of
+     * connections would use up all ports. Accepted sockets inherit this. */
+    expect (setsockopt (fd, SOL_SOCKET, SO_LINGER, &reset, sizeof (reset)), 0);
+    expect (bind (fd, (struct sockaddr *)&addr, sizeof (addr)), 0);
     return fd;
 }
 
@@ -109,7 +115,7 @@ port_of (int fd)
     struct sockaddr_in addr;
     socklen_t length = sizeof (addr);
 
-    assert (!getsockname (fd, (struct sockaddr *)&addr, &length));
+    expect (getsockname (fd, (struct sockaddr *)&addr, &length), 0);
     return ntohs (addr.sin_port);
 }
 
@@ -120,14 +126,14 @@ connect_to (int fd, int port)
 
     addr.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
     addr.sin_port = htons (port);
-    assert (!connect (fd, (struct sockaddr *)&addr, sizeof (addr)));
+    expect (connect (fd, (struct sockaddr *)&addr, sizeof (addr)), 0);
 }
 
 static void
 exchange (int fd, const void *request, size_t length, void *reply, size_t want)
 {
-    assert (send (fd, request, length, 0) == length);
-    assert (recv (fd, reply, want, MSG_WAITALL) == want);
+    expect (send (fd, request, length, 0), length);
+    expect (recv (fd, reply, want, MSG_WAITALL), want);
 }
 
 /* Returns the port in the reply. */
@@ -140,11 +146,13 @@ request (int fd, int server, int command, int port)
 
     connect_to (fd, ports[server]);
     exchange (fd, "\x05\x01\x00", 3, method, 2);
-    assert (method[0] == 5 && !method[1]);
+    expect (method[0], 5);
+    expect (method[1], 0);
     exchange (fd, bytes, 10, bytes, 4);
-    assert (bytes[0] == 5 && !bytes[1]);
+    expect (bytes[0], 5);
+    expect (bytes[1], 0);
     port = bytes[3] == 1 ? 6 : 18;
-    assert (recv (fd, bytes, port, MSG_WAITALL) == port);
+    expect (recv (fd, bytes, port, MSG_WAITALL), port);
     return bytes[port - 2] << 8 | bytes[port - 1];
 }
 
@@ -160,8 +168,9 @@ return_datagrams (void *unused)
                                 (struct sockaddr *)&peer, &length);
 
         if (res > 0)
-            assert (sendto (service, bytes, res, 0, (struct sockaddr *)&peer,
-                            length) == res);
+            expect (sendto (service, bytes, res, 0, (struct sockaddr *)&peer,
+                            length),
+                    res);
     }
     return NULL;
 }
@@ -196,9 +205,9 @@ send_datagrams (int server)
 
     for (int i = 0; i < count; i += window) {
         for (int k = 0; k < window; k++)
-            assert (send (fds[server], bytes, 10 + size, 0) == 10 + size);
+            expect (send (fds[server], bytes, 10 + size, 0), 10 + size);
         for (int k = 0; k < window; k++)
-            assert (recv (fds[server], bytes + 1024, 1024, 0) >= 10 + size);
+            expect (recv (fds[server], bytes + 1024, 1024, 0) >= 10 + size, 1);
     }
 }
 
@@ -210,7 +219,7 @@ receive_stream (void *fd)
 
     while (recv ((intptr_t)fd, bytes, sizeof (bytes), MSG_WAITALL) ==
            sizeof (bytes))
-        assert (send ((intptr_t)fd, "x", 1, 0) == 1);
+        expect (send ((intptr_t)fd, "x", 1, 0), 1);
     return NULL;
 }
 
@@ -219,7 +228,7 @@ open_stream (int server)
 {
     int listener = bound_socket (SOCK_STREAM);
 
-    assert (!listen (listener, 1));
+    expect (listen (listener, 1), 0);
     fds[server] = bound_socket (SOCK_STREAM);
     request (fds[server], server, 1, port_of (listener));
     start (receive_stream, (void *)(intptr_t)accept (listener, NULL, NULL));
@@ -238,7 +247,7 @@ static void
 open_listener (int server)
 {
     fds[server] = bound_socket (SOCK_STREAM);
-    assert (!listen (fds[server], 1));
+    expect (listen (fds[server], 1), 0);
 }
 
 static void
@@ -250,8 +259,8 @@ make_connections (int server)
 
         request (fd, server, 1, port_of (fds[server]));
         other = accept (fds[server], NULL, NULL);
-        assert (send (other, "x", 1, 0) == 1);
-        assert (recv (fd, &byte, 1, 0) == 1);
+        expect (send (other, "x", 1, 0), 1);
+        expect (recv (fd, &byte, 1, 0), 1);
         close (other);
         close (fd);
     }

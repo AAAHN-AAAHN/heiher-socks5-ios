@@ -11,20 +11,22 @@ import os
 from pathlib import Path
 import resource
 import shutil
-import socket
 from statistics import geometric_mean, median
 import subprocess
+import sys
 import tempfile
-import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE.parent))
+from udp_client import Server
+
 # A transfer costs the engine at least one system call of about a microsecond, counting it some
 # nanoseconds. One more system call for each transfer, for example to ask for the peer again, takes
 # about 10 % more time and 18 % more processor time on average over these loads and must not pass.
 LIMIT = 1.08
-# A session is 24 bytes larger, a worker 2 KiB and an address 0.2 KiB. The limit leaves room for
-# whole pages, but not for another KiB for each session.
+# A session is 24 bytes larger, a worker 32 KiB and an address 0.2 KiB, and the list of addresses
+# needs 32 KiB. The limit leaves room for whole pages, but not for another KiB for each session.
 MEMORY_LIMIT = 128
 IDLE = 200
 ROUNDS, TURNS = 3, 200
@@ -37,28 +39,6 @@ LOADS = (
     ('stream block of 64 KiB', 'stream', 60),
     ('connection', 'connections', 20),
 )
-
-
-class Server:
-    def __init__(self, core, out):
-        with socket.socket() as probe:
-            probe.bind(('127.0.0.1', 0))
-            self.port = probe.getsockname()[1]
-        config = out / f'{self.port}.yml'
-        config.write_text(f"main:\n  workers: 1\n  port: {self.port}\n  listen-address: '::'\n  udp-port: 0\n")
-        self.process = subprocess.Popen([core / 'bin/hev-socks5-server', config])
-
-    def __enter__(self):
-        for _ in range(500):
-            with socket.socket() as client:
-                if not client.connect_ex(('127.0.0.1', self.port)):
-                    return self
-            time.sleep(.01)
-        raise RuntimeError('The server does not listen')
-
-    def __exit__(self, *_):
-        self.process.kill()
-        self.process.wait()
 
 
 def build_parent(core, mode, parent):
@@ -77,7 +57,9 @@ def build_parent(core, mode, parent):
 
 def run_load(cores, load, out, turns, *arguments):
     """The median of each column that load.c prints."""
-    with Server(cores[0], out) as parent, Server(cores[1], out) as metered:
+    first, second = (core / 'bin/hev-socks5-server' for core in cores)
+    options = {'workers': 1}
+    with Server(first, out, main=options) as parent, Server(second, out, main=options) as metered:
         servers = [value for server in (parent, metered) for value in (server.port, server.process.pid)]
         output = subprocess.check_output(list(map(str, (load, *servers, turns, *arguments))), text=True, timeout=120)
     return [median(map(float, column)) for column in zip(*map(str.split, output.splitlines()))]
