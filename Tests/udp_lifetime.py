@@ -90,7 +90,7 @@ def finished_client(server):
 
 
 def unfinished_frame(server):
-    """A client that stops inside a frame for too long only gets answers from then on. More bytes are no new frame."""
+    """A client that stops inside a frame for too long loses its association. More bytes are no new frame."""
     with datagram(HOST) as destination, contextlib.ExitStack() as stack:
         data = frame(encode(*destination.getsockname()), b'request')
         controls = []
@@ -101,16 +101,16 @@ def unfinished_frame(server):
             _, relay = arrival(destination, 'The request')
             control.sendall(data[:size])
             controls.append((control, relay))
-        time.sleep(QUIET)  # The server waits for the rest of the frames now.
-        started = time.monotonic()
+        time.sleep(QUIET)  # The server waits for the rest of the frames now, and the answers for the server.
         for control, relay in controls:
             destination.sendto(b'answer', relay)
         for control, _ in controls:
             framed_answer(control, destination, b'answer')
-            control.sendall(data)
+            with contextlib.suppress(OSError):  # The server may have closed it already.
+                control.sendall(data)
         assert not extra(destination), 'Bytes behind an unfinished frame were taken for a new one'
         for control, _ in controls:
-            idle_end(control, started, 2)
+            assert ended(control, LIMIT) is not None, 'The association goes on'
 
 
 def closed(sock):

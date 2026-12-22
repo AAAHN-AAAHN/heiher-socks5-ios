@@ -2,6 +2,7 @@
 import concurrent.futures
 import contextlib
 import errno
+import itertools
 import select
 import socket
 import struct
@@ -53,13 +54,17 @@ def frames(server, host, name=False):
 
 
 def bad_frames(server):
-    """A malformed or incomplete frame reaches nobody and ends the connection."""
+    """A malformed or incomplete frame reaches nobody and ends the association, also behind a good one."""
     with datagram(IPV4) as destination:
         address = encode(*destination.getsockname())
-        for data in (b'\0\x08', struct.pack('!HB', 4, 9) + address + b'data', b'\0\1\5\x7f\0x',
-                     struct.pack('!HB', 2048, 10) + address + b'short'):
+        for data, used in itertools.product((
+                b'\0\x08', struct.pack('!HB', 4, 9) + address + b'data', b'\0\1\5\x7f\0x',
+                struct.pack('!HB', 2048, 10) + address + b'short'), (False, True)):
             with socket.create_connection((IPV4, server.port), 5) as control:
                 accepted(control, 5, encode('0.0.0.0', 0))
+                if used:
+                    control.sendall(frame(address, b'good'))
+                    arrival(destination, 'The good frame')
                 control.sendall(data)
                 try:
                     control.shutdown(socket.SHUT_WR)

@@ -1,5 +1,5 @@
 diff --git a/src/hev-socks5-udp.c b/src/hev-socks5-udp.c
-index 67b652f63372def4b7a68c166e0f321ec6363501..407436d466e940cb36a4a3c23f654d3b54fe8165 100644
+index 67b652f63372def4b7a68c166e0f321ec6363501..d095e5d34030197a680592f563c12087d006a9b5 100644
 --- a/src/hev-socks5-udp.c
 +++ b/src/hev-socks5-udp.c
 @@ -316,7 +316,7 @@ hev_socks5_udp_sendmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
@@ -123,7 +123,17 @@ index 67b652f63372def4b7a68c166e0f321ec6363501..407436d466e940cb36a4a3c23f654d3b
              return -1;
          }
  
-@@ -937,6 +954,7 @@ hev_socks5_udp_fwd_b (HevSocks5UDP *self, int fd, void *buf,
+@@ -920,7 +937,8 @@ hev_socks5_udp_fwd_f (HevSocks5UDP *self, int fd, void *buf, unsigned int num,
+         if (res == -1 && errno == EAGAIN)
+             return 0;
+         LOG_D ("%p socks5 udp fwd f recv", self);
+-        return -1;
++        /* Replies can follow the last request, but only if there was one. */
++        return (!res && *bind) ? -2 : -1;
+     }
+ 
+     return 1;
+@@ -937,6 +955,7 @@ hev_socks5_udp_fwd_b (HevSocks5UDP *self, int fd, void *buf,
      if (res > 0) {
          HevSocks5UDPMsg dvec[res];
          char saddr[res][19];
@@ -131,7 +141,7 @@ index 67b652f63372def4b7a68c166e0f321ec6363501..407436d466e940cb36a4a3c23f654d3b
  
          for (i = 0, n = 0; i < res; i++) {
              dvec[n].buf = svec[i].msg_hdr.msg_iov->iov_base;
-@@ -951,13 +969,21 @@ hev_socks5_udp_fwd_b (HevSocks5UDP *self, int fd, void *buf,
+@@ -951,13 +970,21 @@ hev_socks5_udp_fwd_b (HevSocks5UDP *self, int fd, void *buf,
              if (!(svec[i].msg_hdr.msg_flags & MSG_TRUNC))
                  n++;
          }
@@ -158,12 +168,11 @@ index 67b652f63372def4b7a68c166e0f321ec6363501..407436d466e940cb36a4a3c23f654d3b
          return -1;
      }
  
-@@ -998,6 +1024,10 @@ udp_splice_active (HevSocks5UDP *self, int fd_b, int *res_f, int *res_b,
+@@ -998,6 +1025,9 @@ udp_splice_active (HevSocks5UDP *self, int fd_b, int *res_f, int *res_b,
                               0;
          udp_buffer_clean (buffer);
  
-+        /* Replies can follow the last request, but only if there was one. */
-+        if (*res_b < 0 || (*res_f < 0 && !*bind))
++        if (*res_f == -1 || *res_b < 0)
 +            break;
 +
          if (*res_f > 0 || *res_b > 0)
