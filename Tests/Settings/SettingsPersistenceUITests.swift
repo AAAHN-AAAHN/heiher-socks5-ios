@@ -105,7 +105,8 @@ final class SettingsPersistenceUITests: XCTestCase {
         openSavedSettings(of: app)
     }
 
-    @MainActor func testFileDialogsOpenAndCloseWithoutAChange() {
+    /// The last test by name: a new device stays busy for a while after its first dialog.
+    @MainActor func testSystemFileDialogsOpenAndCloseWithoutAChange() {
         let app = launch()
         openSavedSettings(of: app)
         for title in ["Import JSON", "Export JSON", "Import JSON", "Export JSON"] {
