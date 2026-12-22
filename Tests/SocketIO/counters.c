@@ -1,8 +1,9 @@
 /* The counter module itself. Only two boundaries are controlled: allocation can
- * fail, and a writer can stop inside its publication. */
+ * fail or use separate pages, and a writer can stop inside its publication. */
 #include <assert.h>
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,8 +11,23 @@
 #include <time.h>
 #include <unistd.h>
 #include <arpa/inet.h>
+#include <sys/mman.h>
+#ifdef __APPLE__
+#include <mach-o/ldsyms.h>
+uint8_t *getsegmentdata (const struct mach_header_64 *header, const char *name,
+                         unsigned long *size);
+#else
+extern char __data_start[], _end[];
+#endif
 
 static int allocations = -1;
+/* Allocations in pages of their own, none if negative. */
+static struct
+{
+    void *memory;
+    size_t size;
+} separate[8];
+static int separate_count = -1;
 static _Thread_local int pause_next;
 static atomic_int paused, resume;
 
@@ -22,6 +38,16 @@ fixture_calloc (size_t count, size_t size)
         return NULL;
     if (allocations > 0)
         allocations--;
+    if (separate_count >= 0) {
+        size_t page = sysconf (_SC_PAGESIZE);
+        void *memory;
+
+        size = (count * size + page - 1) / page * page;
+        assert (separate_count < 8 && !posix_memalign (&memory, page, size));
+        separate[separate_count].memory = memory;
+        separate[separate_count++].size = size;
+        return memset (memory, 0, size);
+    }
     return calloc (count, size);
 }
 
@@ -504,23 +530,32 @@ test_registry_gate (void)
 }
 
 #define WRITERS 8
-#define UPDATES 100000
+#define UPDATES 50000
 #define SHARED 128
 
-static atomic_uint ready, finished;
+static atomic_uint ready, finished, accepted, rejected;
+static atomic_ullong updates;
 
 static void *
 write_much (void *context)
 {
     WmWorker *worker = context;
+    unsigned long long count;
 
     atomic_fetch_add (&ready, 1);
     while (atomic_load (&ready) < WRITERS)
         sched_yield ();
     for (uint32_t i = 0; i < SHARED; i++)
         wm_add (peer4 (worker, 0x0a000800 + i), i, 2 * i);
-    for (int i = 0; i < UPDATES; i++)
-        wm_add (peer4 (worker, 0x0a000800 + i % 2), 3, 6);
+    /* As fast as possible until a snapshot has met an update, then with pauses
+     * until one was complete. */
+    for (count = 0; count < UPDATES || !atomic_load (&accepted); count++) {
+        for (int i = 0; i < 2; i++)
+            wm_add (peer4 (worker, 0x0a000800 + i), 3, 6);
+        if (count >= UPDATES && atomic_load (&rejected))
+            usleep (1000);
+    }
+    atomic_fetch_add (&updates, count);
     /* The bytes outlive the worker that counted them. */
     wm_worker_release (worker);
     atomic_fetch_add (&finished, 1);
@@ -531,7 +566,6 @@ write_much (void *context)
 static void
 test_heavy_updates (void)
 {
-    unsigned long accepted = 0, rejected = 0;
     pthread_t threads[WRITERS];
     uint64_t last = 0;
 
@@ -546,10 +580,9 @@ test_heavy_updates (void)
         row_count = 0;
         count = wm_try_snapshot (store_row, rows, &in, &out);
         if (count == SIZE_MAX) {
-            rejected++;
+            atomic_fetch_add (&rejected, 1);
             continue;
         }
-        accepted++;
         for (size_t i = 0; i < count; i++) {
             assert (rows[i].out == 2 * rows[i].in);
             sum[0] += rows[i].in;
@@ -557,31 +590,31 @@ test_heavy_updates (void)
         }
         assert (in == sum[0] && out == sum[1] && in >= last);
         last = in;
+        if (count == SHARED + 1 && atomic_load (&rejected))
+            atomic_fetch_add (&accepted, 1);
     }
     for (int i = 0; i < WRITERS; i++)
         assert (!pthread_join (threads[i], NULL));
     assert (snapshot () == SHARED + 1);
     assert (total_out == 2 * total_in);
-    assert (total_in == WRITERS * (3ull * UPDATES + SHARED * (SHARED - 1) / 2));
+    assert (total_in == 6 * updates + WRITERS * SHARED * (SHARED - 1) / 2);
     for (int i = 1; i <= SHARED; i++) {
         uint64_t ip;
 
         assert (sscanf (rows[i].address, "10.0.8.%llu",
                         (unsigned long long *)&ip) == 1);
-        assert (rows[i].in ==
-                WRITERS * (ip + (ip < 2 ? 3ull * UPDATES / 2 : 0)));
+        assert (rows[i].in == WRITERS * ip + (ip < 2 ? 3 * updates : 0));
     }
-    printf ("heavy updates: %lu snapshots accepted, %lu rejected\n", accepted,
+    printf ("heavy updates: %u snapshots accepted, %u rejected\n", accepted,
             rejected);
-    assert (accepted > 0);
 }
 
 static double
-now (clockid_t clock)
+now (void)
 {
     struct timespec time;
 
-    clock_gettime (clock, &time);
+    clock_gettime (CLOCK_MONOTONIC, &time);
     return time.tv_sec * 1e9 + time.tv_nsec;
 }
 
@@ -591,12 +624,12 @@ static void *
 read_always (void *stop)
 {
     while (!atomic_load ((atomic_int *)stop)) {
-        double begin = now (CLOCK_MONOTONIC);
+        double begin = now ();
         uint64_t in = 0, out = 0;
 
         if (wm_try_snapshot (NULL, NULL, &in, &out) != SIZE_MAX)
             assert (out == 2 * in);
-        usleep (20 + (now (CLOCK_MONOTONIC) - begin) / 1000);
+        usleep (20 + (now () - begin) / 1000);
     }
     return NULL;
 }
@@ -642,61 +675,71 @@ test_concurrent_sessions (void)
     assert (!known_addresses ());
 }
 
-static atomic_int workers_ready;
-static int workers_wanted;
-
-static void *
-count_alone (void *result)
+static void
+report_write (int number)
 {
-    const int count = 20000000;
-    WmWorker *worker = wm_worker_new ();
-    WmPeer *peer = peer4 (worker, 0x0a000a01);
-    double begin;
+    static const char text[] = "An update writes to memory of other workers\n";
 
-    atomic_fetch_add (&workers_ready, 1);
-    while (atomic_load (&workers_ready) < workers_wanted)
-        sched_yield ();
-    begin = now (CLOCK_THREAD_CPUTIME_ID);
-    for (int i = 0; i < count; i++)
-        wm_add (peer, 1, 1);
-    *(double *)result = (now (CLOCK_THREAD_CPUTIME_ID) - begin) / count;
-    wm_worker_release (worker);
-    return NULL;
+    _exit (write (2, text, sizeof (text) - 1) > 0);
 }
 
-/* The CPU time of one update in ns, of the fastest worker. */
-static double
-update_time (int count)
+/* The memory of the module except for one worker and one of its counters. */
+static void
+protect_others (WmWorker *worker, WmPeer *peer, int protection)
 {
-    pthread_t threads[WRITERS];
-    double times[WRITERS], best = 1e9;
+#ifdef __APPLE__
+    unsigned long size;
+    uint8_t *data = getsegmentdata (&_mh_execute_header, "__DATA", &size);
+#else
+    size_t page = sysconf (_SC_PAGESIZE);
+    char *data = __data_start - (uintptr_t)__data_start % page;
+    size_t size = (_end - data + page - 1) / page * page;
+#endif
 
-    atomic_store (&workers_ready, 0);
-    workers_wanted = count;
-    for (int i = 0; i < count; i++)
-        assert (!pthread_create (&threads[i], NULL, count_alone, &times[i]));
-    for (int i = 0; i < count; i++) {
-        assert (!pthread_join (threads[i], NULL));
-        if (times[i] < best)
-            best = times[i];
+    assert (!mprotect (data, size, protection));
+    for (int i = 0; i < separate_count; i++) {
+        void *memory = separate[i].memory;
+
+        if (memory != worker && memory != peer)
+            assert (!mprotect (memory, separate[i].size, protection));
     }
-    return best;
 }
 
-/* Workers that count for the same address share neither a lock nor a changing
- * cache line. Two threads of one core may take twice the time of one. */
+/* After the first byte for an address, a worker writes to nothing but its own
+ * counters: it shares no lock, no total and no other changing cache line. */
 static void
 test_independent_workers (void)
 {
-    double alone, together;
+    WmWorker *worker, *other;
+    WmPeer *peer;
 
+    separate_count = 0;
+    worker = wm_worker_new ();
+    other = wm_worker_new ();
     wm_begin_session ();
-    alone = update_time (1);
-    together = update_time (4);
-    printf ("one update: %.1f ns, with 4 workers at once %.1f ns\n", alone,
-            together);
-    fflush (stdout);
-    assert (together < 3 * alone);
+    peer = peer4 (worker, 0x0a000a01);
+    assert (separate_count == 4);
+    wm_add (peer, 1, 2);
+    wm_add (&worker->unknown, 1, 2);
+    wm_add (peer4 (other, 0x0a000a01), 1, 2);
+
+    signal (SIGSEGV, report_write);
+    signal (SIGBUS, report_write);
+    protect_others (worker, peer, PROT_READ);
+    for (int i = 0; i < 10000; i++) {
+        wm_add (peer4 (worker, 0x0a000a01), 1, 2);
+        wm_add (wm_peer (worker, NULL, 0), 1, 2);
+    }
+    protect_others (worker, peer, PROT_READ | PROT_WRITE);
+    signal (SIGSEGV, SIG_DFL);
+    signal (SIGBUS, SIG_DFL);
+
+    assert (snapshot () == 2);
+    check (0, "Unattributed", 10001, 20002);
+    check (1, "10.0.10.1", 10002, 20004);
+    separate_count = -1;
+    wm_worker_release (worker);
+    wm_worker_release (other);
 }
 
 /* The time to find the counter of a datagram grows with the number of addresses
