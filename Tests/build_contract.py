@@ -165,6 +165,27 @@ def stages(root):
     assert str(root / '.build/core') in shown and str(root / 'artifacts/fixture/bad-splice') in shown
 
 
+def upstream(root, core):
+    """Upstream's tests must all run, and exactly the tests a patch replaces may fail."""
+    (root / 'Tests').mkdir()
+    shutil.copy(ROOT / 'Tests/upstream_tests.py', root / 'Tests')
+    config = {'name': 'fixture', 'patches': [{'file': 'a.patch', 'replaces': ['test_old']}], 'checks': []}
+    (root / 'Build/features.json').write_text(json.dumps(config))
+    (core / 'tests').mkdir()
+    suite = core / 'tests/run.sh'
+    old, new, ran = 'FAIL: test_old (functional.a.test_old)', 'ERROR: test_new (functional.a.test_new)', 'Ran 9 tests in 1s'
+    for name, lines, reason in [('replaced test', [old, ran, 'FAILED (failures=1)'], None),
+                                ('new failure', [old, new, ran, 'FAILED'], "failed: ['test_new'], declared but passed: []"),
+                                ('stale declaration', [ran, 'OK'], "failed: [], declared but passed: ['test_old']"),
+                                ('skipped test', [old, ran, 'FAILED (failures=1, skipped=1)'], 'did not run completely'),
+                                ('stopped suite', [old], 'did not run completely')]:
+        suite.write_text('#!/bin/sh\n' + ''.join(f"echo '{line}'\n" for line in lines))
+        suite.chmod(0o755)
+        result = subprocess.run([sys.executable, str(root / 'Tests/upstream_tests.py'), str(core)], capture_output=True, text=True)
+        assert (result.returncode == 0) == (reason is None) and (reason or 'PASS: 9 upstream tests, 1') in result.stdout + result.stderr, result
+        print('PASS', name)
+
+
 def packages(root, folder):
     """A source copy and an IPA must match the commit and the archived app byte for byte."""
     copy, app, path = folder / 'copy', folder / 'Socks5.app', folder / 'app.ipa'
@@ -209,12 +230,13 @@ def build(root):
 def main():
     with tempfile.TemporaryDirectory(prefix='build-contract-') as directory:
         folder = Path(directory).resolve()
-        for name in ('branches', 'engine', 'build', 'packages'):
+        for name in ('branches', 'engine', 'build', 'packages', 'suite'):
             (folder / name).mkdir()
         inheritance(folder / 'branches')
         engine(folder / 'build', folder / 'engine')
         packages(folder / 'build', folder / 'packages')
         stages(folder / 'build')
+        upstream(folder / 'build', folder / 'suite')
         build(folder / 'build')
 
 

@@ -31,11 +31,11 @@ jobs:
       - name: Require the current head of every parent branch
         if: github.event_name == 'push'
         run: python3 Build/check.py current
-      - name: Install the upstream C formatter
+      - name: Install the upstream C formatter and the tools of its tests
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -qq
-            sudo apt-get install -y clang-format-18
+            sudo apt-get install -y clang-format-18 iproute2 nftables
           else
             brew install llvm@18
             mkdir -p "$RUNNER_TEMP/formatter"

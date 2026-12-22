@@ -66,6 +66,8 @@ checks() {
     check run source
     for mode in $modes; do
         step "engine-$mode" build_engine "$mode"
+        # Upstream's own tests support only Linux.
+        [ "$(uname -s)" != Linux ] || step "upstream-tests-$mode" python3 Tests/upstream_tests.py "$CORE"
         check run native "$mode"
     done
     check run host
