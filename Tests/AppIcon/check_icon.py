@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The icon source is one opaque 1024 x 1024 image drawn at that size."""
+"""The icon source is one opaque 1024 x 1024 image and does not only repeat the pixels of a smaller one."""
 import json
 from pathlib import Path
 import struct
