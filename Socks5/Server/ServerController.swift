@@ -19,7 +19,6 @@ final class ServerController: @MainActor ObservableObject {
     /// Listener readiness is established independently by the client's handshake.
     private(set) var run: Run?
     private var current: ServerSettings?
-    private var currentID: UUID?
     private var desired: ServerSettings?
     private var stopping = false
 
@@ -52,15 +51,13 @@ final class ServerController: @MainActor ObservableObject {
             let configuration = try desired.configuration()
             // The prior native call has returned before this new intent begins.
             hev_socks5_server_prepare()
-            let id = UUID()
             current = desired
-            currentID = id
-            run = Run(id: id, settings: desired)
+            run = Run(id: UUID(), settings: desired)
             isRunning = true
             status = "Running"
             DispatchQueue.global(qos: .utility).async {
                 let result = hev_socks5_server_main_from_str(configuration, UInt32(configuration.utf8.count))
-                Task { @MainActor in self.finished(result, id: id) }
+                Task { @MainActor in self.finished(result) }
             }
             // Publish only after the complete state and invocation are committed.
             // A synchronous subscriber may now Stop without an outer setter
@@ -72,11 +69,9 @@ final class ServerController: @MainActor ObservableObject {
         }
     }
 
-    private func finished(_ result: Int32, id: UUID) {
-        guard currentID == id else { return }
+    private func finished(_ result: Int32) {
         let restart = stopping && desired != nil
         current = nil
-        currentID = nil
         run = nil
         isRunning = false
         stopping = false
