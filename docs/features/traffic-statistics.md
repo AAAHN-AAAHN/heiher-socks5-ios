@@ -46,7 +46,7 @@ The screen reads the counters as soon as it comes to the front and then at each 
 
 The screen is in front while its tab is selected and the scene is active. At all other times it reads, calculates and draws nothing, while the engine continues to count. On return it shows its last values until the first reading replaces them. The speeds of that reading are zero, because it has no predecessor in this visit.
 
-A reading that meets a counter in the middle of an update is dropped as a whole. The last values stay, a line below the tables says that an update is awaited, and the next reading follows at the next half second.
+An address that appears during a reading gets its table at the next one, because an earlier address could still be missing. A reading that meets a counter in the middle of an update is dropped as a whole. One without room for all rows, because more than a thousand addresses appeared meanwhile, renews Total and the tables that it has room for, but adds none. In the last two cases the other values stay, a line below the tables says that an update is awaited, and the next reading follows at the next half second.
 
 ### Runs of the server
 
@@ -87,9 +87,9 @@ Each run of the server has a number, the generation. The server raises it before
 - `hev_socks5_server_endpoint_try_rows` fills an array with one row for each address: `id`, `order`, `received`, `sent` and the address as text. Without an array it returns the number of rows.
 - `hev_socks5_server_io_writer_new`, `_record` and `_free` manage a writer.
 
-The two reading functions never wait. They return -1 if a counter was just being updated. Row 0 holds the unattributed bytes. `id` identifies an address during one run, `order` is its rank. Total and rows are read one after the other, so they can differ by what was transferred in between.
+The two reading functions never wait. They return -1 if a counter was just being updated. Row 0 holds the unattributed bytes, the others have no particular order. `id` identifies an address during one run, `order` is its rank. Total and rows are read one after the other, so they can differ by what was transferred in between. An address that appears during the copy can be missing although a later one is there.
 
-`TrafficStatisticsSampler` reads the generation, the total, the rows and again the generation, repeats a reading that a new run interrupts, and publishes the result as one value. It decodes the text of an address only once. One task belongs to the visible screen and calls it; hiding the screen cancels the task.
+`TrafficStatisticsSampler` reads the generation, the total, the number of rows, the rows and again the generation, repeats a reading that a new run interrupts, and publishes the result as one value. Of the sorted rows it takes as many as it counted before the copy: these addresses have the lowest ranks, and none of them can be missing. It decodes the text of an address only once. One task belongs to the visible screen and calls it; hiding the screen cancels the task.
 
 `SocketIOWriter` is for one serial queue and its sockets. It records only bytes that a call has transferred, with the address of the real peer, for UDP that of the relay. It does not depend on the thread that runs the queue, works without a running server and can outlive several runs.
 
@@ -103,13 +103,23 @@ A worker needs about 33 KB, most of it for its hash table, and the common list o
 
 Reading costs grow with the number of addresses and workers. They arise at most twice per second and only while the screen is in front. There is one timer for the whole screen and none for an address. Dropping a disturbed reading is simpler and cheaper than waiting for writers, and is rare because a counter is only unstable for some nanoseconds.
 
-The order of the tables comes from the engine, because only the engine knows which address was first between two readings.
+New addresses are more frequent, for example when a client contacts thousands of destinations, and must not cost a reading. So the array has room for a quarter more rows than were counted, at least for 1,024. A row has 96 bytes, which are needed only during the reading.
+
+The order of the tables comes from the engine, because only the engine knows which address was first between two readings. Showing a new address half a second later is better than moving tables when an earlier one is found.
 
 ## Verification contract
 
+| Environment | State |
+| --- | --- |
+| Minimum system | iOS 17.2 |
+| Target system | iPhone with iOS 27, through SideStore or in LiveContainer |
+| Build | Xcode 27.1 on GitHub Actions; the engine and its tests also with GCC on Linux |
+| Executed | The engine with its tests and benchmark on macOS with the buffered transfers that the application uses, and on Linux with both transfer modes; the model, the reading rules and the writer on macOS and Linux; the functional tests of upstream on Linux; the application in an iPhone 16 Simulator with iOS 27.2 |
+| Not executed | The application on an iPhone, in SideStore or in LiveContainer |
+
 `Tests/SocketIO/run.py --core CORE --mode MODE --out DIR` needs the built engine and a host with IPv6. MODE is `buffered`, as in the application, or `splice` for the original transfers on Linux. It compiles C programs against the engine and runs them optimized and under address, undefined behavior and, for the shared counters, thread sanitizers:
 
-- the counter module: addresses, failed allocations, wrapped values, order, interrupted updates, change of the run, released workers, reading during heavy updates, independence of the workers, and the cost with 65,536 addresses;
+- the counter module: addresses, failed allocations, wrapped values, order, interrupted updates, change of the run, released workers, reading during heavy updates, updates that write to no memory of other workers, and the cost with 65,536 addresses;
 - every observed function with partial, repeated and failed transfers, in all build variants of the task system;
 - the address of accepted, connected, reset and unspecified peers;
 - starts, failed starts and stops of the real server, and the writer on changing threads.
@@ -120,9 +130,7 @@ It then starts the real server on the loopback interface with clients at several
 
 `Tests/Statistics/run_checks.py --core CORE --out DIR` needs a Swift compiler. It checks speeds, units, rounding and order, the reading rules with scripted counters and clocks, and the writer together with the real library. It does not show that the screen is drawn correctly.
 
-`Tests/Statistics/StatisticsUITests.swift` runs in the iOS Simulator. It sends traffic with known sizes through the server of the application and compares the tables with it, in both orientations, after a change of the tab and after a restart of the server.
-
-Runs on an iPhone, under SideStore and in LiveContainer: not executed.
+`Tests/Statistics/StatisticsUITests.swift` runs in the iOS Simulator. It sends traffic with known sizes through the server of the application and compares the tables with it, in both orientations, after a change of the tab, a return from the background and a restart of the server.
 
 ## Operation and limitations
 
