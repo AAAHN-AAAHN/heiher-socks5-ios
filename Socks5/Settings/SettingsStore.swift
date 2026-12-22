@@ -28,21 +28,15 @@ final class SettingsStore: @MainActor ObservableObject {
     private(set) var audioChange = Change(revision: 0, origin: .load)
     private(set) var locationChange = Change(revision: 0, origin: .load)
     private(set) var serverRunningChange = Change(revision: 0, origin: .load)
-    private(set) var echoChange = Change(revision: 0, origin: .load)
-    private(set) var revisionExhausted = false
-    var acceptsNewIntent: Bool { revision != UInt64.max && !revisionExhausted }
-    let fileURL: URL
 
     struct Storage: Sendable {
         var read: @Sendable (URL) throws -> Data = { try SettingsStore.read($0) }
         var write: @Sendable (Data, URL) throws -> Void = { try SettingsStore.write($0, $1) }
         var imported: @Sendable (URL) throws -> Data = { try SettingsStore.readImported($0) }
     }
-    private enum Input: Sendable { case data(Data), file(URL) }
     private struct Import: Sendable {
-        let revision: UInt64
-        let input: Input
-        let cancellation: Cancellation
+        let file: URL
+        let cancellation = Cancellation()
         let receipt: CheckedContinuation<Void, Error>
     }
     /// Cancellation is accepted synchronously, including while file I/O is blocked.
@@ -79,6 +73,7 @@ final class SettingsStore: @MainActor ObservableObject {
     }
 
     private let io = DispatchQueue(label: "Socks5.settings.io", qos: .utility)
+    private let fileURL: URL
     private let storage: Storage
     private let legacy: Legacy
     private var migrationPending = false
@@ -92,7 +87,6 @@ final class SettingsStore: @MainActor ObservableObject {
     // Keep the latest edit per path in acceptance order. Whole-value and nested
     // paths can overlap, so unordered dictionary traversal would lose newer input.
     private var earlyEdits: [(path: PartialKeyPath<AppSettings>, apply: (inout AppSettings) -> Void)] = []
-    private var loadedWaiters: [CheckedContinuation<Void, Never>] = []
     private var flushWaiters: [CheckedContinuation<Void, Error>] = []
     private var storageFailure: Error?
 
@@ -109,19 +103,16 @@ final class SettingsStore: @MainActor ObservableObject {
         let audio: Change
         let location: Change
         let serverRunning: Change
-        let echo: Change
-        let exhausted: Bool
     }
     private var lastPublished = ViewState(value: AppSettings(), error: nil, load: .loading,
         pending: false, change: Change(revision: 0, origin: .load),
         audio: Change(revision: 0, origin: .load), location: Change(revision: 0, origin: .load),
-        serverRunning: Change(revision: 0, origin: .load),
-        echo: Change(revision: 0, origin: .load), exhausted: false)
+        serverRunning: Change(revision: 0, origin: .load))
 
     private func publishChanges() {
         let next = ViewState(value: value, error: errorMessage, load: loadState,
             pending: savePending, change: change, audio: audioChange, location: locationChange,
-            serverRunning: serverRunningChange, echo: echoChange, exhausted: revisionExhausted)
+            serverRunning: serverRunningChange)
         guard next != lastPublished else { return }
         lastPublished = next
         objectWillChange.send()
@@ -135,36 +126,18 @@ final class SettingsStore: @MainActor ObservableObject {
         load()
     }
 
-    func whenLoaded() async {
-        guard loadState == .loading else { return }
-        await withCheckedContinuation { loadedWaiters.append($0) }
-    }
-
     func binding<Value>(_ path: WritableKeyPath<AppSettings, Value>) -> Binding<Value> {
         Binding(get: { self.value[keyPath: path] }, set: { self.set(path, $0) })
     }
 
-    func set<Value>(_ path: WritableKeyPath<AppSettings, Value>, _ newValue: Value,
-                    origin: Origin = .user) {
+    func set<Value>(_ path: WritableKeyPath<AppSettings, Value>, _ newValue: Value) {
         // Even an unchanged explicit Off invalidates a delayed import.
-        guard advanceRevision() else {
-            // Exhaustion cannot allocate new work or another identity. Direct
-            // service Off still remains reflected in memory, never a later On.
-            if let enabled = newValue as? Bool, !enabled,
-               path == \AppSettings.serverRunning || path == \AppSettings.background.silentAudio ||
-               path == \AppSettings.background.continuousLocation ||
-               path == \AppSettings.background.periodicUDPEcho.enabled {
-                value[keyPath: path] = newValue
-                savePending = value != durable || saving != nil
-            }
-            pump()
-            return
-        }
         supersedeImports()
         var next = value
         next[keyPath: path] = newValue
         value = next
-        change = Change(revision: revision, origin: origin)
+        revision += 1
+        change = Change(revision: revision, origin: .user)
         markIntent(path)
         if loadState == .ready {
             // Coalesce into the running snapshot too. A repeated choice/flush must
@@ -182,18 +155,9 @@ final class SettingsStore: @MainActor ObservableObject {
         else { pump() }
     }
 
-    /// Explicit durability boundary, never a synchronous wait. Normal edits do not
-    /// wait for it; a caller that must close/relaunch after saving can await it.
+    /// Repeats a failed save and reports when the storage has nothing left to do. Edits never wait for it.
     func flush() async throws {
-        if revisionExhausted { throw storageFailure ?? revisionError }
-        if loadState == .failed, !busy { load() }
-        await whenLoaded()
-        if loadState == .failed { throw storageFailure ?? SettingsError.invalid("Settings are not loaded.") }
-        if !busy, pending == nil, pendingImport == nil, !savePending {
-            if let failure = storageFailure { throw failure }
-            return
-        }
-        if !busy, pending == nil, savePending { pending = value }
+        if loadState == .ready, !busy, pending == nil, savePending { pending = value }
         try await withCheckedThrowingContinuation { (receipt: CheckedContinuation<Void, Error>) in
             flushWaiters.append(receipt)
             pump()
@@ -201,64 +165,26 @@ final class SettingsStore: @MainActor ObservableObject {
     }
 
     /// Validation and storage both run off MainActor. A successful import is
-    /// published only after its file commit and a final live-intent revision check.
-    func importData(_ data: Data) async throws { try await submit(.data(data)) }
-    func importFile(_ url: URL) async throws { try await submit(.file(url)) }
-
-    private func submit(_ input: Input) async throws {
-        let cancellation = Cancellation()
-        try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            try await withCheckedThrowingContinuation { (receipt: CheckedContinuation<Void, Error>) in
-                guard advanceRevision() else {
-                    receipt.resume(throwing: revisionError)
-                    pump()
-                    return
-                }
-                supersedeImports()
-                pendingImport = Import(revision: revision, input: input,
-                    cancellation: cancellation, receipt: receipt)
-                pump()
-            }
-        } onCancel: { cancellation.cancel() }
+    /// published only after its file commit and if no later choice supersedes it.
+    func importFile(_ url: URL) async throws {
+        try await withCheckedThrowingContinuation { (receipt: CheckedContinuation<Void, Error>) in
+            supersedeImports()
+            pendingImport = Import(file: url, receipt: receipt)
+            pump()
+        }
     }
 
-    private var revisionError: SettingsError {
-        .invalid("Settings revision limit reached. New settings operations are unavailable.")
-    }
     private func markIntent(_ path: PartialKeyPath<AppSettings>) {
         let whole = path == \AppSettings.self
         let background = whole || path == \AppSettings.background
         if background || path == \AppSettings.background.silentAudio { audioChange = change }
         if background || path == \AppSettings.background.continuousLocation { locationChange = change }
         if whole || path == \AppSettings.serverRunning { serverRunningChange = change }
-        if background || path == \AppSettings.background.periodicUDPEcho ||
-            path == \AppSettings.background.periodicUDPEcho.enabled ||
-            path == \AppSettings.background.periodicUDPEcho.destinations ||
-            path == \AppSettings.background.periodicUDPEcho.period { echoChange = change }
-    }
-    private func advanceRevision() -> Bool {
-        guard revision != UInt64.max, !revisionExhausted else {
-            revisionExhausted = true
-            supersedeImports()
-            pending = nil
-            earlyEdits.removeAll(keepingCapacity: false)
-            storageFailure = revisionError
-            errorMessage = revisionError.localizedDescription
-            loadState = .failed
-            savePending = value != durable || saving != nil
-            let waiters = loadedWaiters; loadedWaiters.removeAll()
-            for waiter in waiters { waiter.resume() }
-            return false
-        }
-        revision += 1
-        return true
     }
     private func supersedeImports() {
         activeImport?.cancellation.cancel()
         if let old = pendingImport {
             pendingImport = nil
-            old.cancellation.cancel()
             old.receipt.resume(throwing: CancellationError())
         }
     }
@@ -268,7 +194,7 @@ final class SettingsStore: @MainActor ObservableObject {
         // A failed rollback can leave a rejected import at the target. When
         // loading had already failed, only a validated explicit import may
         // replace that uncertain file; do not silently adopt it on read retry.
-        guard !busy, !revisionExhausted, !(storageFailure is RollbackFailure) else { return }
+        guard !busy, !(storageFailure is RollbackFailure) else { return }
         busy = true
         loadState = .loading
         let target = fileURL, source = storage, legacy = legacy
@@ -281,12 +207,11 @@ final class SettingsStore: @MainActor ObservableObject {
             }
             DispatchQueue.main.async { [self] in
                 busy = false
-                guard !revisionExhausted else { pump(); return }
                 switch result {
                 case .success(let loaded):
                     var next = loaded.value
                     for edit in earlyEdits { edit.apply(&next) }
-                    earlyEdits.removeAll(keepingCapacity: true)
+                    earlyEdits.removeAll()
                     durable = loaded.migrated ? nil : loaded.value
                     migrationPending = loaded.migrated
                     // Always replace the provisional pending state. An early edit
@@ -294,6 +219,7 @@ final class SettingsStore: @MainActor ObservableObject {
                     pending = next != durable ? next : nil
                     savePending = pending != nil
                     value = next
+                    revision += 1
                     change = Change(revision: revision, origin: .load)
                     markIntent(\AppSettings.self)
                     storageFailure = nil
@@ -305,8 +231,6 @@ final class SettingsStore: @MainActor ObservableObject {
                     errorMessage = "Settings could not be loaded: \(error.localizedDescription)"
                     loadState = .failed
                 }
-                let waiters = loadedWaiters; loadedWaiters.removeAll()
-                for waiter in waiters { waiter.resume() }
                 pump()
             }
         }
@@ -314,11 +238,6 @@ final class SettingsStore: @MainActor ObservableObject {
 
     private func pump() {
         defer { publishChanges() }
-        if revisionExhausted {
-            let waiters = flushWaiters; flushWaiters.removeAll()
-            for waiter in waiters { waiter.resume(throwing: revisionError) }
-            return
-        }
         guard !busy, loadState != .loading else { return }
         if loadState == .ready, let next = pending {
             pending = nil
@@ -335,21 +254,17 @@ final class SettingsStore: @MainActor ObservableObject {
                         durable = next
                         if cleanup != nil { migrationPending = false }
                         savePending = value != durable || pending != nil
-                        if !savePending && !revisionExhausted { storageFailure = nil; errorMessage = nil }
+                        if !savePending { storageFailure = nil; errorMessage = nil }
                     case .failure(let error):
                         savePending = true
-                        if !revisionExhausted {
-                            storageFailure = error
-                            errorMessage = "Settings could not be saved: \(error.localizedDescription)"
-                        }
+                        storageFailure = error
+                        errorMessage = "Settings could not be saved: \(error.localizedDescription)"
                     }
                     pump()
                 }
             }
         } else if let request = pendingImport {
             pendingImport = nil
-            do { try request.cancellation.check() }
-            catch { request.receipt.resume(throwing: error); pump(); return }
             busy = true
             activeImport = request
             let target = fileURL, source = storage
@@ -372,7 +287,6 @@ final class SettingsStore: @MainActor ObservableObject {
         // identity cannot suppress an explicit retry of the current live value.
         durable = nil
         savePending = true
-        guard !revisionExhausted else { return }
         let failure = (error as? RollbackFailure) ??
             RollbackFailure(message: "Import rollback failed: \(error.localizedDescription)")
         storageFailure = failure
@@ -391,22 +305,20 @@ final class SettingsStore: @MainActor ObservableObject {
             pump()
         case .success(let prepared):
             let rejection: Error?
-            do {
-                try request.cancellation.check()
-                guard request.revision == revision, !revisionExhausted else { throw CancellationError() }
-                rejection = nil
-            } catch { rejection = error }
+            do { try request.cancellation.check(); rejection = nil }
+            catch { rejection = error }
             if rejection == nil {
                 // This is the import's linearization point. A subsequent edit may
                 // supersede it, but no later completion can republish this snapshot.
                 durable = prepared.value
                 pending = nil
-                earlyEdits.removeAll(keepingCapacity: true)
+                earlyEdits.removeAll()
                 savePending = false
                 storageFailure = nil
                 errorMessage = nil
                 value = prepared.value
-                change = Change(revision: request.revision, origin: .imported)
+                revision += 1
+                change = Change(revision: revision, origin: .imported)
                 markIntent(\AppSettings.self)
                 loadState = .ready
             }
@@ -423,7 +335,7 @@ final class SettingsStore: @MainActor ObservableObject {
                     activeImport = nil
                     if case .failure(let error) = cleanup {
                         if rejection != nil { failedRollback(error) }
-                        else if !revisionExhausted {
+                        else {
                             storageFailure = error
                             errorMessage = "Settings transaction cleanup failed: \(error.localizedDescription)"
                         }
@@ -440,12 +352,7 @@ final class SettingsStore: @MainActor ObservableObject {
     }
 
     private nonisolated static func prepare(_ request: Import, target: URL, storage: Storage) throws -> Prepared {
-        try request.cancellation.check()
-        let data: Data
-        switch request.input {
-        case .data(let input): data = input
-        case .file(let url): data = try storage.imported(url)
-        }
+        let data = try storage.imported(request.file)
         try request.cancellation.check()
         let next = try AppSettings.decoded(data)
         _ = try next.server.configuration()
