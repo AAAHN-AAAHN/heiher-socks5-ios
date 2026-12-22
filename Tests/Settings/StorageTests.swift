@@ -432,7 +432,7 @@ import Combine
             try FileManager.default.removeItem(at: file)
             try FileManager.default.moveItem(at: file.deletingLastPathComponent().appendingPathComponent("parked"), to: file)
         }
-        try await unreadable(saved, "a folder without permission") { file in
+        try await unreadable(saved, "a folder without permission", denied: true) { file in
             let folder = file.deletingLastPathComponent().path
             try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder)
         } repair: { file in
@@ -442,7 +442,7 @@ import Combine
         print("PASS: a failed load changes no file, takes no defaults, and ends by a retry or a valid import")
     }
 
-    static func unreadable(_ saved: AppSettings, _ name: String,
+    static func unreadable(_ saved: AppSettings, _ name: String, denied: Bool = false,
                            spoil: (URL) throws -> Void, repair: (URL) throws -> Void) async throws {
         let fixture = try Fixture(saved)
         fixture.defaults.set(true, forKey: "background.silentAudio")
@@ -453,6 +453,10 @@ import Combine
         } else {
             let store = await fixture.loaded()
             check(store.loadState == .failed && store.value == AppSettings(), "\(name) was taken for a first launch")
+            if denied {
+                _ = await failure { try await store.importFile(fixture.document(example(1))) }
+                check(store.loadState == .failed && store.value == AppSettings(), "An import replaced settings that it cannot keep")
+            }
             try repair(fixture.file)
             store.retryLoad()
             await store.whenLoaded()
