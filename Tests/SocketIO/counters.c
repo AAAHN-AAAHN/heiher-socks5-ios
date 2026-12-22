@@ -630,6 +630,7 @@ static int workers_wanted;
 static void *
 count_alone (void *result)
 {
+    const int count = 20000000;
     WmWorker *worker = wm_worker_new ();
     WmPeer *peer = peer4 (worker, 0x0a000a01);
     struct timespec begin, end;
@@ -638,11 +639,12 @@ count_alone (void *result)
     while (atomic_load (&workers_ready) < workers_wanted)
         sched_yield ();
     clock_gettime (CLOCK_THREAD_CPUTIME_ID, &begin);
-    for (int i = 0; i < 1000000; i++)
+    for (int i = 0; i < count; i++)
         wm_add (peer, 1, 1);
     clock_gettime (CLOCK_THREAD_CPUTIME_ID, &end);
     *(double *)result =
-        (end.tv_sec - begin.tv_sec) * 1e3 + (end.tv_nsec - begin.tv_nsec) / 1e6;
+        ((end.tv_sec - begin.tv_sec) * 1e9 + end.tv_nsec - begin.tv_nsec) /
+        count;
     wm_worker_release (worker);
     return NULL;
 }
