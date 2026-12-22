@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -14,6 +15,7 @@
 #include <hev-task-io.h>
 #include <hev-task-io-socket.h>
 #include <hev-task-system.h>
+#include "expect.h"
 
 static int lookup_fails, lookups;
 
@@ -79,7 +81,7 @@ visit (uint64_t id, uint64_t order, const char *address, uint64_t in,
 static void
 check (Row *rows, size_t count)
 {
-    assert (wm_try_snapshot (visit, rows, NULL, NULL) == count);
+    expect (wm_try_snapshot (visit, rows, NULL, NULL), count);
 }
 
 static int
@@ -90,9 +92,20 @@ open_socket (int type, const char *ip, struct sockaddr_in6 *addr)
 
     *addr = (struct sockaddr_in6){ .sin6_family = AF_INET6 };
     assert (inet_pton (AF_INET6, ip, &addr->sin6_addr) == 1);
-    assert (fd >= 0 && !bind (fd, (struct sockaddr *)addr, len));
-    assert (!getsockname (fd, (struct sockaddr *)addr, &len));
+    expect (fd >= 0, 1);
+    expect (bind (fd, (struct sockaddr *)addr, len), 0);
+    expect (getsockname (fd, (struct sockaddr *)addr, &len), 0);
     return fd;
+}
+
+/* Darwin delivers on the loopback interface a moment after the call that sends,
+ * and its accepted sockets do not block either. */
+static void
+wait_for_input (int fd)
+{
+    struct pollfd input = { .fd = fd, .events = POLLIN };
+
+    expect (poll (&input, 1, 5000), 1);
 }
 
 /* The session writes 23 bytes and reads 17. */
@@ -101,10 +114,14 @@ transfer (int fd, int other)
 {
     char data[32] = "";
 
-    assert (hev_task_io_socket_send (fd, data, 23, 0, NULL, NULL) == 23);
-    assert (read (other, data, sizeof (data)) == 23);
-    assert (write (other, data, 17) == 17);
-    assert (hev_task_io_socket_recv (fd, data, sizeof (data), 0, NULL, NULL) ==
+    expect (hev_task_io_socket_send (fd, data, 23, 0, NULL, NULL), 23);
+    for (ssize_t left = 23, size; left; left -= size) {
+        wait_for_input (other);
+        size = read (other, data, sizeof (data));
+        expect (size > 0 && size <= left, 1);
+    }
+    expect (write (other, data, 17), 17);
+    expect (hev_task_io_socket_recv (fd, data, sizeof (data), 0, NULL, NULL),
             17);
 }
 
@@ -122,7 +139,7 @@ test_connect (HevSocks5 *base)
     struct sockaddr_in6 listening, addr;
     int listener = open_socket (SOCK_STREAM, "::1", &listening);
 
-    assert (!listen (listener, 1));
+    expect (listen (listener, 1), 0);
     for (int unspecified = 0; unspecified < 2; unspecified++) {
         for (lookup_fails = 0; lookup_fails < 2; lookup_fails++) {
             const char *name = unspecified && lookup_fails ? "Unattributed" :
@@ -133,10 +150,11 @@ test_connect (HevSocks5 *base)
             addr = listening;
             if (unspecified)
                 addr.sin6_addr = in6addr_any;
-            assert (!hev_socks5_server_connect (self, &addr));
+            expect (hev_socks5_server_connect (self, &addr), 0);
             assert (!!IN6_IS_ADDR_UNSPECIFIED (&addr.sin6_addr) == unspecified);
+            wait_for_input (listener);
             accepted = accept (listener, NULL, NULL);
-            assert (accepted >= 0);
+            expect (accepted >= 0, 1);
             transfer (self->fds[0], accepted);
             check ((Row[]){ { name, 23, 17 }, { NULL } },
                    strcmp (name, "::1") ? 1 : 2);
@@ -162,7 +180,7 @@ test_sockets (HevSocks5 *base)
     int udp[2];
 
     wm_begin_session ();
-    assert (!socketpair (AF_UNIX, SOCK_STREAM, 0, pair));
+    expect (socketpair (AF_UNIX, SOCK_STREAM, 0, pair), 0);
     base->fd = pair[0];
     base->io_peers[0] =
         wm_peer (base->io_worker, (struct sockaddr *)&client, sizeof (client));
@@ -171,7 +189,7 @@ test_sockets (HevSocks5 *base)
     for (int i = 0; i < 2; i++)
         udp[i] = open_socket (SOCK_DGRAM, "::1", &addr[i]);
     for (int i = 0; i < 2; i++)
-        assert (!connect (udp[i], (struct sockaddr *)&addr[!i], len));
+        expect (connect (udp[i], (struct sockaddr *)&addr[!i], len), 0);
     base->io_peers[1] = NULL;
     lookup_fails = 1;
     transfer (udp[0], udp[1]);
@@ -179,7 +197,7 @@ test_sockets (HevSocks5 *base)
     lookups = 0;
     transfer (udp[0], udp[1]);
     transfer (udp[0], udp[1]);
-    assert (lookups == 1);
+    expect (lookups, 1);
     check ((Row[]){ { "10.0.0.9", 23, 17 },
                     { "Unattributed", 23, 17 },
                     { "::1", 46, 34 },
@@ -190,14 +208,16 @@ test_sockets (HevSocks5 *base)
 
     udp[0] = open_socket (SOCK_DGRAM, "::1", &addr[0]);
     udp[1] = hev_socks5_socket (SOCK_DGRAM);
-    assert (udp[1] >= 0);
-    assert (hev_task_io_socket_sendto (udp[1], data, 9, 0,
+    expect (udp[1] >= 0, 1);
+    expect (hev_task_io_socket_sendto (udp[1], data, 9, 0,
                                        (struct sockaddr *)&addr[0], len, NULL,
-                                       NULL) == 9);
-    assert (hev_task_io_socket_recvfrom (udp[0], data, 4, 0,
+                                       NULL),
+            9);
+    expect (hev_task_io_socket_recvfrom (udp[0], data, 4, 0,
                                          (struct sockaddr *)&from, &len, NULL,
-                                         NULL) == 4);
-    assert (lookups == 1);
+                                         NULL),
+            4);
+    expect (lookups, 1);
     check ((Row[]){ { "10.0.0.9", 23, 17 },
                     { "Unattributed", 23, 17 },
                     { "::1", 55, 38 },
@@ -225,12 +245,17 @@ test_drain (HevSocks5 *base)
         int other = open_socket (SOCK_DGRAM, names[i], &sender);
 
         relay.sin6_addr = sender.sin6_addr;
-        assert (sendto (other, "abc", 3, 0, (struct sockaddr *)&relay, len) ==
-                3);
+        expect (sendto (other, "abc", 3, 0, (struct sockaddr *)&relay, len), 3);
         close_socket (other);
+        wait_for_input (fd);
     }
-    assert (!connect (fd, (struct sockaddr *)&sender, len));
-    hev_socks5_server_udp_drain (fd);
+    expect (connect (fd, (struct sockaddr *)&sender, len), 0);
+    /* The second one can still arrive, it comes from the connected address. */
+    for (int i = 0; i < 5000 && wm_try_snapshot (NULL, NULL, NULL, NULL) < 3;
+         i++) {
+        hev_socks5_server_udp_drain (fd);
+        usleep (1000);
+    }
     check (
         (Row[]){ { "::1", 0, 1 }, { "127.0.0.1", 0, 1 }, { "Unattributed" } },
         3);
@@ -276,7 +301,7 @@ test_segments (WmWorker *worker, const char *ip, const char *name)
     int supported;
 
     supported = !setsockopt (fd, SOL_UDP, UDP_SEGMENT, &none, sizeof (none));
-    assert (!connect (fd, (struct sockaddr *)&addr, sizeof (addr)));
+    expect (connect (fd, (struct sockaddr *)&addr, sizeof (addr)), 0);
     self->fds[1] = fd;
     base->type = HEV_SOCKS5_TYPE_UDP_IN_UDP;
     base->udp_associated = 1;
@@ -295,14 +320,15 @@ test_segments (WmWorker *worker, const char *ip, const char *name)
             sent += 10 + msgv[k].len;
         }
         accepted = segmented = 0;
-        assert (hev_socks5_udp_sendmmsg (HEV_SOCKS5_UDP (self), msgv, count) ==
+        expect (hev_socks5_udp_sendmmsg (HEV_SOCKS5_UDP (self), msgv, count),
                 count);
-        for (int k = 0; k < count; k++)
-            assert (recv (client, data, sizeof (data), 0) ==
-                    10 + (ssize_t)msgv[k].len);
-        assert (accepted == sent);
-        assert (!segmented == !(supported && count > 1 && !cases[i].growth &&
-                                cases[i].size < 2000));
+        for (int k = 0; k < count; k++) {
+            wait_for_input (client);
+            expect (recv (client, data, sizeof (data), 0), 10 + msgv[k].len);
+        }
+        expect (accepted, sent);
+        expect (segmented > 0, supported && count > 1 && !cases[i].growth &&
+                                   cases[i].size < 2000);
         check ((Row[]){ { name, sent, 0 }, { NULL } }, 2);
     }
     printf ("segmented sends to %s: %s\n", name,

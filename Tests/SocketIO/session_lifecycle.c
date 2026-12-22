@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include "expect.h"
 #include "hev-main.h"
 #include "worker_meter.h"
 
@@ -46,17 +47,18 @@ check (uint64_t received, uint64_t sent, const char *address)
     uint64_t total[2];
     ptrdiff_t count = hev_socks5_server_endpoint_try_rows (rows, 4);
 
-    assert (hev_socks5_server_endpoint_generation () == generation);
-    assert (!hev_socks5_server_endpoint_try_stats (&total[0], &total[1]));
-    assert (total[0] == received && total[1] == sent);
-    assert (count == (address ? 2 : 1));
+    expect (hev_socks5_server_endpoint_generation (), generation);
+    expect (hev_socks5_server_endpoint_try_stats (&total[0], &total[1]), 0);
+    expect (total[0], received);
+    expect (total[1], sent);
+    expect (count, address ? 2 : 1);
     for (int i = 0; i < count; i++) {
         int known = rows[i].id != 0;
 
-        assert (rows[i].received == (known ? received : 0));
-        assert (rows[i].sent == (known ? sent : 0));
-        assert (!strcmp (rows[i].address, known ? address : "Unattributed"));
-        assert (!rows[i].order == !known);
+        expect (rows[i].received, known ? received : 0);
+        expect (rows[i].sent, known ? sent : 0);
+        expect_text (rows[i].address, known ? address : "Unattributed");
+        expect (rows[i].order > 0, known);
     }
 }
 
@@ -85,7 +87,7 @@ serve (int workers, unsigned port)
 static void *
 serve_thread (void *workers)
 {
-    assert (serve (*(int *)workers, 0) == 0);
+    expect (serve (*(int *)workers, 0), 0);
     return NULL;
 }
 
@@ -97,7 +99,7 @@ run (int workers)
     atomic_store (&workers_started, 0);
     assert (!pthread_create (&thread, NULL, serve_thread, &workers));
     wait_for_workers (workers);
-    assert (atomic_load (&workers_started) == workers);
+    expect (atomic_load (&workers_started), workers);
     check (0, 0, NULL);
     record ("192.0.2.11", 17, 19);
     check (17, 19, "192.0.2.11");
@@ -115,9 +117,9 @@ main (void)
     int occupied = socket (AF_INET, SOCK_STREAM, 0);
 
     alarm (60);
-    assert (!bind (occupied, (struct sockaddr *)&address, length));
-    assert (!listen (occupied, 1));
-    assert (!getsockname (occupied, (struct sockaddr *)&address, &length));
+    expect (bind (occupied, (struct sockaddr *)&address, length), 0);
+    expect (listen (occupied, 1), 0);
+    expect (getsockname (occupied, (struct sockaddr *)&address, &length), 0);
 
     writer = hev_socks5_server_io_writer_new ();
     generation = hev_socks5_server_endpoint_generation ();
@@ -130,16 +132,16 @@ main (void)
 
         /* The port is in use, a counter cannot be allocated, or the stop came
          * first: the statistics of the last run stay. */
-        assert (serve (4, ntohs (address.sin_port)) < 0);
+        expect (serve (4, ntohs (address.sin_port)) < 0, 1);
         check (17, 19, last);
         for (int failing = 0; failing < 4; failing++) {
             meters_left = failing;
-            assert (serve (4, 0) < 0);
+            expect (serve (4, 0) < 0, 1);
             meters_left = -1;
             check (17, 19, last);
         }
         hev_socks5_server_quit ();
-        assert (serve (1, 0) == 0);
+        expect (serve (1, 0), 0);
         check (17, 19, last);
 
         run (round % 2 ? 1 : 4);

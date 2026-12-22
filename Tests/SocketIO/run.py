@@ -14,6 +14,8 @@ import sys
 from loopback import prepared_loopback
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from udp_client import free_port
 FOLDERS = ('src', 'src/misc', 'src/core/src', 'src/core/include', 'third-part/yaml/include',
            'third-part/hev-task-system/include', 'third-part/hev-task-system/src')
 LIBRARIES = ('bin/libhev-socks5-server.a', 'third-part/yaml/bin/libyaml.a',
@@ -51,7 +53,7 @@ def main(core, mode, out):
 
     run(sys.executable, HERE / 'loopback_check.py')
     test('counters', variants=('address', 'thread'))
-    test('counters', variants=('optimized',), arguments=((), ('timing',)))
+    test('counters', variants=('optimized',), arguments=((), ('cost',)))
     test('socket_observer')
     test('socket_observer', '-DFORCE_FALLBACK')
     test('stream_matrix', *(['-DENABLE_IO_SPLICE_SYSCALL'] if mode == 'splice' else []))
@@ -62,7 +64,7 @@ def main(core, mode, out):
     host = compiled('meter_host', '-O2', HERE / 'ready_worker.c')
     with prepared_loopback():
         if sys.platform == 'linux':
-            clients = [(workers, family) for workers in (1, 4, 8) for family in (4, 6)]
+            clients = [(workers, family, free_port()) for workers in (1, 4, 8) for family in (4, 6)]
             test('accept_reset', variants=('optimized',), arguments=clients)
         run(sys.executable, HERE / 'integration.py', '--host', host, '--out', out / 'network', limit=300)
         run(sys.executable, HERE / 'restart.py', '--host', host, '--out', out / 'restart')

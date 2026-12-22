@@ -7,7 +7,7 @@ before all others but sends its first byte last.
 import argparse
 from pathlib import Path
 
-from integration import Host
+from integration import Host, same
 
 CLIENTS = ('127.0.0.2', '127.0.0.3', '127.0.0.4', '::1')
 
@@ -17,18 +17,17 @@ def main(binary, out, cycles):
     try:
         generation = int(host.command('generation')[1])
         for cycle in range(cycles):
-            assert host.snapshot() == ({}, [0, 0]), cycle
+            same(host.snapshot(), ({}, [0, 0]), f'cycle {cycle} before the first byte')
             order = CLIENTS[::-1] if cycle % 2 else CLIENTS
             with host.open(order[-1]) as last:
                 for source in order[:-1]:
                     host.control(source).close()
                 host.negotiate(last, order[-1])
                 host.check(f'cycle {cycle}')
-                shown = tuple(host.snapshot()[0])
-                assert shown == order, f'cycle {cycle}: {shown}, expected {order}'
-            assert host.command('restart') == ['READY']
+                same(tuple(host.snapshot()[0]), order, f'order in cycle {cycle}')
+            same(host.command('restart'), ['READY'], f'restart after cycle {cycle}')
             host.reset()
-            assert host.command('generation') == ['GENERATION', str(generation + cycle + 1)]
+            same(host.command('generation'), ['GENERATION', str(generation + cycle + 1)], 'number of the run')
     finally:
         host.close()
     print(f'PASS restart: {cycles} runs with 4 workers')

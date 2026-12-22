@@ -8,52 +8,32 @@ from pathlib import Path
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from udp_client import LIMIT, PLAIN, datagram, decode, encode, exact, frame, free_port, pattern
 
 
 def family(ip):
     return socket.AF_INET6 if ':' in ip else socket.AF_INET
 
 
-def udp_socket(ip):
-    """A bound socket that can hold the largest datagram of the test."""
-    result = socket.socket(family(ip), socket.SOCK_DGRAM)
-    for option, size in ((socket.SO_SNDBUF, 256 * 1024), (socket.SO_RCVBUF, 512 * 1024)):
-        result.setsockopt(socket.SOL_SOCKET, option, size)
-        assert result.getsockopt(socket.SOL_SOCKET, option) >= 65536, 'The host limits UDP buffers'
-    result.settimeout(2)
-    result.bind((ip, 0))
-    return result
+def show(value):
+    return f'{len(value)} bytes {value[:32]}' if isinstance(value, bytes) else value
 
 
-def exact(connection, size):
-    data = b''
-    while len(data) < size:
-        part = connection.recv(size - len(data))
-        if not part:
-            raise RuntimeError(f'{len(data)} of {size} bytes')
-        data += part
-    return data
-
-
-def addr(ip, port, domain=False):
-    if domain:
-        return b'\x03' + bytes([len(ip)]) + ip.encode() + struct.pack('!H', port)
-    return (b'\x04' if ':' in ip else b'\x01') + socket.inet_pton(family(ip), ip) + struct.pack('!H', port)
+def same(found, expected, name):
+    assert found == expected, f'{name}: {show(found)}, expected {show(expected)}'
 
 
 def reply(connection):
     """The address, port and size of a positive SOCKS reply."""
     head = exact(connection, 4)
-    assert head[:3] == b'\x05\x00\x00', head
-    data = exact(connection, 6 if head[3] == 1 else 18)
-    ip = socket.inet_ntop(socket.AF_INET if head[3] == 1 else socket.AF_INET6, data[:-2])
-    return ip, int.from_bytes(data[-2:], 'big'), 4 + len(data)
-
-
-def pattern(size):
-    return bytes((i * 31 + 7) & 255 for i in range(size))
+    same(head[:3], b'\5\0\0', 'reply')
+    data = head[3:] + exact(connection, 6 if head[3] == 1 else 18)
+    return *decode(data)[0], 3 + len(data)
 
 
 def answer(data):
@@ -65,10 +45,7 @@ class Host:
 
     def __init__(self, binary, out, workers=4, auth=False, udp_listen=None):
         out.mkdir(parents=True, exist_ok=True)
-        with socket.socket(socket.AF_INET6) as probe:
-            probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-            probe.bind(('::', 0))
-            self.port = probe.getsockname()[1]
+        self.port = free_port()
         config = out / 'config.yml'
         config.write_text(f"main:\n  workers: {workers}\n  listen-address: '::'\n  port: {self.port}\n"
                           "  udp-port: 0\n  bind-address-v4: ''\n  bind-address-v6: ''\n"
@@ -76,10 +53,9 @@ class Host:
                           + ('auth:\n  username: user\n  password: secret\n' if auth else ''))
         self.auth = auth
         self.checks = 0
-        self.log = (out / 'server.log').open('w')
         self.process = subprocess.Popen([binary, config, str(workers)], stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1)
-        assert self.process.stdout.readline() == 'READY\n'
+                                        stdout=subprocess.PIPE, text=True, bufsize=1)
+        same(self.process.stdout.readline(), 'READY\n', 'start of the server')
         self.reset()
 
     def reset(self):
@@ -108,7 +84,7 @@ class Host:
 
     def check(self, label):
         expected = {ip: values for ip, values in self.rows.items() if any(values)}
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + LIMIT
         while (actual := self.snapshot()) != (expected, self.total):
             if time.monotonic() > deadline:
                 raise AssertionError(f'{label}: {actual}, expected {(expected, self.total)}')
@@ -117,7 +93,7 @@ class Host:
 
     def open(self, source):
         client = socket.socket(family(source))
-        client.settimeout(2)
+        client.settimeout(LIMIT)
         client.bind((source, 0))
         client.connect(('::1' if ':' in source else '127.0.0.1', self.port))
         return client
@@ -125,13 +101,13 @@ class Host:
     def negotiate(self, client, source):
         if self.auth:
             client.sendall(b'\x05\x01\x02')
-            assert exact(client, 2) == b'\x05\x02'
+            same(exact(client, 2), b'\x05\x02', 'chosen method')
             client.sendall(b'\x01\x04user\x06secret')
-            assert exact(client, 2) == b'\x01\x00'
+            same(exact(client, 2), b'\x01\x00', 'login')
             self.add(source, 4, 16)
         else:
             client.sendall(b'\x05\x01\x00')
-            assert exact(client, 2) == b'\x05\x00'
+            same(exact(client, 2), b'\x05\x00', 'chosen method')
             self.add(source, 2, 3)
 
     def control(self, source):
@@ -142,7 +118,7 @@ class Host:
 
     def connect(self, source, ip, port, command=1, domain=False):
         client = self.control(source)
-        request = bytes([5, command, 0]) + addr(ip, port, domain)
+        request = bytes([5, command, 0]) + encode(ip, port, domain)
         client.sendall(request)
         relay = reply(client)
         self.add(source, relay[2], len(request))
@@ -159,8 +135,7 @@ class Host:
                 raise
         self.process.stdin.close()
         self.process.stdout.close()
-        self.log.close()
-        assert self.process.returncode == 0, self.process.returncode
+        same(self.process.returncode, 0, 'exit code of the server')
 
 
 class Echo:
@@ -168,7 +143,7 @@ class Echo:
 
     def __init__(self, ip, udp=False):
         self.ip = ip
-        self.socket = udp_socket(ip) if udp else socket.create_server((ip, 0), family=family(ip))
+        self.socket = datagram(ip) if udp else socket.create_server((ip, 0), family=family(ip))
         self.socket.settimeout(.1)
         self.port = self.socket.getsockname()[1]
         self.running = True
@@ -193,7 +168,7 @@ class Echo:
     def stream(self):
         connection, _ = self.socket.accept()
         with connection:
-            connection.settimeout(3)
+            connection.settimeout(LIMIT)
             data = exact(connection, int.from_bytes(exact(connection, 4), 'big'))
             connection.sendall(answer(data))
             connection.shutdown(socket.SHUT_WR)
@@ -213,10 +188,10 @@ class Echo:
 
 def exchange(host, client, relay, source, service, data):
     """One datagram through the relay and its answer, with their SOCKS headers."""
-    packet = b'\x00\x00\x00' + addr(service.ip, service.port) + data
+    packet = PLAIN + encode(service.ip, service.port) + data
     client.sendto(packet, relay[:2])
     response, _ = client.recvfrom(65536)
-    assert response[10 if response[3] == 1 else 22:] == answer(data)
+    same(response[10 if response[3] == 1 else 22:], answer(data), f'answer to {source}')
     host.add(source, len(response), len(packet))
     host.add(service.ip, len(data), len(data) + 3)
 
@@ -228,8 +203,8 @@ def tcp_streams(host, source, ip):
             with host.connect(source, ip, service.port, domain=':' not in ip)[0] as client:
                 client.sendall(struct.pack('!I', size) + data)
                 client.shutdown(socket.SHUT_WR)
-                assert exact(client, size + 3) == answer(data)
-                assert not client.recv(1)
+                same(exact(client, size + 3), answer(data), f'answer to {source}')
+                same(client.recv(1), b'', 'after the answer')
             host.add(source, size + 3, size + 4)
             host.add(ip, size + 4, size + 3)
             host.check(f'TCP {source} to {ip}, {size} bytes')
@@ -244,16 +219,16 @@ def both_roles(host, a, b):
             host.check(f'{a} connected to {b}')
             before = host.snapshot()
             client.sendall(b'A' * 1000)
-            assert exact(service, 1000) == b'A' * 1000
+            same(exact(service, 1000), b'A' * 1000, f'data for {b}')
             service.sendall(b'B' * 200)
-            assert exact(client, 200) == b'B' * 200
+            same(exact(client, 200), b'B' * 200, f'data for {a}')
             host.add(a, 200, 1000)
             host.add(b, 1000, 200)
             host.check(f'data between {a} and {b}')
             after = host.snapshot()
     for name, index, difference in ((a, 0, [200, 1000]), (b, 0, [1000, 200]), ('total', 1, [1200, 1200])):
         old, new = (point[index] if index else point[index][name] for point in (before, after))
-        assert [y - x for x, y in zip(old, new)] == difference, (name, old, new)
+        same([y - x for x, y in zip(old, new)], difference, f'growth of {name}')
 
 
 def idle_stream(host, source, ip):
@@ -265,23 +240,23 @@ def idle_stream(host, source, ip):
             for pause in (0, 1.3, 1.3):
                 time.sleep(pause)
                 client.sendall(b'request')
-                assert exact(service, 7) == b'request'
+                same(exact(service, 7), b'request', f'request after {pause} s')
                 service.sendall(b'longer answer')
-                assert exact(client, 13) == b'longer answer'
+                same(exact(client, 13), b'longer answer', f'answer after {pause} s')
                 host.add(source, 13, 7)
                 host.add(ip, 7, 13)
                 host.check(f'TCP {source} to {ip} after {pause} s')
 
 
 def udp_datagrams(host, source, ip):
-    with Echo(ip, udp=True) as service, udp_socket(source) as client:
+    with Echo(ip, udp=True) as service, datagram(source) as client:
         control, relay = host.connect(source, '::' if ':' in source else '0.0.0.0', 0, command=3)
         with control:
             for size in (0, 1, 64, 1499, 1500, 1501, 2000, 48001, 64000):
                 exchange(host, client, relay, source, service, pattern(size))
                 host.check(f'UDP {source} to {ip}, {size} bytes')
             # The server reads what it rejects, and what a client writes to the control connection.
-            rejected = b'\x00\x00\x01' + addr(ip, service.port) + b'fragment'
+            rejected = b'\x00\x00\x01' + encode(ip, service.port) + b'fragment'
             client.sendto(rejected, relay[:2])
             host.add(source, 0, len(rejected))
             host.check(f'rejected datagram of {source}')
@@ -298,12 +273,11 @@ def udp_over_tcp(host, source, ip):
         with client:
             for size in (0, 64, 2001):
                 data = pattern(size)
-                target = addr(ip, service.port)
-                frame = struct.pack('!HB', size, 3 + len(target)) + target + data
-                client.sendall(frame)
+                request = frame(encode(ip, service.port), data)
+                client.sendall(request)
                 length, header = struct.unpack('!HB', exact(client, 3))
-                assert exact(client, header - 3 + length)[header - 3:] == answer(data)
-                host.add(source, header + length, len(frame))
+                same(exact(client, header - 3 + length)[header - 3:], answer(data), f'answer to {source}')
+                host.add(source, header + length, len(request))
                 host.add(ip, size, size + 3)
                 host.check(f'UDP over TCP, {size} bytes')
             incomplete = b'\x00\x0a\x0a\x01\x7f'
@@ -317,16 +291,16 @@ def rejected_negotiation(host, source):
     """Only the version and the method count are read before the refusal."""
     with host.open(source) as client:
         client.sendall(b'\x04\x01extra')
-        assert exact(client, 2) == b'\x05\xff'
+        same(exact(client, 2), b'\x05\xff', 'chosen method')
     host.add(source, 2, 2)
     host.check('rejected negotiation')
 
 
 def direct_traffic(host, source, ip):
-    with Echo(ip) as service, socket.create_connection((ip, service.port), 2, (source, 0)) as client:
+    with Echo(ip) as service, socket.create_connection((ip, service.port), LIMIT, (source, 0)) as client:
         client.sendall(b'\x00\x00\x00\x03abc')
         client.shutdown(socket.SHUT_WR)
-        assert exact(client, 6) == answer(b'abc')
+        same(exact(client, 6), answer(b'abc'), 'direct answer')
     host.check('traffic outside the server')
 
 
@@ -334,7 +308,7 @@ def fixed_udp_peer(host):
     """The UDP peer may have another address than the control connection."""
     with Echo('127.0.0.4', udp=True) as service:
         for peer in ('127.0.0.3', '::1'):
-            with udp_socket(peer) as client:
+            with datagram(peer) as client:
                 control, relay = host.connect('127.0.0.2', peer, client.getsockname()[1], command=3)
                 with control:
                     exchange(host, client, relay, peer, service, b'other address')

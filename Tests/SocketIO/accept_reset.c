@@ -1,6 +1,7 @@
 /* Linux only: a client that resets its connection between accept and the start
  * of the session. The OS has forgotten the peer by then but still delivers the
- * bytes, which belong to the address that accept returned. */
+ * bytes, which belong to the address that accept returned.
+ * usage: accept_reset WORKERS 4|6 PORT */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <arpa/inet.h>
@@ -12,6 +13,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include "expect.h"
 #include "hev-main.h"
 #include "hev-socks5-session.h"
 
@@ -40,22 +42,10 @@ static char config[256];
 static void *
 serve (void *unused)
 {
-    assert (hev_socks5_server_main_from_str ((unsigned char *)config,
-                                             strlen (config)) == 0);
+    expect (hev_socks5_server_main_from_str ((unsigned char *)config,
+                                             strlen (config)),
+            0);
     return NULL;
-}
-
-static int
-free_port (void)
-{
-    struct sockaddr_in6 addr = { .sin6_family = AF_INET6 };
-    socklen_t length = sizeof (addr);
-    int fd = socket (AF_INET6, SOCK_STREAM, 0);
-
-    assert (fd >= 0 && !bind (fd, (struct sockaddr *)&addr, length));
-    assert (!getsockname (fd, (struct sockaddr *)&addr, &length));
-    close (fd);
-    return ntohs (addr.sin6_port);
 }
 
 static int
@@ -65,13 +55,14 @@ connect_client (const char *local, const char *server, int port)
     int fd = socket (AF_INET6, SOCK_STREAM, 0);
     int zero = 0;
 
-    assert (fd >= 0);
-    assert (!setsockopt (fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof (zero)));
+    expect (fd >= 0, 1);
+    expect (setsockopt (fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof (zero)),
+            0);
     assert (inet_pton (AF_INET6, local, &addr.sin6_addr) == 1);
-    assert (!bind (fd, (struct sockaddr *)&addr, sizeof (addr)));
+    expect (bind (fd, (struct sockaddr *)&addr, sizeof (addr)), 0);
     assert (inet_pton (AF_INET6, server, &addr.sin6_addr) == 1);
     addr.sin6_port = htons (port);
-    assert (!connect (fd, (struct sockaddr *)&addr, sizeof (addr)));
+    expect (connect (fd, (struct sockaddr *)&addr, sizeof (addr)), 0);
     return fd;
 }
 
@@ -92,7 +83,7 @@ main (int argc, char **argv)
     const char *local = ipv6 ? "::1" : "::ffff:127.0.0.2";
     struct linger linger = { .l_onoff = 1 };
     HevSocks5EndpointStats rows[4];
-    int client, port = free_port ();
+    int client, port = atoi (argv[3]);
     pthread_t thread;
     ptrdiff_t count;
 
@@ -104,22 +95,25 @@ main (int argc, char **argv)
     assert (!pthread_create (&thread, NULL, serve, NULL));
     wait_for_workers (atoi (argv[1]));
     client = connect_client (local, ipv6 ? "::1" : "::ffff:127.0.0.1", port);
-    assert (send (client, "\x05\x01\x00", 3, 0) == 3);
-    assert (
-        !setsockopt (client, SOL_SOCKET, SO_LINGER, &linger, sizeof (linger)));
+    expect (send (client, "\x05\x01\x00", 3, 0), 3);
+    expect (setsockopt (client, SOL_SOCKET, SO_LINGER, &linger, sizeof (linger)),
+            0);
     close (client);
     while (sent_total () != 3)
         usleep (1000);
     hev_socks5_server_quit ();
     assert (!pthread_join (thread, NULL));
 
-    assert (atomic_load (&resets) == 1 && sent_total () == 3);
+    expect (atomic_load (&resets), 1);
+    expect (sent_total (), 3);
     count = hev_socks5_server_endpoint_try_rows (rows, 4);
-    assert (count == 2);
+    expect (count, 2);
     for (int i = 0; i < 2; i++) {
-        assert (rows[i].sent == (rows[i].id ? 3 : 0) && !rows[i].received);
-        if (rows[i].id)
-            assert (!strcmp (rows[i].address, ipv6 ? "::1" : "127.0.0.2"));
+        const char *peer = ipv6 ? "::1" : "127.0.0.2";
+
+        expect (rows[i].received, 0);
+        expect (rows[i].sent, rows[i].id ? 3 : 0);
+        expect_text (rows[i].address, rows[i].id ? peer : "Unattributed");
     }
     printf ("PASS accept reset: workers %s, IPv%s\n", argv[1], argv[2]);
     return 0;
