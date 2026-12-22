@@ -1,18 +1,12 @@
 {
   "branch": "feature/settings-persistence",
-  "frozen_source": "a8e76af5b8250d95412b30a4c1ef9d2fef4a7137",
+  "parents": {
+    "feature/server-control": "3e9327e49f847476f026b88ebe47166558e8ad04"
+  },
+  "frozen_source": "8142feb727214595dece705a768e756da6686262",
   "owned_documents": [
     "README.md",
     "docs/features/settings-persistence.md"
   ],
-  "parents": {
-    "feature/server-control": "d924a80077494f1f765b07003879447daab29b5c"
-  },
-  "readme_mirror": "docs/features/settings-persistence.md",
-  "validation_files": {
-    "Build/check.py": "2db903fee6cf54496dbd805e8be30e6d0c9e6f91",
-    "Build/check_documentation.py": "73f890ee7192c0d3e6c6e13f8cd02bb463cae2e5",
-    "Build/check_ownership.py": "493798c9f3f4bead9277e05f5565184a029d36d0",
-    "Tests/documentation_contract.py": "f1490e1e3258f050c1489522beb0d4080a41ba30"
-  }
+  "readme_mirror": "docs/features/settings-persistence.md"
 }
