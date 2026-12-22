@@ -281,7 +281,7 @@ test_segments (WmWorker *worker, const char *ip, const char *name)
     base->type = HEV_SOCKS5_TYPE_UDP_IN_UDP;
     base->udp_associated = 1;
     base->io_worker = worker;
-    hev_meter_run (base);
+    hev_socks5_meter_run (base);
     for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++) {
         int count = cases[i].count;
         HevSocks5UDPMsg msgv[65];
@@ -325,7 +325,7 @@ run (void *data)
     base->timeout = -1;
     base->io_worker = wm_worker_new ();
     assert (base->io_worker);
-    hev_meter_run (base);
+    hev_socks5_meter_run (base);
     test_connect (base);
     test_sockets (base);
     test_drain (base);
