@@ -167,7 +167,6 @@
 			files = (
 				D30F96652C18058E002DB6BF /* Preview Assets.xcassets in Resources */,
 				D30F96622C18058E002DB6BF /* Assets.xcassets in Resources */,
-
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
