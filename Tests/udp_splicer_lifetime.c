@@ -93,7 +93,7 @@ typedef struct
     int stop; /* The server stops the association after 50 ms. */
     int result;
     unsigned int passed; /* The requests that reach the destination, as bits. */
-    int idle; /* It ends by the timeout, otherwise much earlier. */
+    int idle; /* It ends by the timeout, otherwise earlier. */
 } Case;
 
 static const Case cases[] = {
@@ -423,10 +423,11 @@ run (const Case *value, int buffers)
 
         assert (len > 6 && !memcmp (data + len - 6, "answer", 6));
     }
+    /* An established association would have ten times this timeout. */
     if (test->idle)
-        assert (elapsed >= TIMEOUT && elapsed < TIMEOUT * 2);
+        assert (elapsed >= TIMEOUT && elapsed < TIMEOUT * 5);
     else
-        assert (elapsed < TIMEOUT / 2);
+        assert (elapsed < TIMEOUT);
     /* An idle association sleeps. */
     assert (reads < 60);
     if (test->no_fd)

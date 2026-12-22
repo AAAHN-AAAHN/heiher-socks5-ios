@@ -161,6 +161,13 @@ def ended(control, limit):
     return time.monotonic() - started
 
 
+def finish(control):
+    """End an association and wait until the server has closed its sockets. The control connection is the last one."""
+    with contextlib.suppress(OSError):  # It may have ended before.
+        control.shutdown(socket.SHUT_WR)
+        assert ended(control, LIMIT) is not None, 'The association does not end with its control connection'
+
+
 class Server:
     """A server process with the configuration that the application writes for its default values."""
 
@@ -207,9 +214,8 @@ class Server:
             assert relay[0] == (self.main['udp-listen-address'] or host) and relay[1], f'Wrong relay {relay}'
             udp.connect((host, relay[1]))
             yield control, udp
-        if self.main['udp-port']:
-            # The next association shares the port, which this one holds until the server notices its end.
-            time.sleep(.1)
+            if self.main['udp-port']:
+                finish(control)  # The next association shares the port, which this one holds until its end.
 
     @contextlib.contextmanager
     def stopped(self):

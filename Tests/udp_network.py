@@ -7,8 +7,8 @@ import socket
 import struct
 import time
 
-from udp_client import (PLAIN, Server, accepted, answer, arrival, datagram, encode, ended, expect, extra, frame,
-                        framed_answer, largest, pattern, roundtrip)
+from udp_client import (PLAIN, Server, accepted, answer, arrival, datagram, encode, ended, expect, extra, finish,
+                        frame, framed_answer, largest, pattern, roundtrip)
 
 IPV4, IPV6 = HOSTS = '127.0.0.1', '::1'
 PREFIXES = [b'\0\0\1', b'\0\0\x82', b'\0\0\xff', b'\1\0\0', b'\0\1\0', b'\xff\xff\xff']
@@ -169,6 +169,9 @@ def closed_client(server, host):
             time.sleep(.05)
             udp = sockets.enter_context(datagram(host, port))
             udp.connect(peer)
+            destination.sendto(b'open', relay)
+            while not arrival(udp, 'The first answer to the open port')[0].endswith(b'open'):
+                pass  # A busy server sends the last ones for the closed port only now.
             roundtrip(udp, destination, b'after')
 
 
@@ -196,9 +199,7 @@ def isolation(server, known):
             destination.sendto(*arrival(destination, f'Request {index + 1} of {len(items)}'))
         for index, (_, udp) in enumerate(items):
             answer(udp, destination, pattern(64, index))
-        for used in items[0]:
-            used.close()
-        time.sleep(.1)
+        finish(items[0][0])
         for _, udp in items[1:]:
             roundtrip(udp, destination, pattern(1200))
 
@@ -208,10 +209,8 @@ def shared_port(server, host):
     with datagram(host) as destination, contextlib.ExitStack() as associations:
         items = [associations.enter_context(server.associate(host)) for _ in range(3)]
         assert {udp.getpeername()[1] for _, udp in items} == {server.port}, 'Not the fixed port'
-        for item in items[:2]:
-            for used in item:
-                used.close()
-        time.sleep(.1)
+        for control, _ in items[:2]:
+            finish(control)
         roundtrip(items[2][1], destination, b'alone')
 
 
