@@ -207,8 +207,11 @@ final class SettingsStore: @MainActor ObservableObject {
         let target = fileURL, source = storage, legacy = legacy
         io.async { [self] in
             let result = Result { () throws -> Loaded in
-                do { return Loaded(value: try AppSettings.decoded(source.read(target)), migrated: false) }
-                catch let error as CocoaError where Self.missing(error) {
+                do {
+                    let value = try AppSettings.decoded(source.read(target))
+                    Self.removeBackups(beside: target)
+                    return Loaded(value: value, migrated: false)
+                } catch let error as CocoaError where Self.missing(error) {
                     return Loaded(value: legacy.migrated(), migrated: true)
                 }
             }
@@ -396,6 +399,15 @@ final class SettingsStore: @MainActor ObservableObject {
             throw error
         }
         return Prepared(value: next, backup: backup)
+    }
+
+    /// An import that was interrupted by the end of the app leaves a copy of the former settings.
+    private nonisolated static func removeBackups(beside target: URL) {
+        let folder = target.deletingLastPathComponent()
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        where name.hasPrefix(".settings-") && name.hasSuffix(".backup") {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
     }
 
     private nonisolated static func rollback(_ backup: URL?, target: URL) throws {
