@@ -1,12 +1,9 @@
 {
-  "features": [],
   "name": "baseline",
   "patches": [],
-  "sources": {
-    ".": "d23aaad702eb532ddb7c03be4598ed6f79cb79c1",
-    "src/core": "b43fa857fb39c854da01d13bc55eded66b4f4a3b",
-    "third-part/hev-task-system": "ded55c412b3951bc7decb5cb3b9135701e762998",
-    "third-part/yaml": "0c82efd10dc67b9e7f159d2c7f5d1dc3c1b5bc11"
-  },
-  "upstream_app": "180012e8b9dbaa2002a68ebd2c75bccebcfb789c"
+  "owns": ["Build/", "Tests/", ".github/", ".gitignore", "HevSocks5Server.xcframework/"],
+  "checks": [
+    {"name": "tcp-smoke", "stage": "native", "command": ["python3", "Tests/tcp_smoke.py", "{core}/bin/hev-socks5-server"]}
+  ],
+  "ui": []
 }

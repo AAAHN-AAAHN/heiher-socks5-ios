@@ -1,48 +1,112 @@
-name: Verify and build declared SOCKS5 features
+name: Verify and build
 on:
   push:
-    branches: [main, feature/udp-compat, feature/traffic-statistics, feature/background, feature/server-control, feature/settings-persistence, feature/app-icon, release/integrated]
+    branches: [main, 'feature/**', 'release/**']
   workflow_dispatch:
-  workflow_call:
     inputs:
-      ref:
-        required: true
-        type: string
+      ipa:
+        description: Package the unsigned IPA after every check has passed
+        type: boolean
+        default: false
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  verify:
+  checks:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, xcode-27]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Install upstream formatter
-        shell: bash
+      - name: Require the current head of every parent branch
+        if: github.event_name == 'push'
+        run: python3 Build/check.py current
+      - name: Install the upstream C formatter
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -qq
             sudo apt-get install -y clang-format-18
           else
             brew install llvm@18
-            mkdir -p "$HOME/.local/bin"
-            ln -sf "$(brew --prefix llvm@18)/bin/clang-format" "$HOME/.local/bin/clang-format-18"
-            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+            mkdir -p "$RUNNER_TEMP/formatter"
+            ln -s "$(brew --prefix llvm@18)/bin/clang-format" "$RUNNER_TEMP/formatter/clang-format-18"
+            echo "$RUNNER_TEMP/formatter" >> "$GITHUB_PATH"
           fi
-      - name: Validate source, test native code, and archive iOS on macOS
-        id: build
-        shell: bash
-        run: bash Build/build.sh
+      - run: bash Build/build.sh checks
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: ${{ always() && steps.build.outputs.artifact_path != '' }}
+        if: always()
         with:
-          name: Socks5-${{ steps.build.outputs.composition }}-${{ runner.os }}
-          path: ${{ steps.build.outputs.artifact_path }}
-          retention-days: 30
+          name: checks-${{ matrix.os }}
+          path: artifacts/
+
+  product:
+    runs-on: xcode-27
+    timeout-minutes: 35
+    outputs:
+      ui: ${{ steps.ui.outputs.names }}
+    steps:
+      - *checkout
+      - run: bash Build/build.sh product
+      - name: Keep the framework and the archived app with their permissions
+        run: tar -czf product.tar.gz .build/*/HevSocks5Server.xcframework .build/*/Socks5.xcarchive .build/*/source.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: product
+          path: product.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: product-logs
+          path: artifacts/
+      - id: ui
+        run: echo "names=$(python3 Build/ui_tests.py --list)" >> "$GITHUB_OUTPUT"
+
+  ui:
+    needs: product
+    if: needs.product.outputs.ui != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(needs.product.outputs.ui) }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - &product
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: product
+      - run: tar -xzf product.tar.gz && rm product.tar.gz
+      - run: python3 Build/ui_tests.py "${{ matrix.name }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ui-${{ matrix.name }}
+          path: |
+            artifacts/
+            !artifacts/**/UI.xcresult/**
+
+  ipa:
+    needs: [checks, product, ui]
+    if: inputs.ipa && !failure() && !cancelled()
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *product
+      - run: tar -xzf product.tar.gz && rm product.tar.gz
+      - run: bash Build/build.sh ipa
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Socks5-unsigned
+          path: artifacts/
