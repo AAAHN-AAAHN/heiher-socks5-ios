@@ -114,6 +114,7 @@ final class ServerControlUITests: XCTestCase {
         if ipv6Only.value as? String == "1" {
             reveal(ipv6Only, in: app)
             ipv6Only.tap()
+            XCTAssertTrue(waitUntil { ipv6Only.value as? String == "0" })
         }
         return app
     }
@@ -133,7 +134,7 @@ final class ServerControlUITests: XCTestCase {
         field.tap()
         let previous = field.value as? String ?? ""
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count) + text)
-        XCTAssertEqual(field.value as? String, text)
+        XCTAssertTrue(waitUntil { field.value as? String == text }, "The field shows \(field.value ?? "nothing")")
     }
 
     private func waitUntil(_ seconds: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
