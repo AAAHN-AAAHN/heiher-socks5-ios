@@ -4,7 +4,7 @@
 
 This feature turns the server form of the application into a typed, validated configuration and gives one object the ownership of the running engine. It decides when a server may start, how a running server takes new settings, and what Stop means at every moment of a start.
 
-It consists of the configuration model, the controller, the server form with its Start and Stop buttons, two patches for the start and stop paths of the native engine, and two entries of the application's `Info.plist`. It does not save anything: configuration and running state last as long as the process. Saving belongs to the settings feature, which reuses these parts unchanged. Background execution, traffic statistics and UDP changes are not part of this feature.
+It consists of the configuration model, the controller, the server form with its Start and Stop buttons, three patches for the native engine, two of them for its start and stop paths and one for its crash handlers, and two entries of the application's `Info.plist`. It does not save anything: configuration and running state last as long as the process. Saving belongs to the settings feature, which reuses these parts unchanged. Background execution, traffic statistics and UDP changes are not part of this feature.
 
 ## Functional behavior
 
@@ -43,6 +43,7 @@ The status text describes the engine call. Running means that the call is active
 | `Socks5/ContentView.swift` | The form |
 | `Patches/hev-server-lifecycle.patch` | The engine call `hev_socks5_server_prepare` |
 | `Patches/hev-server-startup-stop.patch` | Start and stop races inside the engine |
+| `Patches/hev-server-signals.patch` | Crash handlers of the process |
 
 `ServerSettings` is a plain value type. It writes each text field as a single-quoted YAML scalar and doubles every apostrophe, comparing code units so that an apostrophe followed by a combining mark is found as well. Two configurations are equal only if their UTF-8 bytes are equal, because the engine and its clients compare bytes. It is `Codable` so that a caller can store it, but it knows nothing about files.
 
@@ -56,11 +57,13 @@ The controller, the form values and the requested state belong to `Socks5App` an
 
 `hev-server-startup-stop.patch` closes three races:
 
-- A stop before the start leaves worker threads waiting for a signal that never comes. The engine now releases them when it finishes.
+- A stop before the start leaves worker threads waiting for a signal that never comes. The engine releases them when it finishes.
 - A stop can be delivered before a worker waits for its first connection. The worker checks for it before it waits.
 - Workers share class tables that are filled on first use without a lock. They are filled before the first worker thread starts.
 
-Both patches leave credentials, sessions and relaying to the engine as it is upstream.
+`hev-server-signals.patch` turns off one switch in the Makefile of the engine. With it, upstream replaces the handlers of SIGSEGV and SIGBUS in the whole process while a server runs, to report a task that has overflowed its stack. That handler works only on the threads of the engine. On any other thread it crashes itself, so the crash of an unrelated part of the application would be recorded at the wrong place, and a handler that the application or its host had set would not be called. Without the switch both signals keep the handlers they had. A task that overflows its stack then ends the application like any other crash, without the message of the engine.
+
+The patches leave credentials, sessions and relaying to the engine as it is upstream.
 
 ## Design rationale and resource cost
 
@@ -74,15 +77,23 @@ There is no timer, no polling and no work per connection or per packet. While a 
 
 ## Verification contract
 
+| Environment | State |
+| --- | --- |
+| Minimum system | iOS 17.2 |
+| Target system | iPhone with iOS 27, through SideStore or in LiveContainer |
+| Build | Xcode 27.1 on GitHub Actions; the engine also with GCC on Linux |
+| Executed | The configuration, the controller and the engine on macOS and Linux; the root, the form and the functional tests of upstream on Linux; the application in an iPhone 16 Simulator with iOS 27.2 |
+| Not executed | The application on an iPhone, in SideStore or in LiveContainer |
+
 `Tests/ServerControl/run_checks.py` needs a Swift compiler and compiles the application's own sources. It checks the stored form and the generated text of the configuration with every limit, both one-sided credentials and apostrophes before combining marks. With a stand-in for the engine it checks the controller: all sequences of four intents during a run, completions that arrive late, refused and failed starts, replacement, Stop and the lifetime of the controller.
 
 On Linux the same command also runs the application's root and form. `Tests/ServerControl/UIHost.swift` stands in for the part of SwiftUI that they use: it evaluates the views, keeps their state and lets the test type and press buttons. This proves that edits after a failed start do not start the server and that a new window keeps the running one. It proves nothing about layout or about iOS itself.
 
-`Tests/ServerControl/native_checks.py --core CORE --out DIR` needs the built engine and a host with IPv6. It first runs the engine alone, under address and undefined behavior sanitizers, with a quit request before the start, before the first wait, during the run and after the return. The right server must end, its clients must be closed, and no descriptor and no listener may stay. It then links the controller with the engine and uses real clients on the loopback interface: exact credentials, a port in use, a refused replacement, twenty restarts on one port, Stop and replacement with unfinished, active and blocked clients, and completions that arrive late. The checks run with one, four and 64 workers. They also compare the values that the engine reads from the generated text with the entered ones.
+`Tests/ServerControl/native_checks.py --core CORE --out DIR` needs the built engine and a host with IPv6. It first runs the engine alone, under address and undefined behavior sanitizers, with a quit request before the start, before the first wait, during the run and after the return. The right server must end, its clients must be closed, no descriptor and no listener may stay, and the process must keep its crash handlers during and after the run. It also compares the values that the engine reads from the generated text with the entered ones.
 
-`Tests/ServerControl/ServerControlUITests.swift` runs in the iOS 27 Simulator: the corrected configuration that stays stopped, Start and Stop in both orientations, IPv6 only, and the defaults after a relaunch without saved settings. It accepts a server only when a SOCKS5 greeting is answered. The file also runs in applications that show the form in a tab.
+The command then links the controller with the engine and uses real clients on the loopback interface. A port in use and a refused replacement are tested, like the quit requests, with one, four and 64 workers. Exact credentials, twenty restarts on one port, Stop and replacement with unfinished, active and blocked clients, and completions that arrive late are tested with one and four.
 
-Runs on an iPhone, under SideStore and in LiveContainer: not executed.
+`Tests/ServerControl/ServerControlUITests.swift` runs in the Simulator: the corrected configuration that stays stopped, Start and Stop in both orientations, IPv6 only, and the defaults after a relaunch without saved settings. It accepts a server only when a SOCKS5 greeting is answered in time; otherwise the failure names what each greeting met and what the screen showed. The file also runs in applications that show the form in a tab.
 
 ## Operation and limitations
 
@@ -93,7 +104,6 @@ Runs on an iPhone, under SideStore and in LiveContainer: not executed.
 - SOCKS5 does not encrypt. The password field hides the password on the screen; the password and all proxied traffic cross the local network as the client sends them.
 - Without credentials every device that reaches the port can use the server. The default listens on all interfaces.
 - This feature does not keep the application running in the background. iOS can suspend it, and the server with it.
-- The minimum system is iOS 17.2; the application is meant for iOS 27 under SideStore or in LiveContainer.
 - iOS decides about access to the local network, and an application cannot ask for the state of that permission.
 
 ## Related documents
