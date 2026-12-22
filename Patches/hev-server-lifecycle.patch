@@ -1,7 +1,8 @@
 diff --git a/src/hev-main.c b/src/hev-main.c
+index cb444df1817fa8661d9fe7aeeb9086c691b4fe04..e01d80b720d6f5b1e657c00043b5ae5c799390bb 100644
 --- a/src/hev-main.c
 +++ b/src/hev-main.c
-@@ -126,6 +126,12 @@ hev_socks5_server_main_from_str (const unsigned char *config_str,
+@@ -128,6 +128,12 @@ hev_socks5_server_main_from_str (const unsigned char *config_str,
      return hev_socks5_server_main_inner ();
  }
  
@@ -15,19 +16,19 @@ diff --git a/src/hev-main.c b/src/hev-main.c
  hev_socks5_server_quit (void)
  {
 diff --git a/src/hev-main.h b/src/hev-main.h
+index 37a3c8ce0db9f734f07bfc57b3b59df8559562e6..466c94f2f9b9b272e2c2fcbcbb16190ea85a6a06 100644
 --- a/src/hev-main.h
 +++ b/src/hev-main.h
-@@ -42,6 +42,16 @@ int hev_socks5_server_main_from_file (const char *config_path);
+@@ -42,6 +42,15 @@ int hev_socks5_server_main_from_file (const char *config_path);
  int hev_socks5_server_main_from_str (const unsigned char *config_str,
                                       unsigned int config_len);
  
 +/**
 + * hev_socks5_server_prepare:
 + *
-+ * Clear an idle pending Stop before scheduling a new server invocation.
-+ * The previous main call must have returned. Call this on the controlling
-+ * thread before dispatching the next main call or accepting its Stop request.
-+ * It neither starts a server nor changes the legacy quit-before-start API.
++ * Drop a quit request that arrived after the previous server had returned.
++ * Call it while no server runs, before the next one is started. From then on a
++ * quit request stops the next server, even if it arrives before the start.
 + */
 +void hev_socks5_server_prepare (void);
 +
@@ -35,54 +36,31 @@ diff --git a/src/hev-main.h b/src/hev-main.h
   * hev_socks5_server_quit:
   *
 diff --git a/src/hev-socks5-proxy.c b/src/hev-socks5-proxy.c
+index f9a1f9979b7722fd677cae4fc39510af37d57410..eb79d3e503e9597cd3cb42b3e510ac0a6b4d58a8 100644
 --- a/src/hev-socks5-proxy.c
 +++ b/src/hev-socks5-proxy.c
-@@ -520,8 +520,10 @@ hev_socks5_proxy_run (void)
- 
-     LOG_D ("socks5 proxy run");
- 
--    if (atomic_fetch_and (&tsync, ~SYNC_STOP) & SYNC_STOP)
-+    if (atomic_fetch_and (&tsync, ~SYNC_STOP) & SYNC_STOP) {
-+        atomic_fetch_or (&tsync, SYNC_ABRT);
-         return;
-+    }
- 
-     atomic_fetch_or (&tsync, SYNC_CONT);
- 
-@@ -574,4 +576,11 @@
+@@ -477,6 +477,12 @@ hev_socks5_proxy_run (void)
+     hev_task_system_run ();
  }
  
 +void
 +hev_socks5_proxy_prepare (void)
 +{
-+    /* Idle only: a previous call's late Stop must not cancel the next call. */
 +    atomic_fetch_and (&tsync, ~SYNC_STOP);
 +}
 +
  void
  hev_socks5_proxy_stop (void)
+ {
 diff --git a/src/hev-socks5-proxy.h b/src/hev-socks5-proxy.h
+index d94ebeaf668f2f2812a72d9a2cbefb0d4098d58f..f6afc616591fc02c9161ae4059b2afa1a10c2995 100644
 --- a/src/hev-socks5-proxy.h
 +++ b/src/hev-socks5-proxy.h
-@@ -14,6 +14,7 @@ int hev_socks5_proxy_init (void);
+@@ -13,6 +13,7 @@
+ int hev_socks5_proxy_init (void);
  void hev_socks5_proxy_fini (void);
  
- void hev_socks5_proxy_run (void);
 +void hev_socks5_proxy_prepare (void);
+ void hev_socks5_proxy_run (void);
  void hev_socks5_proxy_stop (void);
  
- #endif /* __HEV_SOCKS5_PROXY_H__ */
-diff --git a/src/hev-socks5-worker.c b/src/hev-socks5-worker.c
---- a/src/hev-socks5-worker.c
-+++ b/src/hev-socks5-worker.c
-@@ -57,6 +57,10 @@ task_io_yielder (HevTaskYieldType type, void *data)
- {
-     HevSocks5Worker *self = data;
- 
-+    /* A pending Stop can run before this task reaches its first wait. */
-+    if (!READ_ONCE (self->run))
-+        return -1;
-+
-     hev_task_yield (type);
- 
-     return READ_ONCE (self->run) ? 0 : -1;
