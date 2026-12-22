@@ -28,14 +28,6 @@
     {
       "file": "hev-udp-domain.patch",
       "repository": "src/core"
-    },
-    {
-      "file": "hev-session-setup.patch",
-      "repository": "."
-    },
-    {
-      "file": "hev-server-lifecycle.patch",
-      "repository": "."
     }
   ],
   "sources": {
