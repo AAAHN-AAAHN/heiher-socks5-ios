@@ -75,7 +75,6 @@ final class LoopAudioService: Sendable {
     struct State: Sendable, Equatable {
         var text = "Off"
         var detail = ""
-        var health = PlaybackProgressMonitor.Health.inconclusive
     }
     struct Reply: Sendable {
         enum KnownFailure: Sendable { case stopped, configurationMismatch }
@@ -433,7 +432,7 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
         if next.epoch != current.epoch {
             rebuild = true
             playing = false
-            monitor.knownFailure(now: Self.now)
+            monitor.knownFailure()
         }
         current = next
     }
@@ -448,11 +447,11 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
         lock.unlock()
         adopt(next)
         let now = Self.now
-        if events.route { monitor.reset(now: now) }
+        if events.route { monitor.reset() }
         if events.invalidated {
             rebuild = true
             playing = false
-            monitor.knownFailure(now: now)
+            monitor.knownFailure()
             if !episode { retryAt = now } // First invalidation may recover immediately.
         }
         let explicitRetry = events.explicit > lastAssetAttempt
@@ -751,7 +750,7 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
                     reconcile()
                     return
                 }
-                publish(State(text: Phase.playing.rawValue, detail: result.health.rawValue, health: result.health))
+                publish(State(text: Phase.playing.rawValue, detail: result.health.text))
                 inspectAt = Self.now + result.nextDelay
                 schedule(after: result.nextDelay)
                 return
@@ -777,7 +776,7 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
                    } ?? false) {
                     retryAt = returnedAt
                 }
-                monitor.knownFailure(now: Self.now)
+                monitor.knownFailure()
                 publish(State(text: "Waiting to resume: \(String((reply.error ?? "Audio playback stopped").prefix(256)))"))
                 if assetBlocked { cancelTimer(); finishLease(); return }
             }
