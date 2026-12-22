@@ -25,7 +25,11 @@ extension LoopAudioEndpoint {
 /// Checked immutable API. The private queue owner confines all mutable service
 /// state and the non-Sendable adapter; no AV object crosses this surface.
 final class LoopAudioService: Sendable {
-    enum Event: Sendable { case hint, available, interrupted, mediaLost, mediaReset, routeChanged, decoderFailed }
+    /// `resume` is the system's word that audio may continue after an interruption;
+    /// `available` only says that the app or its files became usable.
+    enum Event: Sendable {
+        case hint, available, resume, interrupted, mediaLost, mediaReset, routeChanged, decoderFailed
+    }
     enum Command: Sendable { case inspect, start(rebuild: Bool), stop }
     enum Phase: String, Sendable {
         case off = "Off"
@@ -105,7 +109,10 @@ final class LoopAudioService: Sendable {
         var interval = 0.5
         var warning = 2.0
         var stalled = 10.0
-        /// Requires a device-specific quantization/false-positive acceptance run.
+        /// How often in a row one kind of signal may act before the regular interval.
+        var burst = 3
+        /// Allows a rebuild after a suspected stop. Off until its accuracy and false
+        /// positives have been checked on a real device.
         var speculativeRecoveryCertified = false
     }
     struct Diagnostics: Sendable {
@@ -121,8 +128,8 @@ final class LoopAudioService: Sendable {
         let stepReturnedAt: Double?
         let sessionResultAvailableAt: Double?
         let sessionResultConsumedAt: Double?
+        let stateDeliveredAt: Double?
         let completedOperations: UInt64
-        let maximumOutstanding: Int
         let scheduledIngress: Int
         let timerActive: Bool
         let records: [String]
@@ -149,7 +156,7 @@ final class LoopAudioService: Sendable {
     private let queueOwner: LoopAudioQueueOwner
 
     init(policy: Policy = Policy(),
-         leaseProvider: @escaping @Sendable () -> RecoveryExecutionLease.Provider = { .unavailable },
+         leaseProvider: @escaping RecoveryExecutionLease.Provider = { _ in nil },
          endpointFactory: @escaping Factory) {
         queueOwner = LoopAudioQueueOwner(policy: policy, leaseProvider: leaseProvider,
                                          endpointFactory: endpointFactory)
@@ -157,8 +164,7 @@ final class LoopAudioService: Sendable {
 
     #if canImport(AVFAudio) && canImport(UIKit)
     @MainActor static let shared: LoopAudioService = {
-        let provider = RecoveryExecutionLease.Provider.application(UIApplication.shared)
-        let service = LoopAudioService(leaseProvider: { provider }) { queue, event in
+        let service = LoopAudioService(leaseProvider: RecoveryExecutionLease.platformProvider()) { queue, event in
             AudioEndpoint(queue: queue, event: event)
         }
         // Observe on the posting thread and coalesce immediately. A blocked main
@@ -186,9 +192,9 @@ final class LoopAudioService: Sendable {
     }
 }
 
-/// The module's single private unchecked boundary. It owns both queues and
-/// enforces control-only policy, I/O-only endpoint access, and short lock-only
-/// ingress/publication/receipt metadata. No external call runs under that lock.
+/// Unchecked because the compiler cannot see its confinement: policy belongs to the
+/// control queue, the endpoint to the I/O queue, and everything else to the lock, which
+/// is never held during an external call.
 private final class LoopAudioQueueOwner: @unchecked Sendable {
     typealias Event = LoopAudioService.Event
     typealias Command = LoopAudioService.Command
@@ -211,16 +217,18 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
         var revision: UInt64 = 0
         var stop: UInt64 = 0
         var epoch: UInt64 = 0
-        var assetRetry: UInt64 = 0
     }
+    /// What arrived since the control queue last looked. Repeated signals coalesce.
     private struct Inbox {
-        var queued = false
-        var explicit: UInt64 = 0
-        var hint = false
-        var available: UInt64 = 0
-        var invalidated = false
+        var explicit = false // The user chose On.
+        var resume = false
+        var available = false
+        var stopped = false
+        var invalidated = false // Media services were lost or reset.
         var route = false
+        var hint = false
     }
+    private enum Early { case stop, resume, available, hint }
     private struct Work: Sendable {
         let id: UInt64
         let command: Command
@@ -239,6 +247,7 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
         var stepReturnedAt: Double?
         var sessionResultAvailableAt: Double?
         var sessionResultConsumedAt: Double?
+        var stateDeliveredAt: Double?
     }
 
     private let lock = NSLock()
@@ -246,14 +255,13 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
     private var ownerSequence: UInt64 = 0
     private var ticket = Ticket()
     private var inbox = Inbox()
-    private var exhausted = false
+    private var drainQueued = false
     private var timing = Timing()
     private var published = State()
-    private var publishedTicket = Ticket()
+    private var publishedStop: UInt64 = 0
     private var deliveryQueued = false
-    private let control = DispatchQueue(label: "Socks5.loop-audio.control")
+    private let control = DispatchQueue(label: "Socks5.loop-audio.control", qos: .userInitiated)
     private let io = DispatchQueue(label: "Socks5.loop-audio.io", qos: .userInitiated)
-    private let ioIdentity = DispatchSpecificKey<Bool>()
     private let factory: Factory
     private let leaseProvider: RecoveryExecutionLease.Provider
     private let policy: Policy
@@ -264,8 +272,6 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
     private var work: Work?
     private var sequence: UInt64 = 0
     private var completed: UInt64 = 0
-    private var outstanding = 0
-    private var peakOutstanding = 0
     private var timerSequence: UInt64 = 0
     private var timer: DispatchSourceTimer?
     private var timerDeadline: Double?
@@ -278,12 +284,12 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
     private var releaseBarrier = false
     private var releaseFailed = false
     private var assetBlocked = false
-    private var lastAssetAttempt: UInt64 = 0
+    private var restart = false // A start may ignore retryAt.
+    private var check = false // An inspection may ignore inspectAt.
     private var retryAt = 0.0
     private var inspectAt = 0.0
-    private var episode = false
-    private var expedited = false
-    private var lease: RecoveryExecutionLease?
+    private var bursts: [Early: (count: Int, last: Double)] = [:]
+    private var lease: RecoveryExecutionLease? // Exists for the whole failure episode.
     private var monitor = PlaybackProgressMonitor()
     private var records: [String] = []
     private var notificationTokens: [NSObjectProtocol] = []
@@ -295,14 +301,12 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
     private var ioDelegateReceipt: DelegateReceipt?
     private var ioDeliveryQueued = false
 
-    init(policy: Policy = Policy(),
-         leaseProvider: @escaping @Sendable () -> RecoveryExecutionLease.Provider = { .unavailable },
+    init(policy: Policy, leaseProvider: @escaping RecoveryExecutionLease.Provider,
          endpointFactory: @escaping Factory) {
         precondition(policy.interval > 0 && policy.warning > 0 && policy.stalled >= policy.warning)
         self.policy = policy
-        self.leaseProvider = leaseProvider().serializingEnds()
+        self.leaseProvider = leaseProvider
         factory = endpointFactory
-        io.setSpecific(key: ioIdentity, value: true)
     }
 
     /// Root setup only. Repeated view restoration does not add subscriptions.
@@ -323,29 +327,19 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
 
     @discardableResult
     func register(_ observer: @escaping Observer) -> UInt64 {
-        lock.lock()
-        guard ownerSequence < UInt64.max, !exhausted else { lock.unlock(); return 0 }
+        lock.lock(); defer { lock.unlock() }
         ownerSequence += 1
-        let id = ownerSequence
-        owners[id] = Owner(enabled: false, observer: observer)
-        lock.unlock()
-        return id
+        owners[ownerSequence] = Owner(enabled: false, observer: observer)
+        return ownerSequence
     }
 
     /// Synchronous intent acceptance; no main-to-worker wait and no disk access.
     func setEnabled(_ enabled: Bool, owner: UInt64, explicit: Bool = true) {
         lock.lock()
-        guard var entry = owners[owner] else { lock.unlock(); return }
-        let old = ticket.on
-        entry.enabled = enabled
-        owners[owner] = entry
-        ticket.on = !exhausted && owners.values.contains(where: \.enabled)
-        if old && !ticket.on { bumpStop() }
-        bumpRevision()
-        if explicit && enabled {
-            bumpAssetRetry()
-            inbox.explicit = ticket.assetRetry
-        }
+        guard owners[owner] != nil else { lock.unlock(); return }
+        owners[owner]?.enabled = enabled
+        if explicit && enabled { inbox.explicit = true }
+        intentChangedLocked()
         let schedule = enqueueLocked()
         lock.unlock()
         if schedule { control.async { self.drain() } }
@@ -354,11 +348,8 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
     func unregister(_ owner: UInt64) {
         lock.lock()
         guard owners.removeValue(forKey: owner) != nil else { lock.unlock(); return }
-        let old = ticket.on
-        ticket.on = !exhausted && owners.values.contains(where: \.enabled)
-        if old && !ticket.on { bumpStop() }
-        bumpRevision()
         // Owner cleanup preserves any already accepted explicit On signal.
+        intentChangedLocked()
         let schedule = enqueueLocked()
         lock.unlock()
         if schedule { control.async { self.drain() } }
@@ -366,108 +357,96 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
 
     func notify(_ event: Event) {
         lock.lock()
-        guard ticket.on, !exhausted else { lock.unlock(); return }
         switch event {
         case .hint: inbox.hint = true
-        case .available:
-            bumpAssetRetry()
-            inbox.available = ticket.assetRetry
         case .routeChanged: inbox.hint = true; inbox.route = true
-        case .interrupted, .decoderFailed, .mediaLost, .mediaReset:
-            if !inbox.invalidated { bumpEpoch() }
-            inbox.invalidated = true
-            if case .mediaReset = event {
-                bumpAssetRetry()
-                inbox.available = ticket.assetRetry
-            }
+        case .available: inbox.available = true
+        case .resume: inbox.resume = true
+        case .interrupted, .decoderFailed: inbox.stopped = true
+        case .mediaLost: inbox.invalidated = true
+        case .mediaReset: inbox.invalidated = true; inbox.resume = true
         }
-        let schedule = enqueueLocked()
+        // Off does no work; the next On still learns that its resources were lost.
+        let schedule = ticket.on && enqueueLocked()
         lock.unlock()
         if schedule { control.async { self.drain() } }
     }
 
-    // Called only with lock held. Saturation is fail-closed, never ID reuse.
-    private func bumpStop() {
-        if ticket.stop == UInt64.max { exhausted = true; ticket.on = false }
-        else { ticket.stop += 1 }
-    }
-    private func bumpRevision() {
-        if ticket.revision == UInt64.max { exhausted = true; ticket.on = false }
-        else { ticket.revision += 1 }
-    }
-    private func bumpEpoch() {
-        if ticket.epoch == UInt64.max { exhausted = true; ticket.on = false }
-        else { ticket.epoch += 1 }
-    }
-    private func bumpAssetRetry() {
-        if ticket.assetRetry == UInt64.max { exhausted = true; ticket.on = false }
-        else { ticket.assetRetry += 1 }
+    private func intentChangedLocked() {
+        let on = owners.values.contains(where: \.enabled)
+        if ticket.on && !on { ticket.stop += 1 }
+        ticket.on = on
+        ticket.revision += 1
     }
     private func enqueueLocked() -> Bool {
-        guard !inbox.queued else { return false }
-        inbox.queued = true
+        guard !drainQueued else { return false }
+        drainQueued = true
         return true
-    }
-    private func latest() -> Ticket {
-        lock.lock(); defer { lock.unlock() }
-        return ticket
     }
     private func valid(_ input: Ticket) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return !exhausted && ticket.on && ticket.stop == input.stop && ticket.epoch == input.epoch
-    }
-    private func mayRequestClaim(_ input: Ticket) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        // A resource reset cancels this AV generation, not the surviving
-        // On/Stop recovery episode. Do not consume its sole protection request
-        // merely because a newer resource generation is awaiting recovery.
-        return !exhausted && ticket.on && ticket.stop == input.stop
+        return ticket.on && ticket.stop == input.stop && ticket.epoch == input.epoch
     }
     private static var now: Double { ProcessInfo.processInfo.systemUptime }
 
-    /// Every control-lane observation preserves stop/resource transitions. A
-    /// timer or admission check must not consume a pending Off-On barrier.
-    private func adopt(_ next: Ticket) {
-        if next.stop != current.stop { releaseBarrier = true }
-        if next.epoch != current.epoch {
-            rebuild = true
-            playing = false
-            monitor.knownFailure()
-        }
-        current = next
+    private func drain() {
+        lock.lock()
+        drainQueued = false
+        lock.unlock()
+        reconcile()
     }
 
-    private func drain() {
+    /// Adopts the latest intent and every signal received so far. The next decision uses
+    /// each signal once; its own drain, if still queued, then finds nothing to repeat.
+    private func take() {
         dispatchPrecondition(condition: .onQueue(control))
         lock.lock()
-        let events = inbox
+        let signals = inbox
         inbox = Inbox()
         let next = ticket
-        let overflow = exhausted
         lock.unlock()
-        adopt(next)
+        if next.stop != current.stop { releaseBarrier = true }
+        current = next
+        if signals.route { monitor.reset() }
+        // While nothing plays or runs, another stop only repeats the known failure.
+        let stopped = (signals.stopped || signals.invalidated) && (playing || work != nil)
+        let interrupted = stopped && early(.stop)
+        if interrupted || signals.invalidated { invalidate() }
+        if signals.explicit || signals.resume || signals.available { assetBlocked = false }
+        if interrupted || signals.explicit || signals.resume && early(.resume)
+            || signals.available && early(.available) { restart = true }
+        if (signals.hint || stopped && !interrupted) && early(.hint) { check = true }
+    }
+
+    /// Signals act before the regular deadline, but a flood of one kind only `burst` times
+    /// in a row. The row ends after two quiet intervals, since a paced restart that is
+    /// stopped again repeats its signal after about one.
+    private func early(_ kind: Early) -> Bool {
         let now = Self.now
-        if events.route { monitor.reset() }
-        if events.invalidated {
-            rebuild = true
-            playing = false
-            monitor.knownFailure()
-            if !episode { retryAt = now } // First invalidation may recover immediately.
-        }
-        let explicitRetry = events.explicit > lastAssetAttempt
-        let availableRetry = events.available > lastAssetAttempt
-        if explicitRetry || availableRetry {
-            // A delayed drain cannot replay an already admitted request or
-            // promote newer availability using an older explicit On bit.
-            assetBlocked = false
-            if explicitRetry {
-                retryAt = 0
-            } else if !expedited {
-                retryAt = 0
-                expedited = true
-            }
-        }
-        if !current.on || overflow {
+        var row = bursts[kind] ?? (count: 0, last: -.infinity)
+        if now - row.last >= 2 * policy.interval { row.count = 0 }
+        row = (row.count + 1, now)
+        bursts[kind] = row
+        return row.count <= policy.burst
+    }
+
+    /// Revokes a running operation and every existing audio resource.
+    private func invalidate() {
+        lock.lock()
+        ticket.epoch += 1
+        current.epoch = ticket.epoch
+        lock.unlock()
+        playing = false
+        rebuild = true
+        monitor.knownFailure()
+        if current.on { publish(State(text: Phase.retry.rawValue)) }
+    }
+
+    /// Decides what happens next from the latest intent. Every control entry ends here.
+    private func reconcile() {
+        take()
+        let now = Self.now
+        if !current.on {
             cancelTimer()
             finishLease()
             if work != nil {
@@ -475,118 +454,74 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
             } else if releaseBarrier || playing || releaseFailed {
                 begin(.stop)
             } else {
-                publish(State(text: overflow ? "Off \u{2014} audio identifier limit reached" : "Off"))
+                publish(State(text: "Off"))
             }
-            return
-        }
-        if work != nil { return }
-        reconcile(inspect: (events.hint || events.explicit > 0 || events.available > 0) && playing && !rebuild)
-    }
-
-    private func reconcile(inspect: Bool = false) {
-        guard work == nil else { return }
-        adopt(latest())
-        if !current.on {
-            cancelTimer(); finishLease()
-            if releaseBarrier || playing || releaseFailed { begin(.stop) }
-            return
-        }
-        if releaseBarrier { begin(.stop); return }
-        if assetBlocked { publish(lastState); return }
-        let remaining = retryAt - Self.now
-        if remaining > 0 { schedule(at: retryAt); return }
-        if playing && !rebuild {
-            let remaining = inspectAt - Self.now
-            if inspect && remaining <= 0 { begin(.inspect) }
-            else { schedule(at: max(Self.now + 0.001, inspectAt)) }
-        } else {
+        } else if let work {
+            watch(work)
+        } else if releaseBarrier {
+            begin(.stop)
+        } else if assetBlocked {
+            cancelTimer()
+            finishLease()
+            publish(lastState)
+        } else if playing {
+            if check || restart || now >= inspectAt { begin(.inspect) } else { schedule(at: inspectAt) }
+        } else if restart || now >= retryAt {
             begin(.start(rebuild: rebuild))
+        } else {
+            schedule(at: retryAt)
         }
     }
 
-    private func begin(_ requested: Command) {
-        guard work == nil else { return }
-        guard sequence < UInt64.max else {
-            cancelTimer(); finishLease()
-            publish(State(text: "Waiting \u{2014} audio operation identifier limit reached"))
-            return
+    /// Unfinished work cannot be cancelled. Shows that On waits for it and looks again.
+    private func watch(_ job: Work) {
+        lock.lock(); let observed = timing; lock.unlock()
+        let elapsed = Self.now - (observed.phaseAt ?? job.queuedAt)
+        if elapsed >= policy.warning {
+            let waiting = elapsed >= policy.stalled ? "Waiting for system audio completion" : "Audio transition delayed"
+            publish(State(text: waiting, detail: observed.phase.rawValue))
+        } else if !job.ticket.on || job.ticket.stop != current.stop {
+            publish(State(text: Phase.queued.rawValue))
         }
-        lock.lock()
-        let admission = (ticket: ticket, explicit: inbox.explicit, available: inbox.available)
-        lock.unlock()
-        adopt(admission.ticket)
-        let command: Command
-        switch requested {
-        case .inspect where rebuild: command = .start(rebuild: true)
-        case .start(let recreate): command = .start(rebuild: recreate || rebuild)
-        default: command = requested
-        }
-        if releaseBarrier {
-            if case .stop = command {} else { begin(.stop); return }
-        }
-        let input = current
-        if case .stop = command {} else if !input.on { drain(); return }
+        schedule(at: Self.now + policy.interval)
+    }
+
+    private func begin(_ command: Command) {
         sequence += 1
-        let job = Work(id: sequence, command: command, ticket: input, queuedAt: Self.now)
+        let job = Work(id: sequence, command: command, ticket: current, queuedAt: Self.now)
         work = job
-        outstanding += 1
-        peakOutstanding = max(peakOutstanding, outstanding)
-        precondition(outstanding == 1)
+        restart = false
+        check = false
         lock.lock()
-        // This start incorporates the pending invalidation into its resources.
-        // A later event must revoke it even if an earlier drain is still queued.
-        if case .start = command, ticket.on, ticket.stop == input.stop, ticket.epoch == input.epoch {
-            inbox.invalidated = false
-            // Admission can precede a signal's queued drain. Consume the same
-            // one-per-episode availability opportunity at that actual boundary.
-            if admission.available > lastAssetAttempt, admission.available <= input.assetRetry,
-               admission.explicit <= lastAssetAttempt {
-                expedited = true
-            }
-        }
         timing = Timing(id: job.id, phase: .queued)
         lock.unlock()
+        var claim: RecoveryExecutionLease?
         switch command {
         case .start:
-            lastAssetAttempt = input.assetRetry
-            if !episode {
-                episode = true
-                let claim = makeLease()
+            if lease == nil {
+                claim = RecoveryExecutionLease(provider: leaseProvider) { [weak self] in
+                    guard let self else { return }
+                    control.async { self.record("Execution claim expired") }
+                }
                 lease = claim
-                // Request on I/O: a slow provider cannot occupy control.
             }
             publish(State(text: Phase.activating.rawValue))
         case .stop:
-            publish(State(text: "Off \u{2014} stopping"))
+            publish(State(text: current.on ? Phase.queued.rawValue : "Off \u{2014} stopping"))
         case .inspect: break
         }
         if case .inspect = command {} else { record("Begin \(job.id): \(String(describing: command))") }
-        if input.on { schedule(after: policy.interval) }
-        let executionClaim = lease
-        io.async { [self] in
-            self.mark(job.id, .queued, entered: true)
-            if let executionClaim {
-                self.mark(job.id, .protecting)
-                self.markStep(job.id, .executionClaim, returned: false)
-                let admitted = executionClaim.start(mayIssue: { [weak self] in self?.mayRequestClaim(job.ticket) == true }) { [self] in
-                    // This means the actual provider request returned (or was
-                    // skipped before entry), not that an execution grant arrived.
-                    self.markStep(job.id, .executionClaim, returned: true)
-                    if DispatchQueue.getSpecific(key: self.ioIdentity) == true {
-                        self.perform(job)
-                    } else {
-                        self.io.async { self.perform(job) }
-                    }
-                }
-                if !admitted {
-                    // Single flight cannot normally encounter a second pending
-                    // start. Preserve the outstanding gate instead of inventing
-                    // a request return or entering unprotected preparation.
-                    self.control.async { self.record("Finite execution request is already pending") }
-                }
-            } else {
-                self.perform(job)
+        if current.on { schedule(at: Self.now + policy.interval) }
+        io.async { [self, claim] in
+            mark(job.id, .queued, entered: true)
+            if let claim {
+                // Protect the recovery before it touches audio. A slow request stays here.
+                mark(job.id, .protecting)
+                markStep(job.id, .executionClaim, returned: false)
+                claim.start()
+                markStep(job.id, .executionClaim, returned: true)
             }
+            perform(job)
         }
     }
 
@@ -688,107 +623,56 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
 
     private func finish(_ job: Work, _ reply: Reply) {
         guard work?.id == job.id else { return } // Duplicate/stale completion.
+        take()
         work = nil
-        outstanding -= 1
-        precondition(outstanding == 0)
-        if completed < UInt64.max { completed += 1 }
+        completed += 1
         lock.lock()
         timing.phase = .off
         timing.resultConsumedAt = Self.now
         let returnedAt = timing.resultAvailableAt ?? timing.resultConsumedAt!
         lock.unlock()
-        adopt(latest())
-        if current.stop != job.ticket.stop { releaseBarrier = true }
-        if current.epoch != job.ticket.epoch { rebuild = true }
         if case .inspect = job.command, reply.error == nil {}
         else { record("End \(job.id): \(reply.error ?? (reply.superseded ? "superseded" : "accepted"))") }
-        switch job.command {
-        case .stop:
+        // The next regular start is one interval away, however late control consumes this.
+        if case .start = job.command { retryAt = returnedAt + policy.interval }
+        if case .stop = job.command {
             playing = false
             releaseBarrier = false // The actual release returned, even on isBusy/error.
             releaseFailed = reply.error != nil
             rebuild = true
-            // A completed aggregate Off ends the old asset-failure episode.
             assetBlocked = false
+            retryAt = 0
             finishLease()
             if !current.on {
                 cancelTimer()
-                episode = false
-                expedited = false
                 publish(State(text: reply.error.map { "Off; session release failed: \($0)" } ?? "Off"))
                 return
             }
-            retryAt = 0
-            episode = false
-            expedited = false
-        case .start, .inspect:
-            if !current.on || releaseBarrier {
-                playing = reply.sample?.playing == true
-                releaseBarrier = true
-                reconcile()
-                return
-            }
-            if reply.superseded || current.epoch != job.ticket.epoch {
-                playing = false
-                rebuild = true
-                retryAt = returnedAt + policy.interval
-                publish(State(text: Phase.retry.rawValue, detail: "Audio resources changed during recovery"))
-            } else if let sample = reply.sample, sample.playing && sample.configured {
-                playing = true
-                rebuild = false
-                releaseFailed = false
-                assetBlocked = false
-                retryAt = 0
-                finishLease()
-                // The same accepted healthy result ends protection and its episode.
-                // A real relapse before the next inspection needs a new recovery claim.
-                episode = false
-                expedited = false
-                let result = monitor.inspect(sample, speculativeRecoveryCertified: policy.speculativeRecoveryCertified)
-                if result.mayRebuild {
-                    playing = false; rebuild = true
-                    reconcile()
-                    return
-                }
-                publish(State(text: Phase.playing.rawValue, detail: result.health.text))
-                inspectAt = Self.now + result.nextDelay
-                schedule(after: result.nextDelay)
-                return
-            } else {
-                playing = false
-                switch reply.knownFailure {
-                case .stopped: rebuild = reply.error != nil
-                case .configurationMismatch: rebuild = true
-                case nil: rebuild = reply.error != nil || reply.sample?.configured != true
-                }
-                // Failed starts have exhausted reuse; the next paced attempt recreates.
-                if case .start = job.command { rebuild = true }
-                // An older asset result cannot consume a newer retry request.
-                assetBlocked = reply.invalidAsset && current.assetRetry == job.ticket.assetRetry
-                // Keep the actual completed-failure deadline. A delayed control
-                // consumer must not add another full cooldown after it elapsed.
-                retryAt = returnedAt + policy.interval
-                // A first observed stop is not a failed recovery attempt.
-                // Start that new episode now; actual failed starts keep pacing.
-                if case .inspect = job.command, !episode, reply.error == nil, !reply.invalidAsset,
-                   reply.knownFailure != nil || (reply.sample.map {
-                       $0.epoch == job.ticket.epoch && (!$0.playing || !$0.configured)
-                   } ?? false) {
-                    retryAt = returnedAt
-                }
-                monitor.knownFailure()
-                publish(State(text: "Waiting to resume: \(String((reply.error ?? "Audio playback stopped").prefix(256)))"))
-                if assetBlocked { cancelTimer(); finishLease(); return }
-            }
+        } else if releaseBarrier || current.epoch != job.ticket.epoch {
+            // A newer Off or stop signal made this result obsolete.
+        } else if let sample = reply.sample, sample.playing && sample.configured {
+            releaseFailed = false
+            // The accepted healthy result ends protection and its failure episode.
+            finishLease()
+            let result = monitor.inspect(sample, speculativeRecoveryCertified: policy.speculativeRecoveryCertified)
+            playing = !result.mayRebuild
+            rebuild = result.mayRebuild
+            inspectAt = Self.now + result.nextDelay
+            publish(State(text: Phase.playing.rawValue, detail: result.health.text))
+        } else {
+            playing = false
+            // Only a player that simply stopped is resumed; a failed start recreates it.
+            if case .inspect = job.command, reply.knownFailure == .stopped { rebuild = false } else { rebuild = true }
+            assetBlocked = reply.invalidAsset && !restart
+            // A stop observed right after a start is limited like a reported one.
+            if case .inspect = job.command, Self.now < retryAt, early(.stop) { restart = true }
+            monitor.knownFailure()
+            publish(State(text: "Waiting to resume: \(String((reply.error ?? "Audio playback stopped").prefix(256)))"))
         }
         reconcile()
     }
 
-    private func schedule(after delay: Double) {
-        schedule(at: Self.now + max(0.001, delay))
-    }
     private func schedule(at requestedDeadline: Double) {
-        guard latest().on else { cancelTimer(); return }
         let recovery = !playing
         var deadline = requestedDeadline
         // Within the same work/wait context, preserve an earlier deadline even
@@ -800,11 +684,6 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
         }
         if timer != nil && timerRecovery != recovery { cancelTimer() }
         if timer == nil {
-            guard timerSequence < UInt64.max else {
-                publish(State(text: "Waiting \u{2014} audio timer identifier limit reached"))
-                finishLease()
-                return
-            }
             timerSequence += 1
             let epoch = timerSequence
             let source = DispatchSource.makeTimerSource(flags: recovery ? .strict : [], queue: control)
@@ -812,7 +691,7 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
                 guard let self, timer != nil, timerSequence == epoch else { return }
                 timerDeadline = nil
                 timerOperation = nil
-                tick()
+                reconcile()
             }
             timer = source
             timerRecovery = recovery
@@ -822,36 +701,12 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
         timerOperation = work?.id
         timer?.schedule(deadline: .now() + max(0.001, deadline - Self.now), leeway: .milliseconds(1))
     }
-    private func tick() {
-        adopt(latest())
-        guard current.on else { drain(); return }
-        if let job = work {
-            lock.lock(); let observed = timing; lock.unlock()
-            let elapsed = Self.now - (observed.phaseAt ?? job.queuedAt)
-            if elapsed >= policy.warning {
-                let waiting = elapsed >= policy.stalled ? "Waiting for system audio completion" : "Audio transition delayed"
-                publish(State(text: waiting, detail: observed.phase.rawValue))
-            }
-            schedule(after: policy.interval)
-        } else {
-            reconcile(inspect: true)
-        }
-    }
     private func cancelTimer() {
         timer?.cancel()
         timer = nil
         timerDeadline = nil
         timerOperation = nil
         timerRecovery = false
-    }
-    private func makeLease() -> RecoveryExecutionLease {
-        RecoveryExecutionLease(provider: leaseProvider, granted: { [weak self] granted in
-            self?.control.async { [weak self] in
-                self?.record(granted ? "Finite execution claim granted" : "Finite execution claim unavailable")
-            }
-        }, expired: { [weak self] in
-            self?.control.async { [weak self] in self?.record("Execution claim expired") }
-        })
     }
     private func finishLease() { lease?.finish(); lease = nil }
     private func record(_ message: String) {
@@ -865,7 +720,7 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
         lastPublishedRevision = revision
         lock.lock()
         published = state
-        publishedTicket = current
+        publishedStop = current.stop
         let enqueue = !deliveryQueued
         deliveryQueued = true
         lock.unlock()
@@ -874,7 +729,7 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
             MainActor.assumeIsolated {
                 lock.lock()
                 let state = published
-                let stateTicket = publishedTicket
+                let stop = publishedStop
                 let ids = Array(owners.keys)
                 deliveryQueued = false
                 lock.unlock()
@@ -882,7 +737,7 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
                     lock.lock()
                     let candidate = owners[id]
                     let on = ticket.on
-                    let stale = stateTicket.stop != ticket.stop || stateTicket.epoch != ticket.epoch
+                    let stale = stop != ticket.stop
                     lock.unlock()
                     guard let entry = candidate else { continue }
                     // An Off accepted after publication must never display late Playing.
@@ -892,6 +747,9 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
                         State(text: state.text.hasPrefix("Off") ? state.text : "Off \u{2014} stopping"))
                     entry.observer(visible)
                 }
+                lock.lock()
+                timing.stateDeliveredAt = Self.now
+                lock.unlock()
             }
         }
     }
@@ -901,7 +759,7 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
         control.async {
             self.lock.lock()
             let timing = self.timing
-            let queued = self.inbox.queued ? 1 : 0
+            let queued = self.drainQueued ? 1 : 0
             self.lock.unlock()
             completion(Diagnostics(phase: timing.phase, operation: self.work?.id,
                 queuedAt: self.work?.queuedAt, enteredAt: timing.enteredAt, phaseAt: timing.phaseAt,
@@ -909,8 +767,8 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
                 step: timing.step, stepEnteredAt: timing.stepEnteredAt, stepReturnedAt: timing.stepReturnedAt,
                 sessionResultAvailableAt: timing.sessionResultAvailableAt,
                 sessionResultConsumedAt: timing.sessionResultConsumedAt,
-                completedOperations: self.completed, maximumOutstanding: self.peakOutstanding,
-                scheduledIngress: queued, timerActive: self.timer != nil, records: self.records))
+                stateDeliveredAt: timing.stateDeliveredAt,
+                completedOperations: self.completed, scheduledIngress: queued, timerActive: self.timer != nil, records: self.records))
         }
     }
 }
@@ -924,6 +782,7 @@ private nonisolated final class AudioEndpoint: NSObject, LoopAudioEndpoint {
     private var player: AVAudioPlayer?
     private var data: Data?
     private var generation: UInt64 = 0
+    private var configuredEpoch: UInt64?
     private var activationPending: UInt64?
     private var sessionUsed = false
     private var relay: LoopAudioService.EndpointRelay?
@@ -1063,7 +922,8 @@ private nonisolated final class AudioEndpoint: NSObject, LoopAudioEndpoint {
                 guard let configured = matches(session, context: context) else {
                     completion(.init(superseded: true)); return
                 }
-                if !configured {
+                // A media services reset drops the configuration, whatever is reported.
+                if !configured || configuredEpoch != context.epoch {
                     // A stopped player's configuration was intentionally not
                     // read during failure detection. Preserve L3 when this
                     // recovery check discovers that its resources are invalid.
@@ -1072,12 +932,11 @@ private nonisolated final class AudioEndpoint: NSObject, LoopAudioEndpoint {
                     try atStep(.categorySet, context: context) {
                         try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
                     }
-                }
-                guard context.mayStart() else { completion(.init(superseded: true)); return }
-                if player == nil {
+                    guard context.mayStart() else { completion(.init(superseded: true)); return }
                     try? atStep(.alerts, context: context) { try session.setPrefersNoInterruptionsFromSystemAlerts(true) }
                     guard context.mayStart() else { completion(.init(superseded: true)); return }
                     try? atStep(.disconnect, context: context) { try session.setPrefersInterruptionOnRouteDisconnect(false) }
+                    configuredEpoch = context.epoch
                 }
                 guard context.mayStart() else { completion(.init(superseded: true)); return }
                 context.phase(.activating)
@@ -1085,10 +944,9 @@ private nonisolated final class AudioEndpoint: NSObject, LoopAudioEndpoint {
                     guard success else { completion(.init(error: message ?? "Audio activation failed")); return }
                     guard context.mayStart() else { completion(.init(superseded: true)); return }
                     do {
-                        guard generation < UInt64.max else { throw error("Player generation limit reached") }
                         if player == nil {
                             player = try atStep(.playerCreate, context: context) {
-                                try AVAudioPlayer(data: data!, fileTypeHint: "wav")
+                                try AVAudioPlayer(data: data!, fileTypeHint: "com.microsoft.waveform-audio") // AVFileType.wav
                             }
                             guard context.mayStart() else { discard(context); completion(.init(superseded: true)); return }
                             atStep(.loops, context: context) { player?.numberOfLoops = -1 }

@@ -237,11 +237,6 @@ final class BackgroundKeepAlive: NSObject, @MainActor ObservableObject, @preconc
         if changed || stopping { objectWillChange.send() }
     }
 
-    func audioEvent(_ notification: Notification) {
-        guard audioEnabled, Self.audioNotifications.contains(notification.name) else { return }
-        audio.notify(Self.audioEventValue(notification))
-    }
-
     /// Normalize notification metadata without querying a mutable AV object.
     nonisolated static func audioEventValue(_ notification: Notification) -> LoopAudioService.Event {
         let name = notification.name
@@ -250,9 +245,9 @@ final class BackgroundKeepAlive: NSObject, @MainActor ObservableObject, @preconc
         if name == AVAudioSession.interruptionNotification {
             guard let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return .hint }
             if type == AVAudioSession.InterruptionType.began.rawValue { return .interrupted }
-            guard type == AVAudioSession.InterruptionType.ended.rawValue else { return .hint }
-            let flags = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            return AVAudioSession.InterruptionOptions(rawValue: flags).contains(.shouldResume) ? .available : .hint
+            // Only the user ends silent playback, so the end alone is reason enough to
+            // resume, with or without the option that recommends it.
+            return type == AVAudioSession.InterruptionType.ended.rawValue ? .resume : .hint
         }
         if name == AVAudioSession.routeChangeNotification { return .routeChanged }
         if name == UIApplication.willEnterForegroundNotification ||
@@ -266,7 +261,7 @@ final class BackgroundKeepAlive: NSObject, @MainActor ObservableObject, @preconc
         }
         if #available(iOS 27.0, *), name == AVAudioSession.resumptionRecommendationNotification {
             let context = notification.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext
-            return context?.recommendation == .shouldNotResume ? .hint : .available
+            return context?.recommendation == .shouldNotResume ? .hint : .resume
         }
         return .hint
     }
