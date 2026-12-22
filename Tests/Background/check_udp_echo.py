@@ -114,7 +114,7 @@ def main():
     build = Build(options.core.resolve(), options.out.resolve())
     build.make()
     modules = UDPEchoTransportTests, UDPEchoSchedulerTests, UDPEchoNativeTests
-    # Most tests wait for their schedule, so many run at once. The others need the processor.
+    # Most tests wait for their schedule, so several share a processor. The others need it for themselves.
     waiting, loading = build.programs(), {}
     for module in modules:
         waiting.update(module.tests(build))
@@ -124,7 +124,7 @@ def main():
                             for tests in (waiting, loading))
     # Linux has a whole network of loopback addresses for long destination lists.
     with Receiver('0.0.0.0' if LINUX else '127.0.0.1', '::1') as build.receiver:
-        failed = run(waiting, 12) + run(loading, 1)
+        failed = run(waiting, min(12, 4 * os.cpu_count())) + run(loading, 1)
         assert build.receiver.ask()['valid'], 'A datagram other than one zero byte arrived.'
     if failed:
         raise SystemExit(f'{len(failed)} of {len(waiting) + len(loading)} UDP Echo tests failed: ' + ', '.join(failed))

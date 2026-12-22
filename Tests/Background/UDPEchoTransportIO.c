@@ -5,6 +5,7 @@
 #include <netdb.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -126,8 +127,8 @@ getaddrinfo (const char *node, const char *service,
         ssize_t written = write (fd, ".", 1);
 
         (void)written;
+        flock (fd, LOCK_SH); /* The test decides how long a lookup takes. */
         close (fd);
-        usleep (400000);
     }
 
     return next (node, service, hints, res);

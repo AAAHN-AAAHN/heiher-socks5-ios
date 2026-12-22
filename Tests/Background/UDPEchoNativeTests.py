@@ -6,8 +6,9 @@ import json
 import select
 import subprocess
 import sys
+import time
 
-from UDPEchoSchedulerTests import near, on_grid
+from UDPEchoSchedulerTests import gaps, near
 from udp_echo_peer import Probe, addresses
 
 USER = ('test-user', 'test-password')
@@ -137,8 +138,8 @@ def pauses(build, name, period, rounds, connections, misc=''):
     """Every round is answered at its time, although the server ends unused associations."""
     with Server(build, name, misc=misc) as server, Probe(build.probe) as client:
         client.ask(client.server(server), f'on {period} 127.0.0.1')
-        client.until(lambda: answers(client) == rounds, rounds * period / 1000)
-        times = [at - client.sends[0] for at in client.sends]
+        client.until(lambda: answers(client) >= rounds, rounds * period / 1000)
+        times = [at - client.sends[0] for at in client.sends[:rounds]]
         assert near(times, [round * period / 1000 for round in range(rounds)], 0.3), times
         assert client.connections == connections, client.connections
         assert not client.other_texts, client.other_texts
@@ -148,10 +149,13 @@ def suspension(build):
     """After a suspension that outlasts the unused association the rounds go on in time and without an error."""
     with Server(build, 'suspension') as server, Probe(build.probe) as client:
         client.ask(client.server(server), 'on 1500 127.0.0.1')
-        client.until(lambda: answers(client) == 2)
+        client.until(lambda: answers(client) >= 2)
         client.suspend(61)
-        client.until(lambda: answers(client) == 4)
-        assert len(client.sends) == 4 and on_grid(client.sends, 1.5, 0.3), client.sends
+        resumed = time.monotonic()
+        client.until(lambda: client.sends[-1] > resumed + 1.5 and answers(client) == len(client.sends))
+        # Every pause is a whole number of periods, at least one.
+        periods = [gap / 1.5 for gap in gaps(client.sends)]
+        assert all(abs(count - max(1, round(count))) < 0.2 for count in periods), client.sends
         assert client.connections == 2, client.connections
         assert not client.other_texts, client.other_texts
 

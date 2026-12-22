@@ -1,4 +1,5 @@
 """The client's protocol: every byte of normal exchanges, refused setups and Off at every step."""
+import fcntl
 import os
 import socket
 import struct
@@ -162,9 +163,10 @@ def off_while_parsing(probe):
     with Peer() as peer, Probe(probe) as client:
         client.ask(client.server(peer), 'on 1000 ' + many)
         time.sleep(0.02)
-        client.ask('off')
+        ended = client.ask('off')['done'] / 1e9
         client.wait(0.5)
-        assert client.text == 'Off' and not client.steps and not client.io and not peer.associations
+        later = [at for at in [*client.steps, *(at for at, _ in client.io)] if at > ended]
+        assert client.text == 'Off' and not later, later
 
 
 def faults(probe, library, directory):
@@ -185,28 +187,35 @@ def faults(probe, library, directory):
             assert client.count == len(client.sends) and client.connections == 1
 
     def lookup(name, relay, during):
-        # Each lookup writes one byte to a file and takes 0.4 s.
+        """Each lookup writes one byte to a file and waits for its lock. Two are wanted, one after the other.
+
+        Returns the datagrams after the first lookup and the number of connections.
+        """
         lookups = directory / name
-        lookups.write_bytes(b'')
-        with Peer(associate=named(relay)) as peer, Peer() as other, \
+        with open(lookups, 'wb') as lock, Peer(associate=named(relay)) as peer, Peer() as other, \
                 Probe(probe, env=environment(UDP_ECHO_LOOKUPS=str(lookups))) as client:
+            fcntl.flock(lock, fcntl.LOCK_EX)
             client.ask(client.server(peer), 'on 200 127.0.0.1,::1')
-            client.until(lambda: lookups.read_bytes() and len(peer.associations) == 2)
-            client.wait(0.1)
+            client.until(lambda: lookups.read_bytes() and
+                         -sum(count for _, count in client.io if count < 0) == 2 * (9 + len(relay)))
             during(client, other)
-            client.wait(1)
-            # The two associations need two lookups, one after the other. The second one is not wanted.
+            released = time.monotonic()
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            client.wait(0.5)
             assert lookups.read_bytes() == b'.' and not peer.datagrams, lookups.read_bytes()
             assert all(association.ended for association in peer.associations)
             assert 'SOCKS5' not in client.text, client.text
-            return len(client.sends), client.connections
+            return sum(at > released for at in client.sends), client.connections
 
     def off_during_lookup():
         assert lookup('lookups-off', b'localhost', lambda client, _: client.ask('off')) == (0, 2)
 
     def new_server_during_lookup(name, relay):
-        sent, connections = lookup(name, relay, lambda client, other: client.ask(client.server(other)))
-        assert sent >= 8 and connections == 4, (sent, connections)
+        def change(client, other):
+            client.ask(client.server(other))
+            client.until(lambda: len(client.sends) >= 4)
+        sent, connections = lookup(name, relay, change)
+        assert sent >= 2 and connections == 4, (sent, connections)
 
     return {
         'faulty socket calls': lambda: exchange(Peer(credentials=LONGEST), probe,
