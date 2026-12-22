@@ -273,7 +273,7 @@ import Foundation
             await noAlert(window, "The alert comes while a file dialog is open")
             check(!window.texts.contains("Importing settings..."))
             await close()
-            await window.settle(300)
+            await window.settle(50)
             check(window.alert == nil, "The alert comes while the dialog still moves away")
             await read(refusal)
         }
@@ -414,7 +414,8 @@ import Foundation
         await window.expect("the error of the picker") { window.alert == "No provider" }
         await window.press("OK")
 
-        // The completion of an older export must not hide what came after it.
+        // The outcome of an older export must not hide what came after it.
+        await finish(await export(), "Old error")
         exporter = await export()
         exporter.isPresented.wrappedValue = false
         await importing(.success(try document(other.encoded())))

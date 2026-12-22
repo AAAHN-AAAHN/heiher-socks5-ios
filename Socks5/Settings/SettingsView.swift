@@ -74,9 +74,11 @@ struct SettingsView: View {
     @State private var fileRequest: UUID?
     @State private var exportRequest: UUID?
 
+    /// An older export or retry reports nothing any more.
     private func beginFileRequest() -> UUID {
         let request = UUID()
         fileRequest = request
+        dialogs.failure = nil
         return request
     }
 
