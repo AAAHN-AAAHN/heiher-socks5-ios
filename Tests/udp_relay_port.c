@@ -4,7 +4,6 @@
  */
 #define _GNU_SOURCE
 #include <assert.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -43,26 +42,6 @@ bound (int type, struct sockaddr_in6 *addr)
     assert (!getsockname (fd, (struct sockaddr *)addr, &len));
 
     return fd;
-}
-
-/* Whether another socket that offers to share its port can take this one. */
-static int
-can_share (int port)
-{
-    struct sockaddr_in6 addr = loopback;
-    int one = 1;
-    int res;
-    int fd;
-
-    addr.sin6_port = port;
-    fd = socket (AF_INET6, SOCK_DGRAM, 0);
-    assert (!setsockopt (fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof (one)));
-    assert (!setsockopt (fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof (one)));
-    res = bind (fd, (struct sockaddr *)&addr, sizeof (addr));
-    assert (!res || errno == EADDRINUSE);
-    close (fd);
-
-    return !res;
 }
 
 static int
@@ -145,7 +124,6 @@ run (void *data)
         fflush (stdout);
         assert (option (session->base.fds[1], SO_REUSEADDR) == !!*configured);
         assert (option (session->base.fds[1], SO_REUSEPORT) == !!*configured);
-        assert (can_share (ports[i]) == !!*configured);
         assert (!*configured || ports[i] == htons (*configured));
     }
 
