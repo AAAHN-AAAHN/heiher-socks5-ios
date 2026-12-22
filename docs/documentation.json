@@ -1,18 +1,12 @@
 {
   "branch": "feature/app-icon",
-  "frozen_source": "73098efb31b349a9e5a229e1cc3d93627bb456a3",
+  "parents": {
+    "main": "835baa57952c586421a56eb6989d5bef7f26d46d"
+  },
+  "frozen_source": "721ba0ac3f0aa21ac5fd763d53fa33070f899260",
   "owned_documents": [
     "README.md",
     "docs/features/app-icon.md"
   ],
-  "parents": {
-    "main": "e30ded4906f98c2ef494fdfb5f3fd98759cc3818"
-  },
-  "readme_mirror": "docs/features/app-icon.md",
-  "validation_files": {
-    "Build/check.py": "57ccedf4cfad22ded66f22232d645d452e3fb13d",
-    "Build/check_documentation.py": "73f890ee7192c0d3e6c6e13f8cd02bb463cae2e5",
-    "Tests/AppIcon/check_icon.py": "93cfbf9a90712bc3d7d52fe460947ee4b05c9564",
-    "Tests/documentation_contract.py": "f1490e1e3258f050c1489522beb0d4080a41ba30"
-  }
+  "readme_mirror": "docs/features/app-icon.md"
 }
