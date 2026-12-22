@@ -37,7 +37,7 @@ Exact copies let a detached checkout contain its complete documentation without 
 
 ## Verification contract
 
-`Tests/documentation_contract.py` creates temporary copies of the branch with one damage each, for example a changed parent document, a missing section, a broken link of every link form, a date, an unknown commit, or changed code, and requires the matching rejection. It also requires the undamaged branch to pass.
+`Tests/documentation_contract.py` creates temporary copies of the branch with one damage each, for example a changed parent document, a missing section, broken Markdown, reference, automatic and HTML links, a date, an unknown commit, or changed code, and requires the matching rejection. It also requires the undamaged branch to pass.
 
 External links are checked for their form only. Whether a statement matches the code needs a reader.
 
