@@ -171,7 +171,7 @@ final class BackgroundKeepAlive: NSObject, @MainActor ObservableObject, @preconc
         case .denied, .restricted:
             updating = false
             requestedPermission = false
-            locationState = "Location access unavailable; enable it in Settings"
+            locationState = "Location access unavailable; enable it in iOS Settings"
             manager.stopUpdatingLocation()
         @unknown default:
             updating = false

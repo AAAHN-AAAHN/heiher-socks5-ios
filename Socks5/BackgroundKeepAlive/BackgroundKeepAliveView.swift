@@ -42,7 +42,7 @@ struct BackgroundKeepAliveView: View {
                     if let date = keepAlive.lastRead {
                         LabeledContent("Last read") { Text(date, format: .dateTime.hour().minute().second()) }
                     }
-                    Text("Allow location access in Settings. Precise Location is not required.")
+                    Text("Allow location access in iOS Settings. Precise Location is not required.")
                         .font(.footnote)
                 }
                 Section {
