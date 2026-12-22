@@ -68,7 +68,7 @@ struct BackgroundKeepAliveView: View {
                     LabeledContent("Period (ms)") {
                         TextField("Period (ms)", text: Binding(get: { udpEcho.period },
                                                                set: { udpEcho.setPeriod($0) }),
-                                  prompt: Text("1000"))
+                                  prompt: Text("Required"))
                             .foregroundStyle(Color.primary)
                             .multilineTextAlignment(.trailing)
                             .keyboardType(.numberPad)
