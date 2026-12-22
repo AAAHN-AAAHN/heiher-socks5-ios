@@ -1,57 +1,68 @@
-# Shared application and native-server baseline
+# Shared application and native engine baseline
 
 ## Purpose and scope
 
-The main branch supplies the common application source, native-server inputs and verification infrastructure from which the feature branches are composed. Its purpose is to make every feature build use the same explicit starting implementation instead of silently combining unrelated dependency revisions.
+The main branch holds the two original projects that every feature starts from: the SwiftUI application [heiher/socks5-ios](https://github.com/heiher/socks5-ios) and the C engine [heiher/hev-socks5-server](https://github.com/heiher/hev-socks5-server). The application source, Xcode project and license are byte-identical to the original. The engine is used at the exact commits recorded in `Build/upstream.json`, without a patch. Main adds only the shared build and verification tools and their documents, never a user feature.
 
-Main contains the upstream Socks5 application and Xcode project without application-source changes. The upstream README is retained verbatim in `docs/upstream/README.md`; the upstream `LICENSE` is retained at the repository root. The committed XCFramework is an unpatched baseline built from the locked native sources, not a substitute for a feature-enabled generated framework. Main itself does not include the feature patches, persistent settings, traffic tables, background services or custom icon integration supplied by their respective branches.
+The product for daily use is the integrated release, which combines six features. Main is the reference they are compared with.
+
+| Branch | Responsibility | Parent |
+| --- | --- | --- |
+| `feature/udp-compat` | UDP relay behavior of the engine for every client | `main` |
+| `feature/traffic-statistics` | Metering of socket traffic and the Statistics screen | `feature/udp-compat` |
+| `feature/background` | Continuous location, silent audio and Periodic UDP Echo | `feature/udp-compat` |
+| `feature/server-control` | Server settings, validation, start, stop and native lifecycle | `main` |
+| `feature/settings-persistence` | Saving, restoring, importing and exporting the settings | `feature/server-control` |
+| `feature/app-icon` | App icon | `main` |
+| `release/integrated` | Combination of all features and the product | all six features |
 
 ## Functional behavior
 
-The upstream application exposes the server through its existing interface. The native engine supports IPv4/IPv6, SOCKS CONNECT, UDP ASSOCIATE, the supported UDP-over-TCP command and username/password authentication. The exact feature set and app resources for a checkout are declared in `Build/features.json`; the baseline declares no feature patches.
+The application shows one screen with the engine's settings: workers, listen address and port, UDP listen address and port, outgoing IPv4 and IPv6 bind addresses, bind interface, one username and password, and an IPv6-only switch. Start runs the engine on a background queue until Stop. The values are not saved.
 
-On Linux with UDP segmentation support, the upstream engine can group equal-sized relay datagrams; truncated receives are not forwarded. Empty circular buffers reset their read position before subsequent writes.
-
-Domain destinations use the configured address family. UDP forwarding accepts empty payloads and continues past individual resolution or send failures; cancellation and association setup failures remain terminal.
-
-The feature relationships are one-way. UDP compatibility supplies transport behavior to traffic statistics and the Background SOCKS5 client. Server control supplies configuration and lifecycle management to settings persistence. Background owns audio, location and its independent SOCKS5 UDP Echo client; the app icon owns its asset integration. The integrated release combines all six owners through its root view and ordered native-patch list.
-
-Documentation inheritance is independent of the frozen executable-composition reference. `Build/features.json` and `Build/upstream.json` identify functional inputs. `docs/documentation.json` identifies the branch's document parents and frozen-code comparison boundary. This separation lets documentation follow the current parent without changing dependency versions, native behavior or test inputs.
-
-The task-system input normalizes nanosecond carry at exact-second deadlines and includes its upstream finalization, timed condition-waiter, join and channel cleanup corrections. The application source and Xcode project retain their upstream identities; these native dependency fixes add no Ping or ICMP command.
+The engine supports IPv4 and IPv6, the SOCKS5 `CONNECT` and `UDP ASSOCIATE` commands, the extended UDP-in-TCP command, and optional username and password authentication. Domain destinations use the configured address family. Toward a destination, forwarding continues after a single datagram cannot be resolved or sent. Behavior that a feature changes is described in that feature's document.
 
 ## Implementation and ownership
 
-`Build/upstream.json` records the upstream application revision and the server, core, task-system and YAML revisions. The effective submodule revisions are explicit immutable pins. A clean fresh clone first validates every raw source and index input, selects those exact pins even when a recorded server gitlink differs, and validates again. A reused dirty or mismatched checkout is rejected before patching. `Build/baseline-framework.json` records the committed framework inventory. The source identifiers are machine inputs to reproducibility checks; they are not instructions to fetch floating dependencies.
+`Build/upstream.json` pins the original application commit and the engine commit with its three submodules. `HevSocks5Server.xcframework` is built from these engine sources without patches; `Build/baseline-framework.json` records the commit that built it, the Xcode and SDK versions and the hash of every file.
 
-`Build/check.py` checks source-lock agreement, framework contents and feature composition. Before applying a native patch it requires the complete tracked working tree and index, including executable modes, to match the declared native revision. Raw bytes and Git modes are checked independently of local index flags, filters and ignore rules; only known generated output roots are exempt. Reversing the patches first checks each native HEAD and must restore those same tracked inputs, including build scripts and Makefiles, not only C and header files. Formatting follows the pinned native project's clang-format rules.
+A change belongs to the branch that owns the behavior and reaches other branches only by merging. Each branch records its parents in `docs/documentation.json` and declares in `Build/features.json` its native patches in order, the files it adds or changes, its checks and its UI tests. The tools in `Build` read this data. They are owned by main and identical in every branch.
 
-A feature build applies only the ordered patch entries from its manifest. Build outputs use validated composition names, unlinked output paths and a fixed source commit. CI defaults to the triggering commit, not a moving branch tip; an explicit reusable-workflow ref remains selectable. The application worktree is checked against that commit as raw bytes and Git modes at entry and before success. Source ZIP inventory, bytes and modes are verified against the commit; local archive attributes cannot silently omit or rewrite inputs. After safe output preparation, retries invalidate old products and provenance while retaining diagnostic logs. Only the prepared output directory published by this build step is eligible for CI upload; rejection before preparation leaves previous files untouched and does not re-publish them. The verified source ZIP supplies the Apple product copy and the published source copy. Generated frameworks are placed into unique product-source copies that are removed on completion or failure. The tracked baseline framework and source checkout remain unchanged. An application archive is therefore associated with both its exact source and the generated native implementation it actually links.
-
-The main specification is mirrored by the root README. Shared build guidance, documentation rules, governing principles and upstream documentation are inherited byte-for-byte by descendants. A child's root README describes that child's functionality; the parent's README is retained under the branch-document path defined by the documentation contract.
+Children contain the documents of their parents unchanged. The README of a parent is kept under docs/branches, and the original application README under `docs/upstream`.
 
 ## Design rationale and resource cost
 
-A common unpatched baseline prevents accidental feature coupling and makes native patch order reviewable. Explicit immutable source inputs avoid depending on whatever a remote branch happens to contain during a build. Separate product copies prevent a generated binary from being confused with the source artifact that produced it.
+One unmodified baseline makes every custom change visible as a difference and allows an engine update to start in one place. Exact commits keep a build from depending on what a remote branch happens to contain. Building the framework from the pinned sources keeps application and engine consistent; the binary shipped with the original application is not used.
 
-These mechanisms operate in build and verification processes. They introduce no app timer, packet-processing allocation, observer, worker or networking layer. The underlying native server still uses resources according to its own implementation. A reproducible source inventory does not by itself establish binary reproducibility, application correctness or minimum energy consumption.
+Main adds nothing to the running application: no timer, thread, allocation or network access.
 
 ## Verification contract
 
-`Tests/baseline_audit.py` exercises the real source-check functions in isolated Git fixtures. It verifies rejection of modified and staged native inputs, source-identity drift, unsafe output names, altered source archives and masked final worktree changes, preservation of diagnostic records, invalidation of stale products and success markers, disposable-copy cleanup and rejection of Python execution that disables required assertions. Negative controls establish that a checker distinguishes valid input from an implementation that omits the required safeguard. `Tests/tcp_smoke_contract.py` independently exercises the smoke script with controlled SOCKS replies and an incomplete echo worker; these controls are not native-engine tests.
+| Environment | State |
+| --- | --- |
+| Minimum system | iOS 17.2, set in the Xcode project |
+| Target system | iPhone with iOS 27, installed through SideStore or run as a guest in LiveContainer |
+| Build | Xcode 27.1 and its iOS SDK on GitHub Actions; the engine also with GCC on Linux |
+| Executed | The unpatched engine on macOS and Linux with a real TCP connection through SOCKS5, and on Linux with all of its authors' functional tests |
+| Not executed | The application on a device, in SideStore or in LiveContainer |
 
-The normal source checks are `python3 Build/check.py baseline` and `python3 Build/check.py composition`. The baseline contract invokes `Build/check_documentation.py`, which separately checks current-parent document copies, uniform authored structure, links and frozen non-document inputs. `Tests/documentation_contract.py` tests those documentation checks using disposable worktrees; it does not change app test oracles.
-
-`bash Build/build.sh` runs the applicable native and model checks. On an Apple host, the relevant build route also creates the generated framework and application archive. Source checks, native execution, SDK compilation, archive creation, Simulator execution and physical-device execution are distinct results. A source ZIP alone does not provide the complete reachable Git objects required by the repository's exact-input controls.
+The checks compare every inherited file with its owner, the engine with its pinned commits and the framework with its record. They then build the engine, run its own functional tests, open a real SOCKS5 connection through it, build the framework for every Apple platform of the original and archive the application. The [build and verification guide](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md) describes the stages and what each result proves.
 
 ## Operation and limitations
 
-Use a clean full-history checkout and the commands selected by the checkout's feature manifest and workflow. Main is a baseline, not the integrated six-feature deliverable. Do not link a feature app against the committed unpatched framework when its public native interface requires a generated feature framework.
+Limits of the original that main keeps:
 
-The committed baseline framework's inventory records Xcode 27.1 and iPhoneOS SDK 27.1 as its build environment. This identifies that checked-in artifact; it is not evidence of runtime execution on the target phone. Feature and release product checks use their own recorded SDK and generated framework rather than treating the baseline build environment as the device's environment.
+- The screen places the credentials in a quoted configuration text without escaping. A username or password with an apostrophe does not work here or in a feature without server control.
+- Stop has an effect only after the engine has started. A Stop during startup can be lost. With more than one worker, which is the default, the engine then never ends, and the screen allows no other Start until the application is restarted.
+- UDP over iOS sockets has the limits that UDP compatibility corrects, among them connected sockets with destination port 0 and datagrams above 1,500 bytes.
+- The engine keeps running only while iOS lets the application run. Background keep-alive belongs to its own feature.
 
-The configured minimum iOS version is 17.2. The primary intended deployment is a physical iOS 27 device through SideStore standalone installation or LiveContainer guest execution. Those environments have different signing, containers, permissions and shared-session boundaries. Host and Simulator results do not certify either physical installation route, background survival or device power consumption.
+Do not link a feature with the framework of main when its application source uses functions of a patched engine; the build tools always link the framework built from the declared patches.
 
 ## Related documents
 
-The [build and verification guide](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md) describes execution layers. The [documentation contract](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/documentation.md) defines inheritance and code preservation. The [upstream README](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/upstream/README.md) and [governing principles](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/top-level-principles.md) are retained as exact source documents.
+- [Build and verification](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md)
+- [Documentation rules](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/documentation.md)
+- [Documentation map](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/README.md)
+- [Original application README](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/upstream/README.md)
+- [Governing principles](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/top-level-principles.md)
