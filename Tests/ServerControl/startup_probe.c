@@ -1,10 +1,12 @@
 /*
  * The actual engine and a quit request at each point around a start. Every server
  * must end as requested, close its clients, and leave no descriptor and no port.
+ * None may take the signals of a crash away from the process.
  */
 #include <assert.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +53,7 @@ checked_thread_create (pthread_t *thread, const pthread_attr_t *attr,
 static struct sockaddr_in address = { .sin_family = AF_INET };
 static int clients[8];
 static int quit_before_run;
+static struct sigaction segv, bus;
 static atomic_int listening;
 
 static void
@@ -127,6 +130,19 @@ open_descriptors (void)
 }
 
 static void
+expect_same_crash_signals (void)
+{
+    struct sigaction action;
+
+    assert (sigaction (SIGSEGV, NULL, &action) == 0 &&
+            action.sa_sigaction == segv.sa_sigaction &&
+            "The engine has replaced the handler of SIGSEGV");
+    assert (sigaction (SIGBUS, NULL, &action) == 0 &&
+            action.sa_sigaction == bus.sa_sigaction &&
+            "The engine has replaced the handler of SIGBUS");
+}
+
+static void
 expect_free_port (void)
 {
     int fd = socket (AF_INET, SOCK_STREAM, 0);
@@ -159,6 +175,8 @@ main (int argc, char **argv)
     address.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
     address.sin_port = htons (atoi (argv[2]));
     before = open_descriptors ();
+    assert (sigaction (SIGSEGV, NULL, &segv) == 0);
+    assert (sigaction (SIGBUS, NULL, &bus) == 0);
 
     /* Before the start, with and without prepare, and also if the start fails. */
     for (i = 0; i < 8; i++) {
@@ -194,6 +212,7 @@ main (int argc, char **argv)
                 reply[0] == 5 && reply[1] == 0 &&
                 "A dropped request has stopped the next server");
     }
+    expect_same_crash_signals ();
 
     /* While the server runs and its clients are connected. */
     hev_socks5_server_quit ();
@@ -201,6 +220,7 @@ main (int argc, char **argv)
     expect_closed_clients ();
     expect_free_port ();
     assert (open_descriptors () == before && "A server left a descriptor");
+    expect_same_crash_signals ();
 
     return 0;
 }

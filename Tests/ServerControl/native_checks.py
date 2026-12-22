@@ -30,7 +30,8 @@ def quit_requests(core, out):
     for workers in ('1', '4', '64'):
         subprocess.run([program, workers, settings()['listenPort']], check=True, timeout=60,
                        env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
-        print(f'PASS: {workers} workers: a quit request before, during or after a start ends exactly the server it is for')
+        print(f'PASS: {workers} workers: a quit request before, during or after a start ends exactly the server it is for; '
+              'the handlers of a crash stay')
 
 
 def parsed_configuration(host, core, out):
