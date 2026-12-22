@@ -1,23 +1,19 @@
 import SwiftUI
-import HevSocks5Server
 
 @MainActor
 struct TrafficStatisticsView: View {
     let isVisible: Bool
     @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .caption) private var labelColumnWidth: CGFloat = 40
-    @State private var statistics = TrafficStatistics()
-    @State private var clients = EndpointTrafficStatistics()
-    @State private var clientsIncomplete = false
-    @State private var sampledGeneration: UInt32? = nil
+    @State private var statistics = TrafficStatisticsSampler()
 
     var body: some View {
         NavigationStack {
             if isVisible && scenePhase == .active {
-                let clientRows = clients.rows
+                let clientRows = statistics.endpoints.rows
                 Form {
                     Section {
-                        summary(statistics, id: "total")
+                        summary(statistics.total, id: "total")
                     } header: {
                         Text("Total")
                             .font(.body.weight(.bold))
@@ -34,13 +30,13 @@ struct TrafficStatisticsView: View {
                                 .accessibilityIdentifier("client-\(client.id)")
                         }
                     }
-                    if clientRows.isEmpty || clientsIncomplete {
+                    if clientRows.isEmpty || statistics.isOutdated {
                         Section {
                             if clientRows.isEmpty {
                                 Text("No peer socket I/O recorded yet.")
                                     .foregroundStyle(.secondary)
                             }
-                            if clientsIncomplete {
+                            if statistics.isOutdated {
                                 Text("Statistics are awaiting a complete update.")
                                     .font(.footnote)
                             }
@@ -63,22 +59,7 @@ struct TrafficStatisticsView: View {
                     .foregroundStyle(.secondary)
                 }
                 .navigationTitle("Statistics")
-            }
-        }
-        .task(id: isVisible && scenePhase == .active) {
-            guard isVisible && scenePhase == .active && !Task.isCancelled else { return }
-            statistics = TrafficStatistics()
-            clients = EndpointTrafficStatistics()
-            clientsIncomplete = false
-            sampledGeneration = nil
-            sample()
-            while !Task.isCancelled {
-                let now = Date().timeIntervalSinceReferenceDate
-                let delay = ((now * 2).rounded(.down) + 1) / 2 - now
-                do { try await Task.sleep(for: .seconds(delay)) }
-                catch { return }
-                guard !Task.isCancelled else { return }
-                sample()
+                .task { await TrafficStatisticsSampler.run { statistics.sample(resuming: $0) } }
             }
         }
     }
@@ -141,55 +122,5 @@ struct TrafficStatisticsView: View {
             .padding(.horizontal, 4)
             .frame(maxWidth: .infinity, alignment: .center)
             .accessibilityIdentifier(id)
-    }
-
-    private func sample() {
-        let generation = hev_socks5_server_endpoint_generation()
-        var received: UInt64 = 0
-        var sent: UInt64 = 0
-        guard hev_socks5_server_endpoint_try_stats(&received, &sent) == 0 else {
-            clientsIncomplete = true
-            return
-        }
-        // Concurrent registration can defer row updates across multiple samples;
-        // keep cached rows while subsequent samples retry the bounded copy.
-        let capacity = hev_socks5_server_endpoint_try_rows(nil, 0)
-        guard capacity >= 0 else {
-            clientsIncomplete = true
-            return
-        }
-        var rows = [HevSocks5EndpointStats](repeating: HevSocks5EndpointStats(), count: capacity)
-        let required = rows.withUnsafeMutableBufferPointer {
-            hev_socks5_server_endpoint_try_rows($0.baseAddress, $0.count)
-        }
-        guard required >= 0 else {
-            clientsIncomplete = true
-            return
-        }
-        let time = ProcessInfo.processInfo.systemUptime
-        let sameGeneration = sampledGeneration == generation
-        var sampledStatistics = sameGeneration ? statistics : TrafficStatistics()
-        sampledStatistics.sample(received: received, sent: sent, at: time)
-        // Build one value snapshot before publishing; per-row State writes can
-        // repeatedly copy the dictionary and invalidate the same view state.
-        var sampledClients = sameGeneration ? clients : EndpointTrafficStatistics()
-        for var row in rows.prefix(min(capacity, required)) {
-            sampledClients.sample(id: row.id, address: withUnsafePointer(to: &row.address) {
-                $0.withMemoryRebound(to: CChar.self, capacity: 64) { String(cString: $0) }
-            }, received: row.received, sent: row.sent, at: time)
-        }
-        // A native restart can occur between any two reads. Clear the old run
-        // and discard this mixed snapshot; the next regular tick reads the new run.
-        guard generation == hev_socks5_server_endpoint_generation() else {
-            statistics = TrafficStatistics()
-            clients = EndpointTrafficStatistics()
-            clientsIncomplete = false
-            sampledGeneration = nil
-            return
-        }
-        statistics = sampledStatistics
-        clients = sampledClients
-        clientsIncomplete = required > capacity
-        sampledGeneration = generation
     }
 }
