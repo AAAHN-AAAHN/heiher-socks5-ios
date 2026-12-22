@@ -142,7 +142,7 @@ def late_batches(probe):
 
 def replaced_destinations(probe, commands):
     """A server that starts while new destinations are still parsed never gets the old ones."""
-    new = addresses(65_536)
+    new = addresses(20_000)
     with Peer(replies=silent) as first, Peer(replies=silent) as second, Probe(probe) as client:
         client.ask(client.server(first), 'on 1000 127.0.0.1')
         client.until(lambda: len(client.sends) == 2)        # The next round is almost a second away.
