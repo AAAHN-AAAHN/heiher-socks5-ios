@@ -576,27 +576,45 @@ test_heavy_updates (void)
     assert (accepted > 0);
 }
 
+static double
+now (clockid_t clock)
+{
+    struct timespec time;
+
+    clock_gettime (clock, &time);
+    return time.tv_sec * 1e9 + time.tv_nsec;
+}
+
+/* A start releases memory only while nobody reads. The reader rests as long as
+ * it has read, otherwise the memory and with it the readings would only grow. */
 static void *
 read_always (void *stop)
 {
     while (!atomic_load ((atomic_int *)stop)) {
+        double begin = now (CLOCK_MONOTONIC);
         uint64_t in = 0, out = 0;
 
         if (wm_try_snapshot (NULL, NULL, &in, &out) != SIZE_MAX)
             assert (out == 2 * in);
-        usleep (20);
+        usleep (20 + (now (CLOCK_MONOTONIC) - begin) / 1000);
     }
     return NULL;
 }
 
+/* Registers its addresses again in each session. */
 static void *
 write_external (void *stop)
 {
-    WmWorker *worker = wm_worker_new ();
+    while (!atomic_load ((atomic_int *)stop)) {
+        WmWorker *worker = wm_worker_new ();
+        uint32_t session = wm_generation ();
 
-    for (uint32_t i = 0; !atomic_load ((atomic_int *)stop); i++)
-        wm_add (peer4 (worker, 0x0a200000 + i % 5000), 1, 2);
-    wm_worker_release (worker);
+        for (uint32_t i = 0;
+             session == wm_generation () && !atomic_load ((atomic_int *)stop);
+             i++)
+            wm_add (peer4 (worker, 0x0a200000 + i % 100), 1, 2);
+        wm_worker_release (worker);
+    }
     return NULL;
 }
 
@@ -609,12 +627,12 @@ test_concurrent_sessions (void)
 
     assert (!pthread_create (&threads[0], NULL, read_always, &stop));
     assert (!pthread_create (&threads[1], NULL, write_external, &stop));
-    for (uint32_t session = 0; session < 200; session++) {
+    for (uint32_t session = 0; session < 2000; session++) {
         WmWorker *worker = wm_worker_new ();
 
         wm_begin_session ();
-        for (uint32_t i = 0; i < 1000; i++)
-            wm_add (peer4 (worker, 0x0a300000 + session * 1000 + i), 1, 2);
+        for (uint32_t i = 0; i < 100; i++)
+            wm_add (peer4 (worker, 0x0a300000 + session * 100 + i), 1, 2);
         wm_worker_release (worker);
     }
     atomic_store (&stop, 1);
@@ -633,18 +651,15 @@ count_alone (void *result)
     const int count = 20000000;
     WmWorker *worker = wm_worker_new ();
     WmPeer *peer = peer4 (worker, 0x0a000a01);
-    struct timespec begin, end;
+    double begin;
 
     atomic_fetch_add (&workers_ready, 1);
     while (atomic_load (&workers_ready) < workers_wanted)
         sched_yield ();
-    clock_gettime (CLOCK_THREAD_CPUTIME_ID, &begin);
+    begin = now (CLOCK_THREAD_CPUTIME_ID);
     for (int i = 0; i < count; i++)
         wm_add (peer, 1, 1);
-    clock_gettime (CLOCK_THREAD_CPUTIME_ID, &end);
-    *(double *)result =
-        ((end.tv_sec - begin.tv_sec) * 1e9 + end.tv_nsec - begin.tv_nsec) /
-        count;
+    *(double *)result = (now (CLOCK_THREAD_CPUTIME_ID) - begin) / count;
     wm_worker_release (worker);
     return NULL;
 }
