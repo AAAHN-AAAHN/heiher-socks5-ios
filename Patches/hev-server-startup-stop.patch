@@ -1,66 +1,47 @@
 diff --git a/src/hev-socks5-proxy.c b/src/hev-socks5-proxy.c
+index f9a1f9979b7722fd677cae4fc39510af37d57410..6e6ce22e821fe57eaea860b304222e3f095da534 100644
 --- a/src/hev-socks5-proxy.c
 +++ b/src/hev-socks5-proxy.c
-@@ -63,6 +63,7 @@
-     size_t len = 0;
-     ssize_t nread;
-     FILE *fp;
-+    int res;
- 
-     fp = fopen (file, "r");
-     if (!fp) {
-@@ -99,10 +100,11 @@
-         }
-     }
- 
-+    res = !feof (fp) || ferror (fp) ? -1 : 0;
-     free (line);
-     fclose (fp);
- 
--    return 0;
-+    return res;
- }
- 
- static int
-@@ -121,6 +123,8 @@
- 
-     if (!file && !name && !pass)
-         return 0;
-+    if (!file && (!name || !pass))
-+        return -1;
- 
-     auth = hev_socks5_authenticator_new ();
-     if (!auth)
-@@ -136,8 +140,11 @@
- 
-         user = hev_socks5_user_mark_new (name, strlen (name), pass,
-                                          strlen (pass), 0);
--        if (user)
--            hev_socks5_authenticator_add (auth, HEV_SOCKS5_USER (user));
-+        if (!user) {
-+            hev_object_unref (HEV_OBJECT (auth));
-+            return -1;
-+        }
-+        hev_socks5_authenticator_add (auth, HEV_SOCKS5_USER (user));
-     }
- 
-     workers = hev_config_get_workers ();
-diff --git a/src/hev-socks5-proxy.c b/src/hev-socks5-proxy.c
---- a/src/hev-socks5-proxy.c
-+++ b/src/hev-socks5-proxy.c
-@@ -27,6 +27,7 @@
- #include "hev-config.h"
- #include "hev-logger.h"
+@@ -29,6 +29,7 @@
  #include "hev-socks5-worker.h"
-+#include "hev-socks5-session.h"
  #include "hev-socket-factory.h"
  #include "hev-socks5-user-mark.h"
++#include "hev-socks5-session.h"
  
-@@ -316,4 +317,7 @@
-     LOG_D ("socks5 proxy init");
-+
-+    /* Shared class tables must be complete before any worker can use them. */
+ #include "hev-socks5-proxy.h"
+ 
+@@ -348,6 +349,9 @@ hev_socks5_proxy_init (void)
+ 
+     atomic_fetch_and (&tsync, ~(SYNC_CONT | SYNC_ABRT));
+ 
++    /* The workers share the class tables, whose first use is not atomic. */
 +    hev_socks5_session_class ();
++
+     for (i = 0; i < workers; i++) {
+         HevSocks5Worker *worker;
+         int fd;
+@@ -427,6 +431,9 @@ retry:
+         int workers = hev_config_get_workers ();
+         int i;
  
-     listen_addr = hev_config_get_listen_address ();
-     listen_port = hev_config_get_listen_port ();
++        /* Workers still wait if a stop was pending before the start. */
++        atomic_fetch_or (&tsync, SYNC_ABRT);
++
+         for (i = 0; i < workers; i++) {
+             if (worker_list[i].ts)
+                 pthread_join (worker_list[i].thread, NULL);
+diff --git a/src/hev-socks5-worker.c b/src/hev-socks5-worker.c
+index 7d5130b6974ebd04108909d2e0822e9725accb07..daccb423345b8f350b7c517b193aa6bc2ca36cd7 100644
+--- a/src/hev-socks5-worker.c
++++ b/src/hev-socks5-worker.c
+@@ -57,6 +57,10 @@ task_io_yielder (HevTaskYieldType type, void *data)
+ {
+     HevSocks5Worker *self = data;
+ 
++    /* The wakeup of a stop is lost if this task has not waited before. */
++    if (!READ_ONCE (self->run))
++        return -1;
++
+     hev_task_yield (type);
+ 
+     return READ_ONCE (self->run) ? 0 : -1;
