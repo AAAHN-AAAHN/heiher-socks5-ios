@@ -67,12 +67,12 @@ def datagram(host, port=0):
 
 
 def free_port():
-    """A free port that no system gives to a socket without a chosen one."""
+    """A port without a listener that no system gives to a socket without a chosen one."""
     while True:
         port = random.randrange(20000, 30000)
-        with socket.socket(socket.AF_INET6) as probe, contextlib.suppress(OSError):
-            probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-            probe.bind(('::', port))
+        try:  # A bound socket would be inherited by a process that another thread starts, and block the port.
+            socket.create_connection(('127.0.0.1', port), LIMIT).close()
+        except ConnectionRefusedError:
             return port
 
 
