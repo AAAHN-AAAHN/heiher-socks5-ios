@@ -146,11 +146,11 @@ def fixture(command, out):
 def results(out, count):
     """Every test method ran and passed; screenshots get their readable names."""
     bundle = out / 'UI.xcresult'
-    summary = json.loads(output('xcrun', 'xcresulttool', 'get', 'test-results', 'summary', '--path', bundle))
+    summary = json.loads(output('xcrun', 'xcresulttool', 'get', 'test-results', 'summary', '--path', bundle, limit=180))
     for failure in summary.get('testFailures', []):
         print('FAILED', failure.get('testName'), failure.get('failureText'), flush=True)
     folder = out / 'attachments'
-    output('xcrun', 'xcresulttool', 'export', 'attachments', '--path', bundle, '--output-path', folder)
+    output('xcrun', 'xcresulttool', 'export', 'attachments', '--path', bundle, '--output-path', folder, limit=180)
     for test in json.loads((folder / 'manifest.json').read_text()):
         for item in test['attachments']:
             (folder / item['exportedFileName']).rename(folder / item['suggestedHumanReadableName'])
