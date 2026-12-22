@@ -114,7 +114,14 @@ final class ControlledEndpoint: LoopAudioEndpoint, @unchecked Sendable {
                 if restart { check(obsoleteRequestSkipped, "QUEUED_CLAIM_OFF_ON_BARRIER_LOST") }
             }
             if cancel {
-                check(try await wait { state.use { $0.text == "Off" } }, "QUEUED_CLAIM_OFF_DID_NOT_DRAIN")
+                // "Off" is also the initial text: wait for one cancelled start
+                // and one stop before the absence of requests is checked.
+                let completed = Locked((UInt64(0), true))
+                check(try await wait {
+                    service.diagnostics { seen in completed.use { $0 = (seen.completedOperations, seen.operation != nil) } }
+                    return completed.use { $0 == (2, false) }
+                }, "QUEUED_CLAIM_OFF_DID_NOT_DRAIN")
+                check(try await wait { state.use { $0.text == "Off" } }, "QUEUED_CLAIM_OFF_NOT_SHOWN")
                 check(events.use { $0.isEmpty } && ended.use { $0.isEmpty }, "QUEUED_OFF_ISSUED_AUDIO_OR_CLAIM")
             } else {
                 check(try await wait { state.use { $0.text == "Playing silent WAV continuously" } },

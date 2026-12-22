@@ -107,6 +107,19 @@ private final class BoundaryValue<T>: @unchecked Sendable {
                 service.diagnostics { continuation.resume(returning: $0) }
             }
         }
+        // "Off" is also the initial text, so it does not prove that a stop ran.
+        // Wait for the completed operations first; the text must then follow.
+        func settledOff(operations: UInt64, _ message: String) async throws {
+            let end = ProcessInfo.processInfo.systemUptime + 3
+            var seen = await snapshot()
+            while (seen.completedOperations < operations || seen.operation != nil) &&
+                  ProcessInfo.processInfo.systemUptime < end {
+                try await Task.sleep(nanoseconds: 1_000_000)
+                seen = await snapshot()
+            }
+            check(seen.completedOperations == operations && seen.operation == nil, message)
+            try await until(off, message)
+        }
         func start() async throws {
             service.setEnabled(true, owner: owner)
             try await until(playing, "ACTUAL_ADAPTER_START_FAILED")
@@ -140,7 +153,9 @@ private final class BoundaryValue<T>: @unchecked Sendable {
                 }
             }
             service.setEnabled(true, owner: owner)
-            try await until({ fixture.use { $0.hook == nil } && off() }, "OFF_BOUNDARY_NOT_REACHED")
+            // One cancelled start and one stop.
+            try await settledOff(operations: 2, "OFF_BOUNDARY_NOT_DRAINED")
+            check(fixture.use { $0.hook == nil }, "OFF_BOUNDARY_NOT_REACHED")
             check(!publications.use { $0.contains("Playing silent WAV continuously") }, "LATE_PLAYING_AFTER_OFF")
             check(!fixture.use { $0.physicalPlaying }, "PLAYER_RUNNING_AFTER_OFF")
             check(fixture.use { $0.livePlayers } == 0, "PLAYER_RETAINED_AFTER_OFF")
@@ -248,7 +263,9 @@ private final class BoundaryValue<T>: @unchecked Sendable {
                     $0.hook = { service.setEnabled(false, owner: owner) }
                 }
                 service.setEnabled(true, owner: owner)
-                try await until({ count("category-set") == 1 && off() }, "CATEGORY_FAILURE_NOT_DRAINED")
+                // One failed start and one stop.
+                try await settledOff(operations: 2, "CATEGORY_FAILURE_NOT_DRAINED")
+                check(count("category-set") == 1, "CATEGORY_FAILURE_NOT_REACHED")
                 check(count("activate") == 0 && count("deactivate") == 0, "SETUP_FAILURE_RELEASED_UNOWNED_SESSION")
             case "prepare-failure", "play-failure", "player-failure":
                 let key = name == "prepare-failure" ? "prepare" : name == "play-failure" ? "play" : "player-init"
