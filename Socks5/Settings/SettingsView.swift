@@ -16,6 +16,20 @@ struct SettingsDocument: FileDocument {
     }
 }
 
+/// Why the saved settings cannot be edited yet. The roots show it above every locked input.
+@MainActor
+struct SettingsNotice: View {
+    @ObservedObject var settings: SettingsStore
+
+    var body: some View {
+        if settings.loadState != .ready {
+            Text(settings.errorMessage ?? "Loading saved settings...")
+                .font(.footnote)
+                .padding()
+        }
+    }
+}
+
 @MainActor
 struct SettingsView: View {
     @ObservedObject var settings: SettingsStore
@@ -57,7 +71,7 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    .disabled(preparingExport || settings.loadState == .loading)
+                    .disabled(preparingExport || settings.loadState != .ready)
                     Button("Import JSON") {
                         _ = beginFileRequest()
                         importing = true
@@ -75,14 +89,19 @@ struct SettingsView: View {
                 if let error = settings.errorMessage {
                     Section("Storage error") {
                         Text(error)
-                        Button("Retry Save") {
-                            let request = beginFileRequest()
-                            Task { @MainActor in
-                                do { try await settings.flush() }
-                                catch {
-                                    if fileRequest == request { message = error.localizedDescription }
+                        if settings.loadState == .ready {
+                            Button("Retry Save") {
+                                let request = beginFileRequest()
+                                Task { @MainActor in
+                                    do { try await settings.flush() }
+                                    catch {
+                                        if fileRequest == request { message = error.localizedDescription }
+                                    }
                                 }
                             }
+                        } else {
+                            Button("Retry Loading") { settings.retryLoad() }
+                                .disabled(settings.loadState == .loading)
                         }
                     }
                 } else if settings.loadState == .loading {

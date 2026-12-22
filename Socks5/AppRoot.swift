@@ -7,6 +7,7 @@ struct AppRoot: View {
     /// The Start/Stop choice that the server has received. It outlives the window, so that
     /// a new window does not repeat a restored Start.
     @Binding var appliedChoice: SettingsStore.Change?
+    @Environment(\.scenePhase) private var scenePhase
 
     private var selectedTab: Binding<AppSettings.Tab> {
         Binding(get: { settings.value.selectedTab == .settings ? .settings : .server },
@@ -25,6 +26,7 @@ struct AppRoot: View {
     var body: some View {
         TabView(selection: selectedTab) {
             ScrollView {
+                SettingsNotice(settings: settings)
                 ContentView(configuration: settings.binding(\.server), server: server,
                             start: {
                                 settings.set(\.serverRunning, true)
@@ -33,7 +35,8 @@ struct AppRoot: View {
                                 settings.set(\.serverRunning, false)
                                 server.apply(settings.value.server, running: settings.value.serverRunning)
                             }, stopEnabled: server.isRunning || settings.value.serverRunning,
-                            errorMessage: settings.errorMessage)
+                            errorMessage: settings.loadState == .ready ? settings.errorMessage : nil)
+                    .disabled(settings.loadState != .ready)
             }
                 .tabItem { Label("Server", systemImage: "network") }
                 .tag(AppSettings.Tab.server)
@@ -42,6 +45,6 @@ struct AppRoot: View {
                 .tag(AppSettings.Tab.settings)
         }
         .onChange(of: settings.change, initial: true) { _, _ in applySettings() }
-        .onChange(of: settings.loadState) { _, _ in applySettings() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { settings.retryLoad() } }
     }
 }

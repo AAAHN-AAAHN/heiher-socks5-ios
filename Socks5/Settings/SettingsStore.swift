@@ -84,9 +84,7 @@ final class SettingsStore: @MainActor ObservableObject {
     private var pending: AppSettings?
     private var pendingImport: Import?
     private var activeImport: Import?
-    // Keep the latest edit per path in acceptance order. Whole-value and nested
-    // paths can overlap, so unordered dictionary traversal would lose newer input.
-    private var earlyEdits: [(path: PartialKeyPath<AppSettings>, apply: (inout AppSettings) -> Void)] = []
+    private var earlyEdits: [PartialKeyPath<AppSettings>: (inout AppSettings) -> Void] = [:]
     private var flushWaiters: [CheckedContinuation<Void, Error>] = []
     private var storageFailure: Error?
 
@@ -130,7 +128,10 @@ final class SettingsStore: @MainActor ObservableObject {
         Binding(get: { self.value[keyPath: path] }, set: { self.set(path, $0) })
     }
 
+    /// Until the saved settings are known, only a switch or a tab is accepted: it means the same
+    /// whatever the saved value is. A text or a group would carry the defaults shown meanwhile.
     func set<Value>(_ path: WritableKeyPath<AppSettings, Value>, _ newValue: Value) {
+        guard loadState == .ready || newValue is Bool || newValue is AppSettings.Tab else { return }
         // Even an unchanged explicit Off invalidates a delayed import.
         supersedeImports()
         var next = value
@@ -147,12 +148,15 @@ final class SettingsStore: @MainActor ObservableObject {
                 storageFailure == nil && !migrationPending) ? nil : next
             savePending = saving != nil || pending != nil
         } else {
-            earlyEdits.removeAll { $0.path == path }
-            earlyEdits.append((path, { $0[keyPath: path] = newValue }))
+            earlyEdits[path] = { $0[keyPath: path] = newValue }
             savePending = true
         }
-        if loadState == .failed, !busy { load() }
-        else { pump() }
+        pump()
+    }
+
+    /// Reads the file again after a failure. The app does this whenever it becomes active.
+    func retryLoad() {
+        if loadState == .failed { load() }
     }
 
     /// Repeats a failed save and reports when the storage has nothing left to do. Edits never wait for it.
@@ -210,7 +214,7 @@ final class SettingsStore: @MainActor ObservableObject {
                 switch result {
                 case .success(let loaded):
                     var next = loaded.value
-                    for edit in earlyEdits { edit.apply(&next) }
+                    for edit in earlyEdits.values { edit(&next) }
                     earlyEdits.removeAll()
                     durable = loaded.migrated ? nil : loaded.value
                     migrationPending = loaded.migrated
@@ -228,7 +232,10 @@ final class SettingsStore: @MainActor ObservableObject {
                 case .failure(let error):
                     // Never turn an inaccessible/corrupt existing file into a default save.
                     storageFailure = error
-                    errorMessage = "Settings could not be loaded: \(error.localizedDescription)"
+                    errorMessage = "Settings could not be loaded: \(error.localizedDescription) " +
+                        "The saved file is unchanged. Until it can be read, the values shown are defaults and " +
+                        "cannot be edited, started or exported. The app tries again when it becomes active. " +
+                        "Settings can also retry, or import a JSON file that replaces the saved one."
                     loadState = .failed
                 }
                 pump()
