@@ -184,11 +184,11 @@ def faults(probe, library, directory):
             client.until(lambda: client.text == 'Off' and len(peer.datagrams) == len(client.sends))
             assert client.count == len(client.sends) and client.connections == 1
 
-    def lookup(name, during):
+    def lookup(name, relay, during):
         # Each lookup writes one byte to a file and takes 0.4 s.
         lookups = directory / name
         lookups.write_bytes(b'')
-        with Peer(associate=named(b'localhost')) as peer, Peer() as other, \
+        with Peer(associate=named(relay)) as peer, Peer() as other, \
                 Probe(probe, env=environment(UDP_ECHO_LOOKUPS=str(lookups))) as client:
             client.ask(client.server(peer), 'on 200 127.0.0.1,::1')
             client.until(lambda: lookups.read_bytes() and len(peer.associations) == 2)
@@ -202,10 +202,10 @@ def faults(probe, library, directory):
             return len(client.sends), client.connections
 
     def off_during_lookup():
-        assert lookup('lookups-off', lambda client, _: client.ask('off')) == (0, 2)
+        assert lookup('lookups-off', b'localhost', lambda client, _: client.ask('off')) == (0, 2)
 
-    def new_server_during_lookup():
-        sent, connections = lookup('lookups-server', lambda client, other: client.ask(client.server(other)))
+    def new_server_during_lookup(name, relay):
+        sent, connections = lookup(name, relay, lambda client, other: client.ask(client.server(other)))
         assert sent >= 8 and connections == 4, (sent, connections)
 
     return {
@@ -213,7 +213,9 @@ def faults(probe, library, directory):
                                                 environment=environment(UDP_ECHO_FAULTS='1')),
         'dropped datagrams': drops,
         'Off during a lookup': off_during_lookup,
-        'new server during a lookup': new_server_during_lookup,
+        'new server during a lookup': lambda: new_server_during_lookup('lookups-server', b'localhost'),
+        # An IPv4 relay with an IPv6 address as its name cannot be found.
+        'new server during a failing lookup': lambda: new_server_during_lookup('lookups-failing', b'::1'),
     }
 
 

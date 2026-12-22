@@ -142,13 +142,15 @@ def late_batches(probe):
 
 def replaced_destinations(probe, commands):
     """A server that starts while new destinations are still parsed never gets the old ones."""
-    new = addresses(20_000)
+    new = addresses(65_536)
     with Peer(replies=silent) as first, Peer(replies=silent) as second, Probe(probe) as client:
-        client.ask(client.server(first), 'on 200 127.0.0.1')
-        client.until(lambda: len(client.sends) == 2)
+        client.ask(client.server(first), 'on 1000 127.0.0.1')
+        client.until(lambda: len(client.sends) == 2)        # The next round is almost a second away.
         values = {'new': 'on 60000 ' + ','.join(new), 'invalid': 'on 60000 ' + ','.join([*new, '1.2.3']),
                   'server': client.server(second)}
-        client.ask(*(values.get(command, command) for command in commands))
+        for command in commands:
+            client.ask(values.get(command, command))
+            time.sleep(0.005)       # Parsing has begun and takes much longer.
         if 'new' in commands:
             client.until(lambda: len(second.datagrams) >= BATCH)
         else:
