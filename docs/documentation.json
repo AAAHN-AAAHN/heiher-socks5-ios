@@ -1,17 +1,12 @@
 {
   "branch": "feature/udp-compat",
-  "frozen_source": "b578c2252eaf6fb1793be0da6c8e4ec52ac320a9",
   "parents": {
-    "main": "e30ded4906f98c2ef494fdfb5f3fd98759cc3818"
+    "main": "835baa57952c586421a56eb6989d5bef7f26d46d"
   },
+  "frozen_source": "5e6bb64bd7ddf4dd38ac1c6808890a4d9581cc01",
   "owned_documents": [
     "README.md",
     "docs/features/udp-compatibility.md"
   ],
-  "readme_mirror": "docs/features/udp-compatibility.md",
-  "validation_files": {
-    "Build/check.py": "57ccedf4cfad22ded66f22232d645d452e3fb13d",
-    "Build/check_documentation.py": "73f890ee7192c0d3e6c6e13f8cd02bb463cae2e5",
-    "Tests/documentation_contract.py": "f1490e1e3258f050c1489522beb0d4080a41ba30"
-  }
+  "readme_mirror": "docs/features/udp-compatibility.md"
 }
