@@ -26,8 +26,9 @@ from udp_client import Server
 # about 10 % more time and 18 % more processor time on average over these loads and must not pass.
 LIMIT = 1.08
 # A session is 24 bytes larger, a worker 32 KiB and an address 0.2 KiB, and the list of addresses
-# needs 32 KiB. The limit leaves room for whole pages, but not for another KiB for each session.
-MEMORY_LIMIT = 128
+# needs 32 KiB. The limit leaves room for the unused rest of eight pages, which have 16 KiB on
+# Apple silicon, but not for another KiB for each session.
+MEMORY_LIMIT = 96 + 8 * resource.getpagesize() // 1024
 IDLE = 200
 ROUNDS, TURNS = 3, 200
 # What is measured, and the arguments of load.c: the kind, the operations of one turn, and for
