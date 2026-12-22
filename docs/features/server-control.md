@@ -1,83 +1,103 @@
-# Server configuration and serialized lifecycle control
+# Server configuration and lifecycle control
 
 ## Purpose and scope
 
-This feature gives the application explicit, validated server configuration and predictable Start/Stop behavior. A single controller owns the blocking native engine independently of the visible tab. Configuration, lifecycle control and persistence remain separate responsibilities so the same server implementation can be used by a standalone feature or a settings-enabled release.
+This feature turns the server form of the application into a typed, validated configuration and gives one object the ownership of the running engine. It decides when a server may start, how a running server takes new settings, and what Stop means at every moment of a start.
 
-The feature consists of `ServerSettings`, `ServerController`, the existing configuration editor and the native lifecycle and authentication/class-initialization patches. It does not add a storage layer, background service, traffic sampler or a second server instance.
+It consists of the configuration model, the controller, the server form with its Start and Stop buttons, two patches for the start and stop paths of the native engine, and two entries of the application's `Info.plist`. It does not save anything: configuration and running state last as long as the process. Saving belongs to the settings feature, which reuses these parts unchanged. Background execution, traffic statistics and UDP changes are not part of this feature.
 
 ## Functional behavior
 
 ### Configuration
 
-The configuration exposes workers, TCP listen address/port, UDP listen address/port, outgoing IPv4/IPv6 bind addresses, bind interface, username/password and IPv6-only listening. Values are edited as strings where appropriate so a partially entered value can remain visible without being treated as a valid running configuration.
+The form has the eleven options of the application: Workers, Listen Address, Listen Port, UDP Listen Address, UDP Listen Port, Bind IPv4 Address, Bind IPv6 Address, Bind Interface, Auth Username, Auth Password and Listen IPv6 only. The defaults are 4 workers, listening on `::` port 1080 for TCP and port 1080 for UDP, outgoing addresses `0.0.0.0` and `::`, and empty text for everything else. IPv6 only is off, so the default listener serves IPv4 and IPv6 clients.
 
-Defaults are four workers, TCP address `::` and port `1080`, an empty UDP listen address and UDP port `1080`, outgoing bind addresses `0.0.0.0` and `::`, empty bind interface and credentials, and IPv6-only disabled. The UDP default is intentionally retained; unknown-peer requests are not automatically assigned a different configured policy.
+Every value stays text while it is edited. Validation happens when a start is requested:
 
-Validation accepts one through 64 workers, TCP ports one through 65,535 and UDP ports zero through 65,535. The seven address, interface and authentication strings must be YAML-printable single-line text, contain no control characters and fit within 255 UTF-8 bytes. Worker and port strings instead pass integer conversion and their numeric ranges. Authentication requires both fields or neither. YAML strings are single-quoted with embedded apostrophes doubled. Equality compares UTF-8 byte sequences so canonically equivalent but byte-distinct credentials and drafts are not silently treated as identical native input.
+- Workers must be 1 to 64, Listen Port 1 to 65535 and UDP Listen Port 0 to 65535.
+- Addresses, interface and credentials must be single-line text without control characters and at most 255 UTF-8 bytes each.
+- Username and password must both be set or both be empty. One without the other never starts a server, so a half-entered login cannot open an unauthenticated one.
 
-The editor has ten text fields and one IPv6-only toggle. All eleven controls and Start are disabled while `server.isRunning` is true; Stop is enabled by the root while an invocation or requested-running intent remains. Configuration replacement during an active invocation is a controller capability used by programmatic updates and, in a settings-enabled composition, import; the editor itself is not editable during that invocation.
+Addresses and interface names are not resolved or probed before the start. If the engine cannot use them, or the port is taken, the start fails and the status text says so.
 
-The Swift validation is not an address resolver or a bind/readiness probe. Address syntax, local interface availability, socket permissions and port occupation can still cause native setup to fail after the value passes Swift validation. The blank authentication defaults mean the generated configuration does not request username/password authentication; a masked password field is display protection, not a new transport-encryption layer.
+### Start and edits
 
-### Start, replacement and Stop
+Start runs the values that are in the form at that moment. While a server runs, the inputs and the Start button are disabled. A change that still reaches the controller, such as text that was being composed or a value set by another part of the application, stops the server and starts it with the new values after the old engine call has returned. Several changes in a row start only the last one.
 
-Start expresses a desired configuration. If the engine already owns that same configuration, duplicate requests do not create another invocation. If the desired configuration differs, the controller requests shutdown once and waits for the current invocation to return before considering a replacement.
+A start can fail in two ways: validation refuses the values, or the engine returns by itself, for example because the port is in use. In both cases the status text shows the reason, the inputs become editable again and nothing runs. From then on only an explicit request starts the server. Correcting a field does not start it, not even when the text becomes valid, and the same failed values are not tried again automatically. An invalid change to a running server stops it and waits for Start in the same way.
 
-Stop clears the desired running configuration, overrides a pending replacement and allows the owned native invocation to finish. Repeated Stop does not start new work. An explicit Start can retry a failed configuration or an exited engine. An unchanged failed intent is not retried indefinitely by view updates.
+### Stop
 
-`Running` means the controller owns an active native invocation. It is not a promise that the socket has completed binding or is already reachable. Validation errors and native exit status remain visible. Network-readiness tests use a socket response rather than treating the status label as a readiness signal.
+Stop ends the current server, cancels a replacement that is waiting for it, and clears the message of a failed start. It is therefore enabled while a server runs and also after a failed start. When the status text says Stopped, the engine call has returned and the port is free. Stop ends the server only; it does not change other services of the application, such as background audio.
+
+The status text describes the engine call. Running means that the call is active, not that a client has already been served.
 
 ## Implementation and ownership
 
-`ServerSettings` is a Codable, Equatable value model that owns validation and YAML generation but no file, settings-store or background dependency. The editor binds to this value and receives explicit start/stop actions. This keeps presentation, durable settings and native lifecycle independently testable.
+| Part | Responsibility |
+| --- | --- |
+| `Socks5/Server/ServerSettings.swift` | The eleven values, their limits and the YAML text for the engine |
+| `Socks5/Server/ServerController.swift` | The one running engine call and the latest request |
+| `Socks5/Socks5App.swift` | Lifetime of the controller, the form values and the requested state |
+| `Socks5/AppRoot.swift` | Connects the form to the controller |
+| `Socks5/ContentView.swift` | The form |
+| `Patches/hev-server-lifecycle.patch` | The engine call `hev_socks5_server_prepare` |
+| `Patches/hev-server-startup-stop.patch` | Start and stop races inside the engine |
 
-`ServerController` is MainActor-owned. `current` identifies the running invocation, `desired` the latest requested configuration, `stopping` prevents duplicate shutdown requests and `attempted` prevents repeated automatic execution of the same failed intent. A null desired configuration is the Stop state.
+`ServerSettings` is a plain value type. It writes each text field as a single-quoted YAML scalar and doubles every apostrophe, comparing code units so that an apostrophe followed by a combining mark is found as well. Two configurations are equal only if their UTF-8 bytes are equal, because the engine and its clients compare bytes. It is `Codable` so that a caller can store it, but it knows nothing about files.
 
-`apply(_:running:retry:)` coalesces intent, `startDesired()` validates and starts idle work, and `finished(_:)` releases ownership before considering a requested replacement. An invalid replacement first stops the owned invocation; after it returns, validation can leave the controller idle with the new error rather than continuing to run the obsolete configuration. Clearing running intent also clears the attempted value so a later explicit Start is a fresh decision.
+`ServerController` runs on the main actor. `apply(_:running:start:)` is its only input. `running` is the desired state, and `start` states that the caller passes on an explicit request; without it an idle controller stays idle. The controller keeps the desired configuration and the one that is running. If they differ it asks the engine to quit once, and it decides about the next start only after the engine call has returned and `finished(_:)` has run. Two calls therefore never overlap. The blocking call runs on the global utility queue and keeps the controller alive until it returns.
 
-The controller validates before invoking the engine. At the idle boundary, after any previous native call has returned, it calls `hev_socks5_server_prepare()`, records the current configuration and starts the blocking native function on the existing utility queue. The completion is delivered back to MainActor. Restart is allowed only when shutdown was requested and a desired configuration still exists. The owned invocation keeps its controller alive until completion rather than leaving a callback targeting a deallocated owner.
+`run` tells other features which server is current: an identifier and the settings that were really passed to the engine, not the values being edited. It is nil from the moment a stop or a replacement is requested, and after a failure. State changes are published after they are complete, so an observer may call the controller from the notification.
 
-`hev-server-lifecycle.patch` owns the shared native prepare/Stop handshake: idle preparation clears an earlier pending Stop before the next dispatch, a Stop accepted before worker execution aborts that invocation, and the worker checks cancellation before yielding. `hev-server-startup-stop.patch` owns the remaining ServerControl authentication and class-initialization changes. Shared session class tables are initialized before workers are created. Inline credential allocation or credential-file read failure aborts startup before workers run instead of falling back to an unauthenticated listener. Upstream initialization error propagation is retained rather than patched a second time. The controller does not simulate native completion or overlap an old release with a new startup. Source and native regression tests preserve the startup, explicit preparation, public Stop and authentication contracts. The UDP composition separately owns its broader worker-failure cascade and reload-task shutdown protection; those checks are not guarantees supplied by standalone ServerControl.
+The controller, the form values and the requested state belong to `Socks5App` and not to a view. iOS may discard the window of an application in the background and build a new one later; the new window shows the running server and can stop it. `Info.plist` allows a single window, so two windows never compete for the server. It also contains the text that iOS shows when it asks for access to the local network, to which the clients of the server belong.
 
-The standalone root owns its configuration and requested-running state without persisting them. The settings-enabled root owns one SettingsStore and passes the same model and running intent to this controller. Neither the model nor controller calls the persistence store. Changing tabs does not create a replacement server owner.
+`hev-server-lifecycle.patch` adds one function. A quit request that arrives after the engine has returned would otherwise cancel the next start, so the controller calls `hev_socks5_server_prepare` before each one. From then on a quit request counts for the new server, even if it arrives before the engine has begun.
 
-A `Run` value exposes the immutable settings actually passed to the active invocation and a unique invocation ID. Stop or replacement clears this admitted run immediately; native completion is accepted only for the still-owned ID. All public run, status and running fields are settled before one observable notification, so a synchronous subscriber can Stop without a later outer publication reviving the old state. The shared lifecycle patch is identical in UDP and ServerControl and applied once in the integrated engine. The reviewed shared-lifecycle and remaining ServerControl patch pair has explicit hash checks for the current upstream context. It is not byte-identical to the earlier complete patch: upstream-provided initialization error handling is no longer duplicated, while retained startup, prepare/Stop, authentication and class-initialization behavior is checked against the actual composed native source. Integrated Release additionally omits only the hash-locked authentication section superseded by the stronger UDP owner and retains the reviewed class-initialization section.
+`hev-server-startup-stop.patch` closes three races:
+
+- A stop before the start leaves worker threads waiting for a signal that never comes. The engine now releases them when it finishes.
+- A stop can be delivered before a worker waits for its first connection. The worker checks for it before it waits.
+- Workers share class tables that are filled on first use without a lock. They are filled before the first worker thread starts.
+
+Both patches leave credentials, sessions and relaying to the engine as it is upstream.
 
 ## Design rationale and resource cost
 
-One controller and one owned native invocation prevent duplicate listening sockets and overlapping engine state. Retaining current, desired, attempted, stopping and invocation identity state is sufficient to express coalescing, latest-intent priority and explicit retry without a separate queue of every UI request.
+The controller takes the start request as an explicit parameter instead of deducing it from changed values. A comparison with the last failed configuration cannot tell a correction in progress from a finished one, and would open a server with half a password. With the parameter the rule can be read at each call.
 
-Validation before execution avoids sending malformed parameters into the native parser. Byte-sensitive equality matters because the native engine receives UTF-8 bytes, not a normalized user-interface string. Single-purpose YAML generation keeps configuration escaping in one place.
+The stop races are fixed in the engine because only the engine can close them. A delay or a retry in Swift would make them rare, not impossible, and an engine call that never returns would block every later start.
 
-The design adds no polling timer, periodic restart, packet log or per-packet allocation. Worker cost is determined by the existing configured native engine. Stopping a blocking operation is cooperative: a stalled platform or native operation cannot safely be declared complete merely to allow another invocation. A successful host test is not a physical startup-latency or minimum-RAM measurement.
+Validation refuses what the engine would misread, such as text that its fixed buffers would cut off, and leaves everything else to the engine. This keeps one place that knows whether an address is usable.
+
+There is no timer, no polling and no work per connection or per packet. While a server runs, one thread of the utility queue is blocked in the engine, which is the scheduling priority the application uses for the server. The patches add a few operations to each start and stop, and one check to each wait of the accepting task. The number of worker threads is the configured one.
 
 ## Verification contract
 
-The workflow observes the installed iOS runtime through the source-owned `Build/runtime_environment.py`. Its four commands (`prepare`, `record-prepare-exit`, `before`, `after`) bind the actual source, control and consumer identities to raw observations and real caller statuses. Preparation records the selected Xcode/SDK and tool paths, reads logical runtimes and device types, and applies each original consumer's ordered selection rules to establish its baseline.
+`Tests/ServerControl/run_checks.py` needs a Swift compiler and compiles the application's own sources. It checks the stored form and the generated text of the configuration with every limit, both one-sided credentials and apostrophes before combining marks. With a stand-in for the engine it checks the controller: all sequences of four intents during a run, completions that arrive late, refused and failed starts, replacement, Stop and the lifetime of the controller.
 
-The `before` boundary checks the bound source and execution context again and records a fresh selection using that consumer's original predicate. The `after` boundary connects the actual status to the original runtime receipt and the applicable host-observer evidence, then checks the selected runtime and device again. Raw logical `lastUsage` observations are retained; only well-formed usage changes are normalized when comparing the otherwise exact selection. The original consumer still performs its own selection. A later receipt comparison can detect a different selection, but does not make selection atomic or prove continuous runtime availability.
+On Linux the same command also runs the application's root and form. `Tests/ServerControl/UIHost.swift` stands in for the part of SwiftUI that they use: it evaluates the views, keeps their state and lets the test type and press buttons. This proves that edits after a failed start do not start the server and that a new window keeps the running one. It proves nothing about layout or about iOS itself.
 
-This policy observes the installed runtime. It performs no full-DMG hashing, runtime add/verify/delete or CoreSimulatorService/SimLaunchHost signaling, and requires neither unrelated Watch/tvOS readiness nor every enumerated device to be Shutdown. It grants no managed-image Verified status, replacement UUID, old-registration or mount-retirement guarantee, or physical-image integrity claim.
+`Tests/ServerControl/native_checks.py --core CORE --out DIR` needs the built engine and a host with IPv6. It first runs the engine alone, under address and undefined behavior sanitizers, with a quit request before the start, before the first wait, during the run and after the return. The right server must end, its clients must be closed, and no descriptor and no listener may stay. It then links the controller with the engine and uses real clients on the loopback interface: exact credentials, a port in use, a refused replacement, twenty restarts on one port, Stop and replacement with unfinished, active and blocked clients, and completions that arrive late. The checks run with one, four and 64 workers. They also compare the values that the engine reads from the generated text with the entered ones.
 
-The Server UI consumer uses one installed observation and one before/after boundary pair. The unchanged host observer records the one original invocation and its result.
+`Tests/ServerControl/ServerControlUITests.swift` runs in the iOS Simulator: the corrected configuration that stays stopped, Start and Stop in both orientations, IPv6 only, and the defaults after a relaunch without saved settings. It accepts a server only when a SOCKS5 greeting is answered. The file also runs in applications that show the form in a tab.
 
-Original consumer commands, arguments, environment, inherited standard streams, first-choice predicates, device lifecycle, assertions, time limits and cleanup remain in their original files. Admission requires the observation process's actual zero exit and complete bound evidence. The original nonzero consumer status takes precedence over observer or recording errors; applicable observer, status-reader and after-boundary failures still prevent acceptance. An unavailable original status remains unknown and fails verification. Source checks, installed observation, the original consumer and final product checks each retain their own result; earlier failures remain recorded. Physical SideStore and LiveContainer operation require their separate deployment checks.
-
-The controller suites use the actual controller body with controlled engine returns to test repeated Start, same/different settings, Stop before entry, replacement, delayed MainActor completion, validation failure and explicit retry. State-transition matrices compare the last requested intent with the actual running/idle state and verify owner lifetime. Configuration parity tests exercise the actual Swift YAML and native parser, including quoted and byte-distinct UTF-8 credentials.
-
-Real native tests cover occupied ports, authentication, workers one/four/64, repeated identical requests, explicit retry, invalid replacement settings, active clients during Stop and reconfiguration, and early cancellation. Tests verify that a failed bind does not become an automatic retry loop when the port later becomes available. The worker Stop probe requires the exact upstream worker plus its single guard; a composition may instead supply its feature owner’s reviewed pre-guard digest, with all other edits still rejected.
-
-`Build/check_ownership.py` preserves the functional separation and exact native patch/source boundaries. The document contract separately verifies current parent prose and the frozen non-document tree. The actual SDK test compiles the production interfaces, while Simulator tests exercise the settings controls, Start/Stop, orientation, actual IPv4/IPv6 SOCKS replies and listener release. Source review, model execution and actual socket readiness remain distinct evidence. The UI source gate retains the immutable main source baseline and separately verifies that the current documentation parent descends from it with identical non-document inputs.
+Runs on an iPhone, under SideStore and in LiveContainer: not executed.
 
 ## Operation and limitations
 
-Use the dedicated Server-control workflow or the source/native audit route selected by its manifest. Start requires valid configuration. A failed or externally exited server remains an explicit retry decision; editing a setting or selecting Start can request another valid attempt. Stop is available while a request or owned invocation remains active, not only when a readiness probe would succeed.
-
-This feature alone does not save settings. Persistence and restoration are supplied by the settings-persistence feature. In release, saved intent and current service state are different: storage failure must not prevent live Stop, but it can leave a different durable value until saving succeeds.
-
-The configured minimum is iOS 17.2. Physical iOS 27 SideStore standalone and LiveContainer guest operation remain separate deployment layers. Host/SDK/Simulator checks do not certify real permission transitions, host process interactions, prolonged background execution or device resource use. The fixed UDP multiple-unknown-peer restriction is retained, not corrected by lifecycle serialization.
+- Enter the settings, press Start and wait for Running. After an error, correct the settings and press Start again.
+- Without the settings feature all values return to their defaults when the process ends, and no server starts by itself.
+- The engine reports a failed start only as a number. The status text cannot say whether the address, the interface or the port was the reason.
+- Stopping is cooperative. The state stays Stopping until the engine has returned, and a new server never starts before that.
+- SOCKS5 does not encrypt. The password field hides the password on the screen; the password and all proxied traffic cross the local network as the client sends them.
+- Without credentials every device that reaches the port can use the server. The default listens on all interfaces.
+- This feature does not keep the application running in the background. iOS can suspend it, and the server with it.
+- The minimum system is iOS 17.2. iOS decides about access to the local network, and an application cannot ask for the state of that permission.
 
 ## Related documents
 
-The [shared baseline](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/main-baseline.md) defines native inputs. The [build and verification guide](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md) distinguishes source, native and physical execution. `Build/features.json` declares the shared lifecycle and remaining ServerControl patches, and `docs/documentation.json` identifies the inherited current parent documents.
+- [Baseline of application and engine](docs/main-baseline.md)
+- [Build and validation](docs/build-and-validation.md)
+- [Documentation rules](docs/documentation.md)
+- [Governing principles](docs/top-level-principles.md)
