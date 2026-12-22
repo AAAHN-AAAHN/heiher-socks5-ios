@@ -36,6 +36,8 @@ Checks belong to one of five stages: `source` (patched engine source), `native` 
 
 `Tests/upstream_tests.py` runs the functional tests that the engine's authors ship with the pinned source on the patched engine. A patch that changes upstream behavior on purpose names the affected tests, and exactly those must fail. Any other difference from the original is therefore reported.
 
+`Build/ui_tests.py` creates a new Simulator for a UI test file and compiles the file together with `Build/UITestSupport.swift`, which replaces the text of a field and requires the new one. The tests start when the machine has settled after the boot of the device.
+
 The engine is cloned at the pinned commit into a separate folder and must match it exactly before patches are applied and after they are removed. The application is built from a copy of the commit in which only the framework is replaced, so tracked files never change.
 
 ## Design rationale and resource cost
@@ -52,7 +54,7 @@ UI tests are separate jobs so that each has a fresh device and its own time limi
 | Engine and host tests | Behavior of the real engine or model with real sockets or controlled inputs | Behavior of iOS |
 | Framework and archive | The code compiles and links for every target with warnings as errors | That it runs |
 | Package check | Version, minimum system, permissions, resources and matching symbols of the archive | Installation |
-| Simulator | The real application and its screens on iOS 27 | Signing, SideStore, LiveContainer, hotspot, suspension, power use |
+| Simulator | The real application and its screens on an iPhone 16 with the newest iOS 27 of the build machine, iOS 27.2 with Xcode 27.1 | Signing, SideStore, LiveContainer, hotspot, suspension, power use |
 | Device | Only a recorded run on that device counts | Other installation methods or situations |
 
 `Tests/build_contract.py` and `Tests/documentation_contract.py` feed the tools damaged repositories, patches, test results, documents and packages and require the intended rejection for each. `Tests/tcp_smoke.py` opens a real connection through the built engine, and `Tests/tcp_smoke_contract.py` shows that it notices wrong replies.
