@@ -1,15 +1,13 @@
 {
-  "base_commit": "e30ded4906f98c2ef494fdfb5f3fd98759cc3818",
-  "features": [
-    "icon"
-  ],
   "name": "app-icon",
   "patches": [],
-  "sources": {
-    ".": "d23aaad702eb532ddb7c03be4598ed6f79cb79c1",
-    "src/core": "b43fa857fb39c854da01d13bc55eded66b4f4a3b",
-    "third-part/hev-task-system": "ded55c412b3951bc7decb5cb3b9135701e762998",
-    "third-part/yaml": "0c82efd10dc67b9e7f159d2c7f5d1dc3c1b5bc11"
-  },
-  "upstream_app": "180012e8b9dbaa2002a68ebd2c75bccebcfb789c"
+  "owns": ["Socks5/Assets.xcassets/AppIcon.appiconset/", "Tests/AppIcon/"],
+  "checks": [
+    {"name": "tcp-smoke", "stage": "native", "command": ["python3", "Tests/tcp_smoke.py", "{core}/bin/hev-socks5-server"]},
+    {"name": "icon-source", "stage": "source", "command": ["python3", "Tests/AppIcon/check_icon.py"]},
+    {"name": "icon-package", "stage": "package", "command": ["python3", "Tests/AppIcon/check_package.py", "{app}", "{out}"]}
+  ],
+  "ui": [
+    {"name": "app-icon", "tests": "Tests/AppIcon/AppIconUITests.swift"}
+  ]
 }
