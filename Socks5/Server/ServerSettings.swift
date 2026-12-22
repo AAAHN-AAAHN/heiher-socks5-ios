@@ -32,7 +32,10 @@ struct ServerSettings: Codable, Equatable {
         guard fields.allSatisfy({ $0.rangeOfCharacter(from: yamlExcluded) == nil }) else {
             throw ServerConfigurationError.invalid("Text fields must not contain U+FFFE or U+FFFF.")
         }
-        func quote(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "''") + "'" }
+        // Literal: a combining mark after an apostrophe must not hide it from the match.
+        func quote(_ text: String) -> String {
+            "'" + text.replacingOccurrences(of: "'", with: "''", options: .literal) + "'"
+        }
         return """
         main:
           workers: \(count)

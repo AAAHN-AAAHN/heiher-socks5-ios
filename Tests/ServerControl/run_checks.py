@@ -54,13 +54,9 @@ with tempfile.TemporaryDirectory() as name:
     if result.returncode != 1 or '22 server revalidation assertions; 22 failed' not in result.stdout:
         raise RuntimeError('Original equality negative control failed to reproduce: ' + result.stderr)
     print('PASS: original model fails 22 specified byte-sensitive postconditions; current model passes')
-    # Compare extraction against the exact last audited model, not a rewritten oracle.
-    original = subprocess.check_output(['git', '-C', str(ROOT), 'show',
-        '16689f780f3e0e0c9344397273528697f197c9e5:Socks5/Settings/AppSettings.swift'], text=True)
-    original = original.replace('AppSettings', 'OriginalAppSettings').replace('ServerSettings', 'OriginalServerSettings').replace('SettingsError', 'OriginalSettingsError')
-    (temp / 'Original.swift').write_text(original)
-    parity = temp / 'parity'
+    configuration = temp / 'configuration'
     subprocess.run(['swiftc', '-swift-version', '5', '-strict-concurrency=complete', '-warnings-as-errors',
-                    str(ROOT / 'Socks5/Server/ServerSettings.swift'), str(temp / 'Original.swift'),
-                    str(Path(__file__).with_name('ConfigurationParity.swift')), '-o', str(parity)], check=True, timeout=120)
-    subprocess.run([str(parity)], check=True, timeout=30)
+                    str(ROOT / 'Socks5/Server/ServerSettings.swift'),
+                    str(Path(__file__).with_name('ConfigurationTests.swift')), '-o', str(configuration)],
+                   check=True, timeout=120)
+    subprocess.run([str(configuration)], check=True, timeout=30)
