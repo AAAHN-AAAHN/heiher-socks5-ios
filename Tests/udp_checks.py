@@ -23,7 +23,8 @@ BUILDS = {
 }
 PLATFORMS = {'': [], 'darwin': ['-DPLATFORM_PATHS=1'], 'other': ['-DPLATFORM_PATHS=2']}
 SOURCES = ['udp_address_conversion', 'udp_buffer_io', 'udp_buffer_live', 'udp_buffer_send', 'udp_buffer_unit',
-           'udp_netaddr_errors', 'udp_sockaddr_unit', 'udp_splicer_lifetime', 'udp_stream_boundaries']
+           'udp_netaddr_errors', 'udp_relay_port', 'udp_sockaddr_unit', 'udp_splicer_lifetime',
+           'udp_stream_boundaries']
 SLOW = 'udp_buffer_live'  # Waits most of its time and runs beside the other tests.
 
 

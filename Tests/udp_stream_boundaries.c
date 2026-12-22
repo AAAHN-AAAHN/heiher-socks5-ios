@@ -156,12 +156,15 @@ test_sendmmsg (int fd, void *vec, unsigned int num, int flags,
 
     assert (call_index <= call_count && flags == MSG_WAITALL);
     for (id = 0; id < 4; id++) {
-        struct msghdr *mh = &((struct mmsghdr *)vec)[index].msg_hdr;
-        struct iovec *iov = &mh->msg_iov[mh->msg_iovlen - 1];
+        struct msghdr *mh;
+        struct iovec *iov;
 
         if (!(call->offered & (1 << id)))
             continue;
-        assert (index < num && iov->iov_len == lengths[id]);
+        assert (index < num);
+        mh = &((struct mmsghdr *)vec)[index].msg_hdr;
+        iov = &mh->msg_iov[mh->msg_iovlen - 1];
+        assert (iov->iov_len == lengths[id]);
         assert (!memcmp (iov->iov_base, payloads[id], lengths[id]));
         if (fd == BACK) {
             struct sockaddr_in6 *addr = mh->msg_name;

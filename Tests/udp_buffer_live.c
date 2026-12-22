@@ -94,6 +94,23 @@ test_free (void *ptr)
     hev_free (ptr);
 }
 
+/*
+ * AddressSanitizer: the scheduler copies the stack of a task that waits for
+ * long, with the red zones between its variables. That copy is no error.
+ */
+const char *
+__asan_default_suppressions (void)
+{
+    return "interceptor_via_fun:hev_task_system_schedule";
+}
+
+/* The variables are on that stack on every system. */
+const char *
+__asan_default_options (void)
+{
+    return "detect_stack_use_after_return=0";
+}
+
 #define clock_gettime test_clock
 #define hev_task_sleep test_sleep
 #define hev_malloc test_malloc

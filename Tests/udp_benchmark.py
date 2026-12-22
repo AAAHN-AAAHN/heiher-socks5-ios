@@ -2,7 +2,7 @@
 import resource
 import subprocess
 
-from udp_client import PLAIN, Server, datagram, encode
+from udp_client import PLAIN, Server, arrival, datagram, encode, pattern
 
 HOST = '127.0.0.1'
 LIMIT = 2  # The patched engine may use this many times the CPU time of the unpatched one.
@@ -36,15 +36,17 @@ def cost(binary, out, size):
     before = children()
     with Server(binary, out, main={'workers': 1}) as server, datagram(HOST) as destination, \
             server.associate(known=True) as (_, udp):
-        request = PLAIN + encode(*destination.getsockname()) + bytes(size)
-        for _ in range(BURSTS):
+        payload = pattern(size)
+        request = PLAIN + encode(*destination.getsockname()) + payload
+        for burst in range(BURSTS):
             for _ in range(BURST):
                 udp.send(request)
-            for _ in range(BURST):
-                payload, relay = destination.recvfrom(2048)
-                destination.sendto(payload, relay)
-            for _ in range(BURST):
-                assert udp.recv(2048) == request
+            for number in range(BURST):
+                destination.sendto(*arrival(destination, f'Request {number + 1} of burst {burst + 1}'))
+            for number in range(BURST):
+                data, _ = arrival(udp, f'Answer {number + 1} of burst {burst + 1}')
+                # The unpatched engine writes a wrong address into the header on Darwin.
+                assert data.endswith(payload), f'Answer {number + 1} of burst {burst + 1} is wrong: {data[:40]}'
     return (children() - before) * 1e6 / (2 * BURSTS * BURST)
 
 

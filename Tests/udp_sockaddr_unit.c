@@ -142,6 +142,7 @@ test_sendmmsg (int fd, void *vec, unsigned int num, int flags,
     Datagram *datagram = &out[sent_front + sent_back];
     size_t i;
 
+    assert (num && sent_front + sent_back < 64);
     datagram->len = 0;
     for (i = 0; i < mh->msg_iovlen; i++) {
         memcpy (datagram->data + datagram->len, mh->msg_iov[i].iov_base,
