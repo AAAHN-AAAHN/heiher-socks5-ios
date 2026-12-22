@@ -45,15 +45,14 @@ def cadence(probe):
 def lost_connection(probe):
     """The rounds that pass without a connection are skipped; the others keep their time."""
     with Peer() as peer, Probe(probe) as client:
-        client.ask(client.server(peer), 'on 300 127.0.0.1')
+        client.ask(client.server(peer), 'on 400 127.0.0.1')
         client.until(lambda: len(client.sends) == 2)
-        client.wait(0.1)
         peer.end_associations()
         client.until(lambda: client.text == CLOSED)
         client.until(lambda: len(client.sends) == 5)
-        # The service connects again after one second, 1.4 s after the first round.
+        # The service connects again after one second, in the middle between two rounds.
         times = [at - client.sends[0] for at in client.sends]
-        assert near(times, [0, 0.3, 1.5, 1.8, 2.1]), times
+        assert near(times, [0, 0.4, 1.6, 2, 2.4]), times
         assert client.connections == 2 and client.text == 'Sending UDP Echo'
         # After a connection that worked, the delays start again with one second.
         ended = time.monotonic()
