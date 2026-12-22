@@ -12,6 +12,7 @@ struct BackgroundKeepAliveView: View {
 
     private enum InputField: Hashable { case destinations, period }
     @FocusState private var focusedInput: InputField?
+    private var echoEditable: Bool { acceptsNewIntent && udpEcho.isLoaded }
 
     var body: some View {
         NavigationStack {
@@ -48,21 +49,29 @@ struct BackgroundKeepAliveView: View {
                 Section {
                     Toggle("Periodic UDP Echo", isOn: Binding(get: { udpEcho.enabled },
                                                              set: { udpEcho.setEnabled($0) }))
-                        .disabled(!udpEcho.enabled && !acceptsNewIntent)
+                        .disabled(!udpEcho.enabled && !echoEditable)
                         .accessibilityIdentifier("background.udpEcho.enabled")
-                    TextField("Destination IP", text: Binding(get: { udpEcho.destinations },
-                                                             set: { udpEcho.setDestinations($0) }), axis: .vertical)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($focusedInput, equals: .destinations)
-                        .disabled(!acceptsNewIntent)
-                        .accessibilityIdentifier("background.udpEcho.destinations")
-                    TextField("Period (ms)", text: Binding(get: { udpEcho.period },
-                                                          set: { udpEcho.setPeriod($0) }))
-                        .keyboardType(.numberPad)
-                        .focused($focusedInput, equals: .period)
-                        .disabled(!acceptsNewIntent)
-                        .accessibilityIdentifier("background.udpEcho.period")
+                    LabeledContent("Destination IP") {
+                        TextField("Destination IP", text: Binding(get: { udpEcho.destinations },
+                                                                  set: { udpEcho.setDestinations($0) }),
+                                  prompt: Text("1.1.1.1, 192.168.0.9"), axis: .vertical)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($focusedInput, equals: .destinations)
+                            .disabled(!echoEditable)
+                            .accessibilityIdentifier("background.udpEcho.destinations")
+                    }
+                    LabeledContent("Period (ms)") {
+                        TextField("Period (ms)", text: Binding(get: { udpEcho.period },
+                                                               set: { udpEcho.setPeriod($0) }),
+                                  prompt: Text("1000"))
+                            .multilineTextAlignment(.trailing)
+                            .keyboardType(.numberPad)
+                            .focused($focusedInput, equals: .period)
+                            .disabled(!echoEditable)
+                            .accessibilityIdentifier("background.udpEcho.period")
+                    }
                     Text(udpEcho.state).font(.footnote)
                         .accessibilityIdentifier("background.udpEcho.state")
                     LabeledContent("Sent") {
@@ -74,7 +83,7 @@ struct BackgroundKeepAliveView: View {
                     .accessibilityIdentifier("background.udpEcho.sentCount")
                     if let error = udpEcho.storageError {
                         Text(error).font(.footnote)
-                        Button("Retry save") { udpEcho.retrySave() }
+                        Button("Retry") { udpEcho.retryStorage() }
                     }
                 } header: {
                     Text("Periodic UDP Echo")

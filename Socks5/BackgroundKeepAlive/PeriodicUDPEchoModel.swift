@@ -11,8 +11,9 @@ final class PeriodicUDPEchoModel: @MainActor ObservableObject {
     private(set) var state = "Off"
     private(set) var sentCount: UInt64 = 0
     private(set) var storageError: String?
-    private(set) var savePending = false
-    private(set) var intentRevision: UInt64 = 0
+    /// The stored settings are known. An edit before that would store defaults
+    /// for the fields that it does not change.
+    private(set) var isLoaded: Bool
     var enabled: Bool { settings.enabled }
     var destinations: String { settings.destinations }
     var period: String { settings.period }
@@ -27,6 +28,7 @@ final class PeriodicUDPEchoModel: @MainActor ObservableObject {
          prepareObserver: (@Sendable () -> PeriodicUDPEchoService.IOObserver?)? = nil) {
         self.store = save == nil ? store : nil
         self.save = save
+        isLoaded = self.store == nil
         service = PeriodicUDPEchoService(prepareObserver: prepareObserver) { [weak self] value in
             Task { @MainActor [weak self] in
                 guard let self, service.isCurrent(value.generation),
@@ -36,95 +38,77 @@ final class PeriodicUDPEchoModel: @MainActor ObservableObject {
                 objectWillChange.send()
             }
         }
-        self.store?.load { [weak self] result in
-            Task { @MainActor [weak self] in
-                guard let self, intentRevision == 0 else { return }
-                switch result {
-                case .success(let value):
-                    if let value { restore(value, ifRevision: 0) }
-                case .failure(let error):
-                    storageError = error.localizedDescription
-                    objectWillChange.send()
-                }
-            }
-        }
+        load()
     }
 
     deinit { service.shutdown() }
 
-    func setEnabled(_ value: Bool) {
-        var next = settings
-        next.enabled = value
-        apply(next, persist: true)
-    }
+    func setEnabled(_ value: Bool) { edit { $0.enabled = value } }
+    func setDestinations(_ value: String) { edit { $0.destinations = value } }
+    func setPeriod(_ value: String) { edit { $0.period = value } }
 
-    func setDestinations(_ value: String) {
-        var next = settings
-        next.destinations = value
-        apply(next, persist: true)
-    }
-
-    func setPeriod(_ value: String) {
-        var next = settings
-        next.period = value
-        apply(next, persist: true)
-    }
-
-    /// The caller can bind a delayed import/load to the intent it observed.
-    func restore(_ value: PeriodicUDPEchoSettings, ifRevision expected: UInt64? = nil) {
-        guard expected == nil || expected == intentRevision else { return }
-        apply(value, persist: false)
-    }
-
-    func setServer(_ configuration: Socks5UDPClient.Configuration?, runID: UUID?) {
-        service.setServer(configuration, runID: runID)
+    /// Takes settings that their owner has already stored.
+    func restore(_ value: PeriodicUDPEchoSettings) {
+        apply(value)
+        objectWillChange.send()
     }
 
     func setServer(resolve: PeriodicUDPEchoService.ServerResolver?, runID: UUID?) {
         service.setServer(resolve: resolve, runID: runID)
     }
 
-    func retrySave() {
-        persist(settings, revision: intentRevision)
+    /// Repeats the failed load or save.
+    func retryStorage() {
+        storageError = nil
+        if isLoaded { persist() } else { load() }
         objectWillChange.send()
     }
 
-    private func apply(_ value: PeriodicUDPEchoSettings, persist shouldPersist: Bool) {
-        let changed = settings != value
-        if value.enabled && !settings.enabled { sentCount = 0 }
-        settings = value
-        intentRevision &+= 1
-        // Even an explicit Off matching defaults invalidates a pending old load.
-        if changed || !value.enabled {
-            service.update(value)
-            state = value.enabled ? "Preparing UDP Echo" : "Off"
-        }
-        storageError = nil
-        if shouldPersist { persist(value, revision: intentRevision) }
-        else {
-            saveTicket = nil
-            savePending = false
-        }
+    private func edit(_ change: (inout PeriodicUDPEchoSettings) -> Void) {
+        guard isLoaded else { return }
+        var next = settings
+        change(&next)
+        apply(next)
+        persist()
         // Every field is settled before reentrant observers can accept a newer intent.
         objectWillChange.send()
     }
 
-    private func persist(_ value: PeriodicUDPEchoSettings, revision: UInt64) {
-        if let save {
-            save(value)
-        } else if let store {
-            let ticket = UUID()
-            saveTicket = ticket
-            savePending = true
-            store.save(value) { [weak self] result in
-                Task { @MainActor [weak self] in
-                    guard let self, intentRevision == revision, saveTicket == ticket else { return }
-                    saveTicket = nil
-                    savePending = false
-                    if case .failure(let error) = result { storageError = error.localizedDescription }
-                    else { storageError = nil }
-                    objectWillChange.send()
+    private func apply(_ value: PeriodicUDPEchoSettings) {
+        guard value != settings else { return }
+        if value.enabled && !settings.enabled { sentCount = 0 }
+        settings = value
+        state = value.enabled ? "Preparing UDP Echo" : "Off"
+        service.update(value)
+    }
+
+    private func load() {
+        store?.load { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self, !isLoaded else { return }
+                switch result {
+                case .success(let value):
+                    isLoaded = true
+                    if let value { apply(value) }
+                case .failure(let error):
+                    storageError = error.localizedDescription
                 }
+                objectWillChange.send()
+            }
+        }
+    }
+
+    private func persist() {
+        save?(settings)
+        guard let store else { return }
+        let ticket = UUID()
+        saveTicket = ticket
+        store.save(settings) { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self, saveTicket == ticket else { return }
+                if case .failure(let error) = result { storageError = error.localizedDescription }
+                else { storageError = nil }
+                objectWillChange.send()
             }
         }
     }
