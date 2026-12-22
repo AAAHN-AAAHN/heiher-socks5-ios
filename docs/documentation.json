@@ -1,9 +1,9 @@
 {
   "branch": "main",
-  "frozen_source": "2eb4d9816cc4d125a1b4c46fb7b455963719004f",
   "parents": {
     "upstream": "180012e8b9dbaa2002a68ebd2c75bccebcfb789c"
   },
+  "frozen_source": "07278706823b98289ba725e6dafaa3565b517fb2",
   "owned_documents": [
     "README.md",
     "docs/README.md",
@@ -12,10 +12,5 @@
     "docs/main-baseline.md",
     "docs/top-level-principles.md"
   ],
-  "readme_mirror": "docs/main-baseline.md",
-  "validation_files": {
-    "Build/check.py": "57ccedf4cfad22ded66f22232d645d452e3fb13d",
-    "Build/check_documentation.py": "73f890ee7192c0d3e6c6e13f8cd02bb463cae2e5",
-    "Tests/documentation_contract.py": "f1490e1e3258f050c1489522beb0d4080a41ba30"
-  }
+  "readme_mirror": "docs/main-baseline.md"
 }
