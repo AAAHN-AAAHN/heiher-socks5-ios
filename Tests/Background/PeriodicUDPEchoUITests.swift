@@ -40,8 +40,8 @@ final class PeriodicUDPEchoUITests: XCTestCase {
         screen.setEcho(true)
         try expectDatagrams(["4": 10, "6": 10])
         screen.expectState("Sending UDP Echo")
+        XCTAssertTrue(waitUntil { screen.sent() > 0 })
         let beforeStop = screen.sent()
-        XCTAssertGreaterThan(beforeStop, 0)
 
         screen.setServer(running: false)
         screen.showBackground()
@@ -57,17 +57,19 @@ final class PeriodicUDPEchoUITests: XCTestCase {
         XCTAssertTrue(waitUntil { screen.sent() > stopped }, "A new server continues the same count")
     }
 
+    /// Echo also uses each valid list that appears while a text is typed. Here none does: no beginning of
+    /// these addresses is an address, and an invalid first entry makes the whole list invalid.
     @MainActor func testUsesOnlyTheDestinationsOnScreen() throws {
         let screen = try prepare(destinations: "127.0.0.1", period: "200")
         screen.setServer(running: true)
         screen.showBackground()
         screen.setEcho(true)
         try expectDatagrams(["4": 3])
-        screen.replace(screen.destinations, with: "::1")
+        screen.replace(screen.destinations, with: "0:0:0:0:0:0:0:1")
         try expectDatagrams(["6": 3])
         try expectNoDatagrams(family: "4")
 
-        screen.replace(screen.destinations, with: "::1,name")
+        screen.replace(screen.destinations, with: "name,::1")
         screen.expectState("Enter numeric IPv4 or IPv6 addresses")
         try expectNoDatagrams()
         screen.replace(screen.destinations, with: "127.0.0.1")
@@ -78,7 +80,7 @@ final class PeriodicUDPEchoUITests: XCTestCase {
     }
 
     @MainActor func testKeepsInputAfterRelaunch() throws {
-        let screen = try prepare(destinations: "127.0.0.1,::1", period: "00200")
+        let screen = try prepare(destinations: "127.0.0.1\n::1", period: "00200")
         for enabled in [true, false] {
             screen.setEcho(enabled)
             screen.expectState(enabled ? "Waiting for SOCKS5 server" : "Off")
@@ -87,22 +89,22 @@ final class PeriodicUDPEchoUITests: XCTestCase {
             screen.app.terminate()
             screen.app.launch()
             screen.showBackground()
-            XCTAssertTrue(waitUntil { screen.echo.value as? String == (enabled ? "1" : "0") })
+            screen.expectEcho(enabled)
             screen.expectState(enabled ? "Waiting for SOCKS5 server" : "Off")
-            screen.reveal(screen.destinations)
-            XCTAssertEqual(screen.destinations.value as? String, "127.0.0.1,::1")
-            screen.reveal(screen.period)
-            XCTAssertEqual(screen.period.value as? String, "00200")
+            screen.expectValue("127.0.0.1\n::1", of: screen.destinations)
+            screen.expectValue("00200", of: screen.period)
+            screen.expectTwoLines()
         }
     }
 
     @MainActor func testLayout() throws {
-        let screen = try prepare(destinations: "127.0.0.1,::1,192.0.2.1,2001:db8::1", period: "1000")
+        let screen = try prepare(destinations: "127.0.0.1\n::1", period: "200")
         for landscape in [false, true] {
             XCUIDevice.shared.orientation = landscape ? .landscapeLeft : .portrait
             let name = landscape ? "landscape" : "portrait"
             screen.showBackground()
             capture("background-\(name)-top")
+            screen.expectTwoLines()
             let parts = [("destinations", screen.destinations), ("period", screen.period), ("sent", screen.sentRow)]
             for (part, element) in parts {
                 screen.reveal(element)
@@ -124,7 +126,7 @@ final class PeriodicUDPEchoUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         _ = try fixture("reply")
         screen.app.launch()
-        screen.setServer(running: false)
+        XCTAssertFalse(serverAnswers(), "The app starts without a running server")
         screen.showBackground()
         screen.setEcho(false)
         screen.expectState("Off")
@@ -166,7 +168,8 @@ final class PeriodicUDPEchoUITests: XCTestCase {
     /// A command for the receiver: "reply", "drop" or "snapshot". It answers with what has arrived.
     private func fixture(_ command: String) throws -> Received {
         let port = try XCTUnwrap(UInt16(ProcessInfo.processInfo.environment["UDP_ECHO_FIXTURE_PORT"] ?? ""))
-        let answer = try XCTUnwrap(ask(port: port, Array((command + "\n").utf8), limit: 4096))
+        let answer = try XCTUnwrap(ask(port: port, Array((command + "\n").utf8), limit: 4096, timeout: 30),
+                                   "The receiver does not answer")
         let received = try JSONDecoder().decode(Received.self, from: Data(answer))
         XCTAssertTrue(received.valid, "Every datagram is one zero byte")
         return received
@@ -191,25 +194,23 @@ private struct BackgroundScreen {
     }
 
     func reveal(_ element: XCUIElement, line: UInt = #line) {
-        let form = app.collectionViews.firstMatch.exists ? app.collectionViews.firstMatch : app.scrollViews.firstMatch
-        for swipe in 0..<16 where !(element.exists && element.isHittable) {
+        for swipe in 0..<16 {
+            if element.exists && element.isHittable { return }
+            let list = app.collectionViews.firstMatch, form = list.exists ? list : app.scrollViews.firstMatch
             if swipe < 8 { form.swipeUp(velocity: .slow) } else { form.swipeDown(velocity: .slow) }
         }
-        XCTAssertTrue(element.exists && element.isHittable, "Not reachable: \(element)", line: line)
+        XCTFail("Not reachable: \(element)", line: line)
     }
 
     private func select(tab: String) {
-        let done = app.buttons["background.udpEcho.done"]
-        if done.exists { done.tap() }
         let button = app.tabBars.buttons[tab]
-        XCTAssertTrue(button.waitForExistence(timeout: 10))
-        XCTAssertTrue(waitUntil { button.isHittable })
+        XCTAssertTrue(waitUntil { button.exists && button.isHittable }, tab)
         button.tap()
     }
 
     func showBackground() {
         select(tab: "Background")
-        XCTAssertTrue(app.staticTexts["background.audioState"].waitForExistence(timeout: 5) || echo.exists)
+        XCTAssertTrue(waitUntil { app.navigationBars["Background"].exists })
     }
 
     func setServer(running: Bool) {
@@ -223,23 +224,42 @@ private struct BackgroundScreen {
         XCTAssertTrue(waitUntil { serverAnswers() == running })
     }
 
-    func setEcho(_ enabled: Bool) {
-        reveal(echo)
-        let value = enabled ? "1" : "0"
-        if echo.value as? String != value { echo.tap() }
-        XCTAssertTrue(waitUntil { echo.value as? String == value })
+    /// Before the stored settings are loaded the switch is off and disabled.
+    func expectEcho(_ enabled: Bool, line: UInt = #line) {
+        reveal(echo, line: line)
+        XCTAssertTrue(waitUntil { echo.isEnabled && echo.value as? String == (enabled ? "1" : "0") }, line: line)
     }
 
-    func replace(_ field: XCUIElement, with text: String) {
-        reveal(field)
-        XCTAssertTrue(waitUntil { field.isEnabled })
+    func setEcho(_ enabled: Bool) {
+        reveal(echo)
+        XCTAssertTrue(waitUntil { echo.isEnabled })
+        if echo.value as? String != (enabled ? "1" : "0") { echo.tap() }
+        expectEcho(enabled)
+    }
+
+    func replace(_ field: XCUIElement, with text: String, line: UInt = #line) {
+        reveal(field, line: line)
+        XCTAssertTrue(waitUntil { field.isEnabled }, line: line)
+        if field.value as? String == text { return }
         field.tap()
-        app.typeKey("a", modifierFlags: .command)
-        app.typeText(text)
-        XCTAssertEqual(field.value as? String, text)
-        let done = app.buttons["background.udpEcho.done"]
-        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        let done = app.buttons["background.udpEcho.done"]       // Shown while a field has the focus.
+        XCTAssertTrue(waitUntil { done.exists }, line: line)
+        field.enter(text, line: line)
         done.tap()
+        XCTAssertTrue(waitUntil { !done.exists }, line: line)
+    }
+
+    func expectValue(_ value: String, of field: XCUIElement, line: UInt = #line) {
+        reveal(field, line: line)
+        XCTAssertTrue(waitUntil { field.value as? String == value },
+                      "The field shows \(field.value ?? "nothing")", line: line)
+    }
+
+    /// Both lines of the list are visible. A line is about 20 points high.
+    func expectTwoLines(line: UInt = #line) {
+        reveal(destinations, line: line)
+        XCTAssertTrue(waitUntil { destinations.frame.height > 33 },
+                      "The field is \(destinations.frame.height) points high", line: line)
     }
 
     /// Waits for a state that begins with the text.
@@ -250,13 +270,19 @@ private struct BackgroundScreen {
     }
 
     /// The number of the row "Sent".
-    func sent() -> UInt64 {
-        reveal(sentRow)
-        XCTAssertEqual(sentRow.label, "Sent")
-        return UInt64(sentRow.value as? String ?? "")!
+    func sent(line: UInt = #line) -> UInt64 {
+        reveal(sentRow, line: line)
+        XCTAssertEqual(sentRow.label, "Sent", line: line)
+        var count: UInt64?
+        XCTAssertTrue(waitUntil {
+            count = UInt64(sentRow.value as? String ?? "")
+            return count != nil
+        }, "The row shows \(sentRow.value ?? "nothing")", line: line)
+        return count ?? 0
     }
 }
 
+/// A tap or typing can return before the app has handled it, so every check waits for what the app must show.
 private func waitUntil(_ condition: () -> Bool) -> Bool {
     let deadline = Date().addingTimeInterval(10)
     while Date() < deadline {
@@ -266,14 +292,14 @@ private func waitUntil(_ condition: () -> Bool) -> Bool {
     return condition()
 }
 
-private func serverAnswers() -> Bool { ask(port: 1080, [5, 1, 0], limit: 2) == [5, 0] }
+private func serverAnswers() -> Bool { ask(port: 1080, [5, 1, 0], limit: 2, timeout: 5) == [5, 0] }
 
 /// Sends a request to a TCP port of the host and returns up to `limit` bytes of the answer.
-private func ask(port: UInt16, _ request: [UInt8], limit: Int) -> [UInt8]? {
+private func ask(port: UInt16, _ request: [UInt8], limit: Int, timeout: Int) -> [UInt8]? {
     let descriptor = socket(AF_INET, SOCK_STREAM, 0)
     guard descriptor >= 0 else { return nil }
     defer { close(descriptor) }
-    var timeout = timeval(tv_sec: 5, tv_usec: 0), noSignal: Int32 = 1
+    var timeout = timeval(tv_sec: timeout, tv_usec: 0), noSignal: Int32 = 1
     setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
     var address = sockaddr_in()

@@ -73,7 +73,7 @@ class Receiver:
         self.answer()
 
     def answer(self):
-        ready = select.select([self.process.stdout], [], [], 20)[0]
+        ready = select.select([self.process.stdout], [], [], 30)[0]
         line = self.process.stdout.readline() if ready else ''
         if not line:
             self.close()
@@ -106,7 +106,7 @@ def main():
         while True:
             connection, _ = control.accept()
             with connection:
-                connection.settimeout(5)
+                connection.settimeout(30)
                 try:
                     command = connection.recv(32).decode().strip()
                     if command in COMMANDS:
