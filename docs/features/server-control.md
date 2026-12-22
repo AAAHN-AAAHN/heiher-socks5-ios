@@ -97,7 +97,7 @@ Runs on an iPhone, under SideStore and in LiveContainer: not executed.
 
 ## Related documents
 
-- [Baseline of application and engine](docs/main-baseline.md)
-- [Build and validation](docs/build-and-validation.md)
-- [Documentation rules](docs/documentation.md)
-- [Governing principles](docs/top-level-principles.md)
+- [Baseline of application and engine](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/main-baseline.md)
+- [Build and validation](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md)
+- [Documentation rules](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/documentation.md)
+- [Governing principles](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/top-level-principles.md)
