@@ -1,5 +1,6 @@
 /* Which address gets the bytes of a socket. The core, its connect path and all
  * sockets are real, only the lookup of a connected peer can fail. */
+#define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -7,6 +8,7 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/udp.h>
 #include <sys/socket.h>
 #include <hev-task.h>
 #include <hev-task-io.h>
@@ -81,13 +83,13 @@ check (Row *rows, size_t count)
 }
 
 static int
-open_loopback (int type, struct sockaddr_in6 *addr)
+open_socket (int type, const char *ip, struct sockaddr_in6 *addr)
 {
     socklen_t len = sizeof (*addr);
     int fd = hev_socks5_socket (type);
 
-    *addr = (struct sockaddr_in6){ .sin6_family = AF_INET6,
-                                   .sin6_addr = in6addr_loopback };
+    *addr = (struct sockaddr_in6){ .sin6_family = AF_INET6 };
+    assert (inet_pton (AF_INET6, ip, &addr->sin6_addr) == 1);
     assert (fd >= 0 && !bind (fd, (struct sockaddr *)addr, len));
     assert (!getsockname (fd, (struct sockaddr *)addr, &len));
     return fd;
@@ -118,7 +120,7 @@ test_connect (HevSocks5 *base)
 {
     HevSocks5Server *self = HEV_SOCKS5_SERVER (base);
     struct sockaddr_in6 listening, addr;
-    int listener = open_loopback (SOCK_STREAM, &listening);
+    int listener = open_socket (SOCK_STREAM, "::1", &listening);
 
     assert (!listen (listener, 1));
     for (int unspecified = 0; unspecified < 2; unspecified++) {
@@ -167,7 +169,7 @@ test_sockets (HevSocks5 *base)
     transfer (pair[0], pair[1]);
 
     for (int i = 0; i < 2; i++)
-        udp[i] = open_loopback (SOCK_DGRAM, &addr[i]);
+        udp[i] = open_socket (SOCK_DGRAM, "::1", &addr[i]);
     for (int i = 0; i < 2; i++)
         assert (!connect (udp[i], (struct sockaddr *)&addr[!i], len));
     base->io_peers[1] = NULL;
@@ -186,7 +188,7 @@ test_sockets (HevSocks5 *base)
     close_socket (udp[0]);
     close_socket (udp[1]);
 
-    udp[0] = open_loopback (SOCK_DGRAM, &addr[0]);
+    udp[0] = open_socket (SOCK_DGRAM, "::1", &addr[0]);
     udp[1] = hev_socks5_socket (SOCK_DGRAM);
     assert (udp[1] >= 0);
     assert (hev_task_io_socket_sendto (udp[1], data, 9, 0,
@@ -207,6 +209,109 @@ test_sockets (HevSocks5 *base)
     close (pair[1]);
 }
 
+/* The server reads one byte of each datagram that came before it connected the
+ * relay socket. The byte counts for the sender. */
+static void
+test_drain (HevSocks5 *base)
+{
+    static const char *const names[] = { "::1", "::ffff:127.0.0.1" };
+    struct sockaddr_in6 relay, sender;
+    socklen_t len = sizeof (sender);
+    int fd = open_socket (SOCK_DGRAM, "::", &relay);
+
+    wm_begin_session ();
+    base->io_peers[1] = NULL;
+    for (int i = 0; i < 2; i++) {
+        int other = open_socket (SOCK_DGRAM, names[i], &sender);
+
+        relay.sin6_addr = sender.sin6_addr;
+        assert (sendto (other, "abc", 3, 0, (struct sockaddr *)&relay, len) ==
+                3);
+        close_socket (other);
+    }
+    assert (!connect (fd, (struct sockaddr *)&sender, len));
+    hev_socks5_server_udp_drain (fd);
+    check (
+        (Row[]){ { "::1", 0, 1 }, { "127.0.0.1", 0, 1 }, { "Unattributed" } },
+        3);
+    close_socket (fd);
+}
+
+#if defined(__linux__) && defined(UDP_SEGMENT)
+#include <sys/syscall.h>
+
+static size_t accepted;
+static int segmented;
+
+/* The relay calls this one, which also looks at what the OS accepted. */
+int
+sendmmsg (int fd, struct mmsghdr *msgv, unsigned int num, int flags)
+{
+    int res = syscall (SYS_sendmmsg, fd, msgv, num, flags);
+
+    for (int i = 0; i < res; i++) {
+        accepted += msgv[i].msg_len;
+        segmented += msgv[i].msg_hdr.msg_controllen > 0;
+    }
+    return res;
+}
+
+/* Linux accepts equal datagrams as one segmented send, which counts once. */
+static void
+test_segments (WmWorker *worker, const char *ip, const char *name)
+{
+    static const struct
+    {
+        int count, size, growth;
+    } cases[] = { { 1, 100, 0 }, { 2, 100, 0 },   { 2, 100, 1 },
+                  { 2, 0, 0 },   { 65, 1000, 0 }, { 2, 48001, 0 } };
+    static char data[65536];
+    HevSocks5Addr target = { .atype = HEV_SOCKS5_ADDR_TYPE_IPV4 };
+    HevSocks5Server *self = hev_socks5_server_new (-1);
+    HevSocks5 *base = HEV_SOCKS5 (self);
+    struct sockaddr_in6 addr;
+    int client = open_socket (SOCK_DGRAM, ip, &addr);
+    int fd = hev_socks5_socket (SOCK_DGRAM);
+    int none = 0;
+    int supported;
+
+    supported = !setsockopt (fd, SOL_UDP, UDP_SEGMENT, &none, sizeof (none));
+    assert (!connect (fd, (struct sockaddr *)&addr, sizeof (addr)));
+    self->fds[1] = fd;
+    base->type = HEV_SOCKS5_TYPE_UDP_IN_UDP;
+    base->udp_associated = 1;
+    base->io_worker = worker;
+    hev_meter_run (base);
+    for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++) {
+        int count = cases[i].count;
+        HevSocks5UDPMsg msgv[65];
+        size_t sent = 0;
+
+        wm_begin_session ();
+        for (int k = 0; k < count; k++) {
+            msgv[k].addr = &target;
+            msgv[k].buf = data;
+            msgv[k].len = cases[i].size + k * cases[i].growth;
+            sent += 10 + msgv[k].len;
+        }
+        accepted = segmented = 0;
+        assert (hev_socks5_udp_sendmmsg (HEV_SOCKS5_UDP (self), msgv, count) ==
+                count);
+        for (int k = 0; k < count; k++)
+            assert (recv (client, data, sizeof (data), 0) ==
+                    10 + (ssize_t)msgv[k].len);
+        assert (accepted == sent);
+        assert (!segmented == !(supported && count > 1 && !cases[i].growth &&
+                                cases[i].size < 2000));
+        check ((Row[]){ { name, sent, 0 }, { NULL } }, 2);
+    }
+    printf ("segmented sends to %s: %s\n", name,
+            supported ? "counted" : "not supported by this kernel");
+    close_socket (client);
+    hev_object_unref (HEV_OBJECT (self));
+}
+#endif
+
 static void
 run (void *data)
 {
@@ -223,6 +328,11 @@ run (void *data)
     hev_meter_run (base);
     test_connect (base);
     test_sockets (base);
+    test_drain (base);
+#if defined(__linux__) && defined(UDP_SEGMENT)
+    test_segments (base->io_worker, "::1", "::1");
+    test_segments (base->io_worker, "::ffff:127.0.0.1", "127.0.0.1");
+#endif
     wm_worker_release (base->io_worker);
     finished = 1;
 }
