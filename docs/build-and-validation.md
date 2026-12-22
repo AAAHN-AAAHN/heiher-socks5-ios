@@ -52,7 +52,7 @@ UI tests are separate jobs so that each has a fresh device and its own time limi
 | Engine and host tests | Behavior of the real engine or model with real sockets or controlled inputs | Behavior of iOS |
 | Framework and archive | The code compiles and links for every target with warnings as errors | That it runs |
 | Package check | Version, minimum system, permissions, resources and matching symbols of the archive | Installation |
-| Simulator | The real application and its screens on iOS 27 | Signing, SideStore, LiveContainer, hotspot, suspension, power use |
+| Simulator | The real application and its screens on an iPhone 16 with the newest iOS 27 of the build machine, iOS 27.2 with Xcode 27.1 | Signing, SideStore, LiveContainer, hotspot, suspension, power use |
 | Device | Only a recorded run on that device counts | Other installation methods or situations |
 
 `Tests/build_contract.py` and `Tests/documentation_contract.py` feed the tools damaged repositories, patches, test results, documents and packages and require the intended rejection for each. `Tests/tcp_smoke.py` opens a real connection through the built engine, and `Tests/tcp_smoke_contract.py` shows that it notices wrong replies.
