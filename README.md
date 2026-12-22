@@ -97,9 +97,9 @@ The two reading functions never wait. They return -1 if a counter was just being
 
 Counting directly at the system calls is the only place where the accepted length, partial progress and the real peer are known. Counting in the relay would need its own rule for each protocol step and would miss bytes when a step fails half way.
 
-Counters per worker keep the common case cheap: a transfer costs one call through a pointer and a few writes to memory that no other thread writes. Only datagrams look up their address, in a hash table of the worker. The benchmark in the native tests states and enforces the limit for the additional cost.
+Counters per worker keep the common case cheap: a transfer costs one call through a pointer and a few writes to memory that no other thread writes. Only datagrams look up their address, in a hash table of the worker. The table suits tens of thousands of addresses: among 65,536 of them a datagram is compared with nine on average. The benchmark in the native tests states and enforces the limit for the additional cost.
 
-A worker needs about 2 KB, an address about 120 bytes, and each pair of worker and address about 90 bytes. The memory grows with the number of addresses in one run and is reused in the next.
+A worker needs about 33 KB, most of it for its hash table, and the common list of addresses another 33 KB. An address needs about 120 bytes, and each pair of worker and address about 90 bytes. The memory grows with the number of addresses in one run and is reused in the next.
 
 Reading costs grow with the number of addresses and workers. They arise at most twice per second and only while the screen is in front. There is one timer for the whole screen and none for an address. Dropping a disturbed reading is simpler and cheaper than waiting for writers, and is rare because a counter is only unstable for some nanoseconds.
 
@@ -109,7 +109,7 @@ The order of the tables comes from the engine, because only the engine knows whi
 
 `Tests/SocketIO/run.py --core CORE --mode MODE --out DIR` needs the built engine and a host with IPv6. MODE is `buffered`, as in the application, or `splice` for the original transfers on Linux. It compiles C programs against the engine and runs them optimized and under address, undefined behavior and, for the shared counters, thread sanitizers:
 
-- the counter module: addresses, failed allocations, wrapped values, order, interrupted updates, change of the run, released workers, reading during heavy updates, and independence of the workers;
+- the counter module: addresses, failed allocations, wrapped values, order, interrupted updates, change of the run, released workers, reading during heavy updates, independence of the workers, and the cost with 65,536 addresses;
 - every observed function with partial, repeated and failed transfers, in all build variants of the task system;
 - the address of accepted, connected, reset and unspecified peers;
 - starts, failed starts and stops of the real server, and the writer on changing threads.
