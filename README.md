@@ -12,9 +12,9 @@ The branch builds on the UDP compatibility branch. Traffic statistics, server co
 
 ### Silent audio
 
-On plays `Silence.wav`, 50 ms of zero samples, in an endless loop. Other apps keep playing and their volume does not change. The app also asks iOS not to interrupt it for system alerts or a disconnected output, and plays on if iOS refuses. It uses no microphone and shows no playback controls.
+On plays `Silence.wav`, 50 ms of zero samples, in an endless loop. Other apps keep playing and their volume does not change. The app also asks iOS not to interrupt it for system alerts or a disconnected output, and plays on if iOS refuses. Inside another app's process it does not ask, and the screen says that playback is best effort. It uses no microphone and shows no playback controls.
 
-Only the user ends On. No error and no interruption changes the choice. The app checks playback every 0.5 seconds and also follows the notifications of the system:
+Only the user ends On; no error or interruption changes the choice. The app checks playback every 0.5 seconds and also follows the notifications of the system:
 
 | What happens | What the app does |
 | --- | --- |
@@ -25,7 +25,7 @@ Only the user ends On. No error and no interruption changes the choice. The app 
 | WAV file missing or damaged | Shows it and reads the file again only after On, a signal of the second row or reset media services. |
 | Off | Ends every retry at once, stops the player and releases the audio session. If iOS refuses the release, the screen says so and another Off tries again. |
 
-Each kind of signal acts at once at most three times in a row. Then the interval of 0.5 seconds holds until such signals have paused for a second, so a flood of notifications cannot cause a flood of starts.
+Each kind of signal acts at once at most three times in a row. Then the interval of 0.5 seconds holds until such signals have paused for a second, so a flood of them cannot cause a flood of starts.
 
 A running system call cannot be cancelled. Off and On are accepted meanwhile, but nothing else starts before the call returns, and On after Off always waits for the release of the session. The screen shows such a wait. After 2 seconds it says that the transition is delayed, after 10 seconds that the app waits for the audio system, both with the step that has not returned.
 
@@ -33,13 +33,13 @@ The line below the state shows what the checks found. `Playback position advanci
 
 ### Continuous location
 
-On keeps one standard location session open with an accuracy of three kilometers, background updates and the location indicator of iOS. Coordinates are dropped. The screen shows how many updates came and when the last one came.
+On keeps one standard location session open with an accuracy of three kilometers, background updates and the location indicator of iOS. Coordinates are dropped. The screen shows the number of updates and when the last one came.
 
 The app asks for permission once and only while it is on screen. With "While Using" permission a session starts only in the foreground and then goes on in the background. Missing or withdrawn permission and errors are shown, and location starts when permission is given again. The switch stays On.
 
 ### Periodic UDP Echo
 
-On starts a round at once and then one round per period. A round sends one datagram with a single zero byte to UDP port 7 of every destination, through a SOCKS5 UDP association with the app's server. Replies are read and dropped: none is awaited, matched or counted, and sending goes on without them. `Destination IP` takes numeric IPv4 and IPv6 addresses separated by commas or line breaks. Equal addresses count once, and 65,536 different ones are the limit. Host names, ports, interface scopes and link-local addresses are refused. `Period (ms)` takes a positive whole number.
+On starts a round at once and then one round per period. A round sends one datagram with a single zero byte to UDP port 7 of every destination, through a SOCKS5 UDP association with the app's server. Replies are read and dropped: none is awaited, matched or counted, and sending goes on without them. `Destination IP` takes numeric IPv4 and IPv6 addresses separated by commas or line breaks. Equal addresses count once, and 65,536 different ones are the limit. Host names, ports, interface scopes, link-local addresses and IPv6 multicast addresses of any scope but the global one are refused. `Period (ms)` takes a positive whole number.
 
 Every edit applies at once. The old round ends and a new one goes to the new destinations over the existing connection. Input that cannot be used stops the sending until it is corrected. Off closes the connections; a datagram that the system already has cannot be recalled.
 
@@ -57,15 +57,25 @@ Two audio types are `@unchecked Sendable`, because the compiler cannot see their
 
 A recovery asks for finite execution time before its first audio call, once per failure and without renewal. It ends exactly once: on the calling thread when playback works again or Off is chosen, or in the handler of the system when time runs out. The recovery itself then goes on as long as iOS lets the app run.
 
-The kind of process is determined once at the start. An app process uses background tasks of `UIApplication`. An app extension uses `performExpiringActivity`, because background tasks cannot be relied on there. The app is taken for an extension if the path of the first loaded image contains `.appex/`. SideStore and the normal mode of LiveContainer run it in an app process; the multitasking mode of LiveContainer runs it in the extension `LiveProcess`. LiveContainer replaces the bundle and executable path that a guest sees, but not this image path unless `Hide LiveContainer from dyld API` is on for the guest. With that option the extension is not recognized. Both modes run the guest alone in its process, so it shares its audio session with no other code and needs no other session settings.
+`ProcessKind` tells once at the start what kind of process runs the app. It takes the path of the program that iOS has started from the list of loaded images and compares it, with links resolved, with the main bundle:
 
-`Info.plist` declares the background modes `audio` and `location`: the first lets the app keep playing in the background, the second lets it receive location there. It also holds the texts of the location question. LiveContainer applies its own `Info.plist` to its guests, which declares both modes too.
+| Path of the program | The app runs | Execution time | Requests about alerts and a disconnected output |
+| --- | --- | --- | --- |
+| In the main bundle | As itself, for example installed by SideStore | Background task of `UIApplication` | Made |
+| Contains `.appex/` | In the extension `LiveProcess`, the multitasking mode of LiveContainer | `performExpiringActivity`, as an extension cannot rely on background tasks | Made |
+| Elsewhere or unknown | As a guest in another app's process, as in the normal mode of LiveContainer | Background task of `UIApplication` | Not made |
+
+In the first two cases the process and its audio session are the app's own. A guest may share the session with a host, which has not agreed to such requests. No host coordinates its session with a guest, so there is no code for one.
+
+LiveContainer replaces the bundle and executable path that a guest sees, but the list of images only with its option `Hide LiveContainer from dyld API`. The app then recognizes it by its environment variable `LC_HOME_PATH` and counts as a guest in both modes.
+
+`Info.plist` declares the background mode `audio` to keep playing and `location` to receive location in the background. It also holds the texts of the location question. Guests of LiveContainer get the modes of its own `Info.plist`, which has both too.
 
 This branch stores both choices with the keys `background.silentAudio` and `background.continuousLocation`, Off at first. A choice reaches the audio service before it is stored. Another owner of the settings passes its own bindings and calls `syncAudio` for loaded values.
 
 `PeriodicUDPEchoModel` holds the settings and what the screen shows. `PeriodicUDPEchoService` parses the input and owns the rounds. `Socks5UDPClient` owns one SOCKS5 connection with its UDP association. `PeriodicUDPEchoStore` reads and writes `periodic-udp-echo.json` in Application Support. `Socks5App` owns the model, so Echo goes on when iOS discards the window. An app with its own settings owner passes `save` to the model, which then opens no file, and hands over loaded or imported values with `restore`. Until then it gives the screen an `echoLock` text, which disables the inputs and is shown as the reason.
 
-Edits are possible once the stored settings are known. A file that cannot be read stays unchanged, the inputs stay disabled, and Retry reads it again. After a failed write the edit stays and Retry writes it.
+Edits are possible once the stored settings are known. A file that cannot be read stays unchanged, the inputs stay disabled, and Retry reads it again. A damaged file is reported and its content is lost: the inputs show the first values, and the next edit or Retry replaces it. After a failed write the edit stays and Retry writes it.
 
 `Patches/hev-socks5-listener-info.patch` adds `hev_socks5_server_listener_info()`. From the moment before the workers start until Stop it reports the bound address and port of one worker, also for port 0. `Socks5ServerEndpoint` turns a wildcard address into a loopback address. The server screen passes the credentials of each run and says when the run ends.
 
@@ -83,7 +93,7 @@ Echo works on one serial queue with one timer that is armed only for the next du
 
 A relay keeps unread datagrams in its socket buffer. More than 512 destinations of one family are therefore sent in batches of 512, which are spread over nine tenths of the period and at most one second apart. A round never overlaps the next one.
 
-The app's server ends an association after 60 seconds without a datagram. Rounds up to 55 seconds apart use one association as long as it lives. For longer pauses the service opens a new association five seconds before the round instead of sending extra traffic, and after a longer suspension of the app it does so at once. It learns a shorter limit of another server when that server first ends an unused association.
+The app's server ends an association after 60 seconds without a datagram. Rounds up to 55 seconds apart use one association as long as it lives. With a period above 55 seconds every round gets an association of its own by design: the service opens it five seconds before the round and sends no traffic to keep an old one alive. After a suspension of the app beyond the limit it opens a new one at once. An association that ends unused for another reason is replaced in time for the next round. Two such ends in a row after a similar pause count as the shorter limit of another server.
 
 ## Verification contract
 
@@ -91,17 +101,17 @@ The app's server ends an association after 60 seconds without a datagram. Rounds
 | --- | --- |
 | Minimum system | iOS 17.2 |
 | Target system | iPhone with iOS 27 through SideStore or LiveContainer |
-| Build | Xcode 27 with the iOS 27 SDK |
-| Executed | Host tests on Linux and macOS, the app in an iOS 27 iPhone Simulator |
+| Build | Xcode 27.1 and its iOS SDK on GitHub Actions |
+| Executed | Host tests on Linux and macOS, the app in an iPhone 16 Simulator with iOS 27.2 |
 | Not executed | A device, SideStore, LiveContainer in either mode, iPad, cellular networks, energy use, the accuracy check for the rebuild after a suspicion |
 
-No test therefore shows how a device treats the app in the background: during calls, Siri, other audio apps, route changes and a locked screen, or over hours.
+No test therefore shows how a device treats the app in the background: during calls, Siri, other audio apps, route changes and a locked screen, or over hours. Statements about LiveContainer come from its source code.
 
-`python3 Tests/Background/check_audio.py --out DIR` runs the host tests for audio and location. It compiles the production files with stand-ins for the Apple frameworks. Every case has its own process and runs with and without optimization, those that reach the audio session also with the API before iOS 27. On Linux the build without optimization also reports data races. The cases cover the table of Functional behavior, Off and blocked calls at every audio call, overlapping and flooding signals, execution time in both kinds of process, position checks for all usual buffer lengths, permission changes, the order of choices and their storage, and random sequences. A last pass removes one protection at a time, and the named test has to notice it.
+`python3 Tests/Background/check_audio.py --out DIR` runs the host tests for audio and location. It compiles the production files with stand-ins for the Apple frameworks. Every case has its own process and runs with and without optimization, those that reach the audio session also with the API before iOS 27. On Linux the build without optimization also reports data races. The cases cover the table of Functional behavior, Off and blocked calls at every audio call, overlapping and flooding signals, execution time and session requests in all three kinds of process, position checks for all usual buffer lengths, permission changes, the order of choices and their storage, and random sequences. A last pass removes one protection at a time, which the named test has to notice.
 
-On macOS, `check_audio_sdk.sh` checks the audio and location code against the iOS SDK and decodes the WAV file with Apple's decoder. `AsyncAudioUITests.swift` operates the audio switch in the Simulator: repeated and fast changes, relaunch and a stay behind the home screen. The run fails if iOS reports an audio call on the main thread.
+On macOS, `bash Tests/Background/check_audio_sdk.sh` checks the audio and location code against the iOS SDK and decodes the WAV file with Apple's decoder. `Tests/Background/AsyncAudioUITests.swift` operates the audio switch in the Simulator: repeated and fast changes, relaunch and a stay behind the home screen. It expects the line about best effort only when it sets LiveContainer's variable. The run fails if iOS reports an audio call on the main thread.
 
-`python3 Tests/Background/check_udp_echo.py --core ENGINE --out DIR` builds the production sources and runs all Echo host tests. ENGINE is the patched and built engine folder; further arguments select tests by name. An independent SOCKS5 server checks every byte of the protocol, refused setups, and Off, Stop and edits at each step from the address of the server to the last reply. Schedule tests measure intervals, late timers, skipped rounds, idle limits, batches, waiting replies, processor time, descriptors and memory. Further tests cover input, storage, the model and the listener report.
+`python3 Tests/Background/check_udp_echo.py --core ENGINE --out DIR` builds the production sources and runs all Echo host tests. ENGINE is the patched and built engine folder; further arguments select tests by name. An independent SOCKS5 server checks every byte of the protocol, refused setups, and Off, Stop and edits at each step from the address of the server to the last reply. Schedule tests measure intervals, late timers, skipped rounds, retry delays, idle limits, batches, waiting replies, processor time, descriptors and memory. Further tests cover input, storage, the model and the listener report.
 
 End-to-end tests send through the real engine to a receiver on UDP port 7, with IPv4, IPv6, credentials, restarts, pauses around 60 seconds and a suspended client. On Linux, injected faults cover interrupted, partial and dropped calls, and long lists must arrive completely. Other systems have only one IPv4 loopback address. The receiver uses `sudo -n` where port 7 needs it.
 
@@ -117,8 +127,11 @@ Destinations receive real traffic, so use addresses that may be used this way. U
 
 Complete arrival is tested up to 16,384 datagrams per second and for 65,536 datagrams in five seconds. More, such as 65,536 per second, can exceed what a busy server reads in time. The system then drops the rest, which still counts as sent. The rate that an iPhone sustains is not measured.
 
-The relay of a server must have the address family of the connection to it; otherwise the state text names this limit. The round in which another server first shows a shorter idle limit can be lost. The server screen writes credentials between single quotes, so a name or password that contains one reaches the engine changed or not at all.
+The relay of a server must have the address family of the connection to it; otherwise the state text names this limit. With another server that ends unused associations sooner, up to two rounds can be lost before its limit is known. The server screen writes credentials between single quotes, so a name or password that contains one reaches the engine changed or not at all.
 
 ## Related documents
 
-The [baseline](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/main-baseline.md) describes the unchanged app and engine. The [build and verification guide](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md) describes the shared build and its evidence. [UDP compatibility](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/feature/udp-compat/README.md) describes the engine changes that this branch inherits. This file has an identical copy in `docs/features/background.md`.
+- [UDP compatibility](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/feature/udp-compat/docs/features/udp-compatibility.md)
+- [Build and verification](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md)
+- [Documentation rules](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/documentation.md)
+- [Governing principles](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/top-level-principles.md)
