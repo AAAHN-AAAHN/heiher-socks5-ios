@@ -29,6 +29,8 @@ final class SettingsStore: @MainActor ObservableObject {
     private(set) var locationChange = Change(revision: 0, origin: .load)
     private(set) var serverRunningChange = Change(revision: 0, origin: .load)
     var isImporting: Bool { pendingImport != nil || activeImport != nil }
+    /// Why the values shown cannot be edited yet.
+    var lockReason: String? { loadState == .ready ? nil : errorMessage ?? "Loading saved settings..." }
 
     struct Storage: Sendable {
         var read: @Sendable (URL) throws -> Data = { try SettingsStore.read($0) }

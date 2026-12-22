@@ -22,8 +22,8 @@ struct SettingsNotice: View {
     @ObservedObject var settings: SettingsStore
 
     var body: some View {
-        if settings.loadState != .ready {
-            Text(settings.errorMessage ?? "Loading saved settings...")
+        if let reason = settings.lockReason {
+            Text(reason)
                 .font(.footnote)
                 .padding()
         }
@@ -117,8 +117,8 @@ struct SettingsView: View {
                                 .disabled(settings.loadState == .loading)
                         }
                     }
-                } else if settings.loadState == .loading {
-                    Section { Text("Loading saved settings...") }
+                } else if let reason = settings.lockReason {
+                    Section { Text(reason) }
                 } else if settings.savePending {
                     Section { Text("Saving changes...") }
                 }
