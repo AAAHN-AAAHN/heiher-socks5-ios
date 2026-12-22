@@ -15,13 +15,13 @@ import Foundation
         let invalidStatus = ServerConfigurationError.invalid(
             "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535.").localizedDescription
         // Every four-command suffix while A owns the pending native invocation:
-        // same intent, explicit same retry, replacement B, invalid replacement, Stop.
+        // same intent, explicit Start, replacement B, invalid replacement, Stop.
         var schedules = 0
         for code: Int32 in [0, -7] {
             for trace in 0..<625 {
                 TransitionBoundary.reset()
                 let server = ServerController()
-                server.apply(a, running: true)
+                server.apply(a, running: true, start: true)
                 check(server.isRunning && server.status == "Running", "Initial invocation state")
                 var number = trace
                 var last = 0
@@ -31,7 +31,7 @@ import Foundation
                     requestedQuit = requestedQuit || last >= 2
                     switch last {
                     case 0: server.apply(a, running: true)
-                    case 1: server.apply(a, running: true, retry: true)
+                    case 1: server.apply(a, running: true, start: true)
                     case 2: server.apply(b, running: true)
                     case 3: server.apply(invalid, running: true)
                     default: server.apply(a, running: false)
@@ -59,8 +59,8 @@ import Foundation
                 } else {
                     let count = TransitionBoundary.dispatches
                     let target = last == 3 ? invalid : a
-                    for _ in 0..<10 { server.apply(target, running: last != 4) }
-                    check(TransitionBoundary.dispatches == count, "No implicit retry after invalid/exited work")
+                    for value in [target, b, a, target] { server.apply(value, running: last != 4) }
+                    check(TransitionBoundary.dispatches == count, "Only an explicit Start follows invalid/exited work")
                     server.apply(target, running: false)
                     check(server.status == "Stopped", "Stop clears error without launch")
                 }
@@ -73,7 +73,7 @@ import Foundation
         for mode in 0..<5 {
             TransitionBoundary.reset()
             let server = ServerController()
-            server.apply(a, running: true)
+            server.apply(a, running: true, start: true)
             TransitionBoundary.finish(-1)
             switch mode {
             case 0: server.apply(a, running: false)
@@ -82,7 +82,7 @@ import Foundation
             case 3:
                 server.apply(b, running: true); server.apply(a, running: false)
             default:
-                server.apply(a, running: false); server.apply(a, running: true)
+                server.apply(a, running: false); server.apply(a, running: true, start: true)
             }
             check(TransitionBoundary.prepares == 1, "Late intent does not overlap completion ownership")
             let restart = mode == 1 || mode == 4
@@ -101,7 +101,7 @@ import Foundation
         weak var released: ServerController?
         do {
             let server = ServerController(); released = server
-            server.apply(a, running: true)
+            server.apply(a, running: true, start: true)
         }
         check(released != nil, "Worker retains controller independently of caller lifetime")
         released?.apply(a, running: false)

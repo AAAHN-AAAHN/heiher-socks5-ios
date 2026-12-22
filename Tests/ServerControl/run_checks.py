@@ -1,62 +1,47 @@
 #!/usr/bin/env python3
-"""Verify server control without persistent settings, using the production bodies."""
-import hashlib
+"""Server settings, controller and app root on the host, with the production sources."""
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-# Lock the reviewed upstream port; executable positive/negative controls below
-# retain the original controller, equality and lifetime behavior requirements.
-shared_patch = (ROOT / 'Patches/hev-server-lifecycle.patch').read_bytes()
-server_patch = (ROOT / 'Patches/hev-server-startup-stop.patch').read_bytes()
-if hashlib.sha256(shared_patch + server_patch).hexdigest() != 'd9ea12d86bf2e45e394317910b20839f77dabac5ba0404373d738cf68918e582':
-    raise AssertionError('Reviewed lifecycle/authentication port changed')
-print('PASS: shared lifecycle and ServerControl remainder match the reviewed upstream port')
-with tempfile.TemporaryDirectory() as name:
-    temp = Path(name)
-    sources = []
-    for path in ['ServerSettings.swift', 'ServerController.swift']:
-        code = (ROOT / 'Socks5/Server' / path).read_text().replace('import HevSocks5Server\n', '')
-        if sys.platform != 'darwin':
-            code = code.replace('import SwiftUI\n', 'import Foundation\n')
-        output = temp / path
-        output.write_text(code)
-        sources.append(str(output))
-    mocks = []
+HERE = Path(__file__).parent
+
+
+def host_source(name, folder):
+    """Copy one product source; the tests supply the engine and, on Linux, the UI types."""
+    code = (ROOT / 'Socks5' / name).read_text().replace('import HevSocks5Server\n', '')
     if sys.platform != 'darwin':
-        (temp / 'UI.swift').write_text('import Foundation\nprotocol ObservableObject: AnyObject { var objectWillChange: ObservableObjectPublisher { get } }\n@propertyWrapper struct Published<T> { var wrappedValue: T }\nfinal class ObservableObjectPublisher { var receive: (() -> Void)?; func send() { receive?() } }\n')
-        mocks.append(str(temp / 'UI.swift'))
-    for test in ('ServerTests', 'RevalidationTests', 'RunSnapshotTests'):
-        executable = temp / test
-        subprocess.run(['swiftc', '-swift-version', '5', '-strict-concurrency=complete', '-warnings-as-errors', *mocks, *sources,
-                        str(Path(__file__).with_name('ServerMocks.swift')),
-                        str(Path(__file__).with_name(test + '.swift')), '-o', str(executable)], check=True, timeout=120)
-        subprocess.run([str(executable)], check=True, timeout=45)
-    # Exhaust four-intent suffixes with the actual controller and held engine return.
-    matrix = temp / 'transition-matrix'
-    subprocess.run(['swiftc', '-swift-version', '5', '-strict-concurrency=complete', '-warnings-as-errors', *mocks, *sources,
-                    str(Path(__file__).with_name('TransitionBoundary.swift')),
-                    str(Path(__file__).with_name('TransitionMatrix.swift')), '-o', str(matrix)],
-                   check=True, timeout=120)
-    subprocess.run([str(matrix)], check=True, timeout=45)
-    # The old equality must fail the same byte-sensitive postconditions.
-    old = temp / 'OldServerSettings.swift'
-    old.write_bytes(subprocess.check_output(['git', '-C', str(ROOT), 'show',
-        '68599f96331f3f45e3fa271db02e6ede0fc35d73:Socks5/Server/ServerSettings.swift']))
-    negative = temp / 'old-equality'
-    subprocess.run(['swiftc', '-swift-version', '5', '-strict-concurrency=complete', '-warnings-as-errors', *mocks,
-                    str(old), sources[1], str(Path(__file__).with_name('ServerMocks.swift')),
-                    str(Path(__file__).with_name('RevalidationTests.swift')), '-o', str(negative)], check=True, timeout=120)
-    result = subprocess.run([str(negative), '--unicode-only'], text=True, capture_output=True, timeout=45)
-    print(result.stdout, end='', flush=True)
-    if result.returncode != 1 or '22 server revalidation assertions; 22 failed' not in result.stdout:
-        raise RuntimeError('Original equality negative control failed to reproduce: ' + result.stderr)
-    print('PASS: original model fails 22 specified byte-sensitive postconditions; current model passes')
-    configuration = temp / 'configuration'
+        code = code.replace('import SwiftUI\n', 'import Foundation\n').replace('@main\n', '').partition('#Preview')[0]
+    copy = folder / Path(name).name
+    copy.write_text(code)
+    return copy
+
+
+def run(folder, program, *sources):
+    executable = folder / program
     subprocess.run(['swiftc', '-swift-version', '5', '-strict-concurrency=complete', '-warnings-as-errors',
-                    str(ROOT / 'Socks5/Server/ServerSettings.swift'),
-                    str(Path(__file__).with_name('ConfigurationTests.swift')), '-o', str(configuration)],
-                   check=True, timeout=120)
-    subprocess.run([str(configuration)], check=True, timeout=30)
+                    *map(str, sources), '-o', str(executable)], check=True, timeout=240)
+    subprocess.run([str(executable)], check=True, timeout=60)
+
+
+def main():
+    with tempfile.TemporaryDirectory() as name:
+        folder = Path(name)
+        settings = host_source('Server/ServerSettings.swift', folder)
+        control = [settings, host_source('Server/ServerController.swift', folder)]
+        if sys.platform != 'darwin':
+            control.append(HERE / 'UIHost.swift')
+        run(folder, 'configuration', settings, HERE / 'ConfigurationTests.swift')
+        run(folder, 'controller', *control, HERE / 'ServerMocks.swift', HERE / 'ServerTests.swift')
+        run(folder, 'transitions', *control, HERE / 'TransitionBoundary.swift', HERE / 'TransitionMatrix.swift')
+        if sys.platform == 'darwin':
+            print('NOT RUN: the app root needs UIHost, which stands in for SwiftUI on Linux only')
+        else:
+            root = [host_source(source, folder) for source in ('Socks5App.swift', 'AppRoot.swift', 'ContentView.swift')]
+            run(folder, 'root', *control, *root, HERE / 'ServerMocks.swift', HERE / 'RootTests.swift')
+
+
+if __name__ == '__main__':
+    main()

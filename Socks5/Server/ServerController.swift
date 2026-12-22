@@ -22,11 +22,11 @@ final class ServerController: @MainActor ObservableObject {
     private var currentID: UUID?
     private var desired: ServerSettings?
     private var stopping = false
-    private var attempted: ServerSettings?
 
-    func apply(_ settings: ServerSettings, running: Bool, retry: Bool = false) {
+    /// Bring a running server to these settings, or stop it. An idle server starts only
+    /// when `start` states an explicit request, so an edit cannot revive a failed one.
+    func apply(_ settings: ServerSettings, running: Bool, start: Bool = false) {
         desired = running ? settings : nil
-        if desired == nil { attempted = nil }
         if let current {
             if current != desired && !stopping {
                 stopping = true
@@ -37,11 +37,10 @@ final class ServerController: @MainActor ObservableObject {
             }
             return
         }
-        if desired == nil || retry || desired != attempted { startDesired() }
+        if desired == nil || start { startDesired() }
     }
 
     private func startDesired() {
-        attempted = desired
         guard let desired else {
             if status != "Stopped" {
                 status = "Stopped"
