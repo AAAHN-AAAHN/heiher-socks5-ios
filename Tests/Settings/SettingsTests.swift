@@ -1,117 +1,118 @@
 import Foundation
 
+/// The JSON document: what it contains, what it refuses and what it keeps byte for byte.
 @main struct SettingsTests {
-    @MainActor static func main() async throws {
-        var checks = 0
-        func check(_ condition: Bool, _ name: String) {
-            precondition(condition, name)
-            checks += 1
-            print("PASS: \(name)")
-        }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let file = directory.appendingPathComponent("settings.json")
-        let suite = "SettingsTests.\(UUID().uuidString)"
-        let legacy = UserDefaults(suiteName: suite)!
-        defer {
-            try? FileManager.default.removeItem(at: directory)
-            legacy.removePersistentDomain(forName: suite)
-        }
-        legacy.set(true, forKey: "background.continuousLocation")
-        legacy.set(true, forKey: "background.silentAudio")
-        let store = SettingsStore(fileURL: file, legacy: legacy)
-        await store.whenLoaded()
-        try await store.flush()
-        check(store.errorMessage == nil && store.value.background.continuousLocation && store.value.background.silentAudio, "Legacy background preferences migrate into JSON")
-        check(legacy.object(forKey: "background.silentAudio") == nil, "Legacy keys removed only after save")
-        check(store.value.selectedTab == .statistics && !store.value.serverRunning, "New defaults select Statistics and leave server stopped")
-        let fields: [(WritableKeyPath<AppSettings, String>, String)] = [
-            (\.server.workers, "2"), (\.server.listenAddress, "127.0.0.1"),
-            (\.server.listenPort, "9876"), (\.server.udpListenAddress, "127.0.0.1"),
-            (\.server.udpListenPort, "0"), (\.server.bindIPv4Address, "0.0.0.0"),
-            (\.server.bindIPv6Address, "::"), (\.server.bindInterface, ""),
-            (\.server.authUsername, "user's name"), (\.server.authPassword, "test-'password")
-        ]
-        for (path, value) in fields {
-            store.set(path, value)
-            check(store.value[keyPath: path] == value, "Server field accepted before setter returns")
-            try await store.flush()
-            let loaded = await loadedSettings(fileURL: file, legacy: legacy)
-            check(loaded.value[keyPath: path] == value, "Server field durable after flush")
-        }
-        store.set(\.server.listenIPv6Only, true)
-        store.set(\.serverRunning, true)
+    static func main() throws {
+        try values()
+        try refusedDocuments()
+        try echo()
+        try size()
+    }
+
+    static func object(_ settings: AppSettings) throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: settings.encoded()) as! [String: Any]
+    }
+
+    static func decoded(_ object: Any) throws -> AppSettings {
+        try AppSettings.decoded(JSONSerialization.data(withJSONObject: object))
+    }
+
+    static func refuse(_ data: Data, _ what: String) {
+        precondition((try? AppSettings.decoded(data)) == nil, "Accepted: \(what)")
+    }
+
+    static func values() throws {
+        let defaults = AppSettings()
+        precondition(defaults.server == ServerSettings() && !defaults.serverRunning && defaults.selectedTab == .statistics)
+        precondition(!defaults.background.continuousLocation && !defaults.background.silentAudio)
+        check(try object(defaults).keys.sorted() == ["background", "selectedTab", "server", "serverRunning", "version"])
+
+        var settings = defaults
+        let texts: [(WritableKeyPath<ServerSettings, String>, String)] = [
+            (\.workers, "2"), (\.listenAddress, "127.0.0.1"), (\.listenPort, "9876"), (\.udpListenAddress, "::1"),
+            (\.udpListenPort, "0"), (\.bindIPv4Address, "127.0.0.2"), (\.bindIPv6Address, "::1"), (\.bindInterface, "en0"),
+            (\.authUsername, "user'\u{ac00}"), (\.authPassword, "pass' #\"\\\u{1100}\u{1161}")]
+        for (path, text) in texts { settings.server[keyPath: path] = text }
+        settings.server.listenIPv6Only = true
+        settings.serverRunning = true
+        settings.background.continuousLocation = true
+        settings.background.silentAudio = true
         for tab in [AppSettings.Tab.statistics, .server, .background, .settings] {
-            store.set(\.selectedTab, tab)
-            try await store.flush()
-            let loaded = await loadedSettings(fileURL: file)
-            check(loaded.value.selectedTab == tab, "Last selected tab survives recreation")
+            settings.selectedTab = tab
+            let copy = try AppSettings.decoded(settings.encoded())
+            precondition(copy == settings && copy.selectedTab == tab)
+            for (path, text) in texts { precondition(copy.server[keyPath: path].utf8.elementsEqual(text.utf8)) }
         }
-        let saved = store.value
-        let restored = await loadedSettings(fileURL: file)
-        check(restored.value == saved, "All server and background values and running intent restore exactly")
-        let configuration = try saved.server.configuration()
-        check(configuration.contains("username: 'user''s name'") && configuration.contains("password: 'test-''password'"), "YAML quotes preserve literal authentication values")
-        let exported = try saved.encoded()
-        check(try AppSettings.decoded(exported) == saved, "Complete JSON round trip")
-        var next = saved
-        next.server.listenPort = "12345"
-        next.serverRunning = false
-        next.background.silentAudio = false
-        next.background.continuousLocation = false
-        next.selectedTab = .server
-        try await store.importData(next.encoded())
-        let imported = await loadedSettings(fileURL: file)
-        check(store.value == next && imported.value == next, "Import replaces all settings transactionally")
-        let importURL = directory.appendingPathComponent("import.json")
-        try saved.encoded().write(to: importURL)
-        try await store.importFile(importURL)
-        check(store.value == saved, "Coordinated file import applies the complete document")
-        try await store.importData(next.encoded())
-        for bad in [Data("{".utf8), Data(repeating: 32, count: 65_537),
-                    try JSONSerialization.data(withJSONObject: ["version": 99])] {
-            do { try await store.importData(bad); preconditionFailure("Invalid import accepted") } catch {}
-            let loaded = await loadedSettings(fileURL: file)
-            check(store.value == next && loaded.value == next, "Invalid import leaves memory and JSON intact")
+        settings.server.listenPort = ""
+        check(try AppSettings.decoded(settings.encoded()) == settings, "An unfinished text was replaced")
+        print("PASS: every value, the running state and each tab survive the JSON document byte for byte")
+    }
+
+    static func refusedDocuments() throws {
+        let document = try object(AppSettings())
+        for key in ["version", "server", "serverRunning", "background", "selectedTab"] {
+            var changed = document
+            changed[key] = nil
+            refuse(try JSONSerialization.data(withJSONObject: changed), "a document without \(key)")
+            changed[key] = NSNull()
+            refuse(try JSONSerialization.data(withJSONObject: changed), "null for \(key)")
         }
-        for invalidPort in ["", "-1", "65536", "1\nmain:"] {
-            var bad = next
-            bad.server.listenPort = invalidPort
-            do { try await store.importData(bad.encoded()); preconditionFailure("Invalid port accepted") } catch {}
-            check(store.value == next, "Invalid server configuration rejected before applying")
+        for (key, value) in [("version", 0), ("version", 2), ("version", -1), ("version", Int.max),
+                             ("selectedTab", "future"), ("serverRunning", "true")] as [(String, Any)] {
+            var changed = document
+            changed[key] = value
+            refuse(try JSONSerialization.data(withJSONObject: changed), "\(value) for \(key)")
         }
-        store.set(\.server.listenPort, "")
-        try await store.flush()
-        let draft = await loadedSettings(fileURL: file)
-        check(draft.value.server.listenPort.isEmpty, "Incomplete text edits are saved without executing them")
-        store.set(\.serverRunning, false)
-        try await store.flush()
-        let raw = try Data(contentsOf: file)
-        let same = store.value.server.listenPort
-        store.set(\.server.listenPort, same)
-        try await store.flush()
-        check(try Data(contentsOf: file) == raw, "Unchanged value needs no new serialization")
-        let unavailable = SettingsStore(fileURL: URL(fileURLWithPath: "/dev/null/settings.json"), legacy: legacy)
-        unavailable.set(\.serverRunning, true)
-        await unavailable.whenLoaded()
-        check(unavailable.errorMessage != nil, "Storage failure is reported, never presented as saved")
-        unavailable.set(\.serverRunning, false)
-        check(!unavailable.value.serverRunning, "Storage failure cannot prevent user Stop")
-        await unavailable.whenLoaded()
-        try Data("broken JSON".utf8).write(to: file)
-        let broken = await loadedSettings(fileURL: file)
-        check(broken.errorMessage != nil && !broken.value.serverRunning, "Unreadable saved settings fail closed with visible error")
-        check(try Data(contentsOf: file) == Data("broken JSON".utf8), "Unreadable original file is not silently overwritten")
-        for separator in ["\u{0085}", "\u{2028}", "\u{2029}"] {
-            var injected = AppSettings()
-            injected.server.authUsername = "user" + separator + "main:"
-            injected.server.authPassword = "password"
-            do { _ = try injected.server.configuration(); preconditionFailure("YAML newline accepted") } catch {}
-            check(true, "Unicode YAML line separator rejected")
+        let valid = try AppSettings().encoded()
+        for text in ["", "{", "{}", "[]", "null", "true", "not JSON"] { refuse(Data(text.utf8), "'\(text)'") }
+        refuse(valid + Data("x".utf8), "text after the document")
+        var future = document
+        future["unknown"] = ["ignored": true]
+        check(try decoded(future) == AppSettings())
+        print("PASS: incomplete, malformed and future documents are refused as a whole; unknown keys are ignored")
+    }
+
+    static func echo() throws {
+        var settings = AppSettings()
+        let defaults = settings.background.periodicUDPEcho
+        precondition(!defaults.enabled && defaults.destinations == "1.1.1.1" && defaults.period == "1000")
+        func document(_ change: (inout [String: Any]) -> Void) throws -> Data {
+            var document = try object(AppSettings())
+            var background = document["background"] as! [String: Any]
+            change(&background)
+            document["background"] = background
+            return try JSONSerialization.data(withJSONObject: document)
         }
-        var large = AppSettings()
-        large.background.periodicUDPEcho.destinations = String(repeating: "1.1.1.1,\n", count: 20_000)
-        check(try AppSettings.decoded(large.encoded()) == large,
-              "Large raw Echo settings round-trip without a byte cap")
-        print("SUMMARY: \(checks) settings checks passed")
+        let old = try document {
+            $0["periodicUDPEcho"] = nil
+            $0["periodicPing"] = ["enabled": true, "destinations": "127.0.0.2", "period": "1"]
+        }
+        check(try AppSettings.decoded(old).background.periodicUDPEcho == defaults)
+        for value in [NSNull(), true, [], [:], ["enabled": false, "destinations": "1.1.1.1"],
+                      ["enabled": "true", "destinations": "", "period": "1000"],
+                      ["enabled": false, "destinations": NSNull(), "period": "1000"]] as [Any] {
+            refuse(try document { $0["periodicUDPEcho"] = value }, "\(value) for Echo")
+        }
+        for echo in [AppSettings.Background.UDPEcho(enabled: true, destinations: "", period: ""),
+                     .init(enabled: false, destinations: "192.0.2.1,\n192.0.2", period: "0")] {
+            settings.background.periodicUDPEcho = echo
+            check(try AppSettings.decoded(settings.encoded()) == settings)
+        }
+        precondition(AppSettings.Background.UDPEcho(destinations: "\u{e9}") != .init(destinations: "e\u{301}"))
+        print("PASS: missing Echo settings are Off with the defaults; wrong ones are refused; drafts stay as entered")
+    }
+
+    static func size() throws {
+        let settings = AppSettings(), document = try settings.encoded()
+        for count in [65_535, 65_536, 65_537, 1 << 20] {
+            let padded = document + Data(repeating: 0x20, count: count - document.count)
+            check(try AppSettings.decoded(padded) == settings)
+            refuse(padded + Data("x".utf8), "a malformed document of \(count) bytes")
+        }
+        var large = settings
+        large.background.periodicUDPEcho.destinations =
+            (0..<65_536).map { "10.1.\($0 / 256).\($0 % 256)" }.joined(separator: ",\r\n")
+        check(try AppSettings.decoded(large.encoded()) == large)
+        print("PASS: a document has no size limit")
     }
 }
