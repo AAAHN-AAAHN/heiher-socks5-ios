@@ -95,12 +95,17 @@ def product_source(name, weakened):
     return text + ACCESS if name == 'LoopAudioService' else text
 
 
+def root_view():
+    """The source of the root view, or nothing if it leaves the stored choice to another owner."""
+    text = (APP / 'AppRoot.swift').read_text()
+    return text if '@AppStorage("background.silentAudio")' in text else ''
+
+
 def test_source(name, _):
-    """The test file; the facade cases get the audio switch of the root view, if it stores the setting itself."""
+    """The test file; the facade cases use the audio switch of the root view."""
     text = (HERE / (name + '.swift')).read_text()
-    root = (APP / 'AppRoot.swift').read_text()
-    if name == 'FacadeBoundaryTests' and '@AppStorage("background.silentAudio")' in root:
-        setters = re.findall(r'audioEnabled: Binding\(get: \{ audioEnabled \}, set: \{ value in\n(.*?)\n\s*\}\)\)', root, re.S)
+    if name == 'FacadeBoundaryTests' and root_view():
+        setters = re.findall(r'audioEnabled: Binding\(get: \{ audioEnabled \}, set: \{ value in\n(.*?)\n\s*\}\)\)', root_view(), re.S)
         marker = '        // check_audio.py puts the setter from AppRoot.swift here.\n'
         if len(setters) != 1 or text.count(marker) != 1:
             raise SystemExit('FAIL: the audio switch was not found in AppRoot.swift')
@@ -151,6 +156,9 @@ def main():
         for optimization in ('-Onone', '-O'):
             executable = build(options.out / optimization.strip('-'), optimization)
             cases = subprocess.run([executable], capture_output=True, text=True, check=True).stdout.splitlines()
+            if not root_view():
+                cases = [case for case in cases if not case.startswith('facade/root-')]
+                print('Not run: facade/root-*. The owner of the settings tests how it stores the choice.')
             cases = [case for case in cases if not options.only or any(re.search(only, case) for only in options.only)]
             if not cases:
                 raise SystemExit('FAIL: no such case')
