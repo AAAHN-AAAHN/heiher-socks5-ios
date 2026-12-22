@@ -43,7 +43,9 @@ Export writes the current values through the system dialog to a JSON file, `Sock
 
 Import reads the whole file and checks it before anything changes: every key, every type, the version, and a server configuration that could be started. Then it saves and applies the complete document, and starts, replaces or stops the server as the document says. A refused file changes nothing, and an alert gives the reason. Unfinished server options can be saved and exported, but not imported.
 
-An import can take a while, for example if the file has to be downloaded. The Settings tab shows it. Opening another tab meanwhile does not disturb it, and the opened tab stays. Any other change is newer than the import and wins: the import is cancelled, and an alert on the open tab says that it has to be repeated. Of several imports the last one counts. An older import, export or retry never replaces the message of a newer one.
+An import can take a while, for example if the file has to be downloaded. The Settings tab shows it. Opening another tab meanwhile does not disturb it, and the opened tab stays. Any other change is newer than the import and wins: the import is cancelled and has to be repeated. Of several imports the last one counts.
+
+An alert on the open tab says why the last chosen file was not imported, whether it was refused, could not be read or was cancelled by a change. It also appears if another file dialog was opened and closed meanwhile, if another operation failed too, or if iOS has rebuilt the window. It waits until no dialog is open and comes about a second later. An older export, retry or import never covers a newer file operation.
 
 A document without Echo settings gets their defaults, Off. Echo settings with a missing or wrong field refuse the document. Unknown keys are ignored, and there is no size limit.
 
@@ -61,9 +63,11 @@ A document without Echo settings gets their defaults, Off. Echo settings with a 
 
 `loadState` is loading, ready or failed. Until it is ready, `lockReason` is the text that a view shows with its locked inputs, and `set(_:_:)` accepts only switches and the tab, because On, Off and a tab mean the same whatever the file contains. They are merged into the loaded values. Texts and groups of values are refused, since they would carry the defaults from the screen. `retryLoad()` leaves the failed state, and so does a successful import.
 
-Every accepted choice, load and import gets a new number, and `change` names its number and its origin: a person, the file, or an import. Three more of these marks belong to the services, for audio, location and the server. The root compares the mark of the server with the last one it has applied. A new mark from the file or from an import is a request to start, an edit is not; server control needs exactly this distinction. A root can also tell a repeated choice from the notification of one that it has already applied.
+Every accepted choice, load and import gets a new number, and `change` names its number and its origin: a person, the file, or an import. `serverRunningChange` is the mark of the last choice of Start or Stop, which an edit of another field does not replace. The root compares it with the last one it has applied. A new mark from the file or from an import is a request to start, an edit is not; server control needs exactly this distinction.
 
 An import copies the present file, replaces it atomically and only then publishes the new values. If a newer choice has been made by then, the copy is renamed back. If even that fails, the copy stays beside the file, the error is shown, and the next save writes the current values. After an interrupted import the copy is deleted at the next launch, once the settings file has been read.
+
+The store keeps `importFailure`, the reason for a failed import, until its alert has been closed, because an import can outlive the window in which the file was chosen. `SettingsDialogs` holds the open dialogs of the Settings tab and the other messages. It belongs to the root, whose `settingsAlert(_:_:)` shows one reason after the other.
 
 The file is `Application Support/Socks5/settings.json` in the folder of the application. It is replaced atomically and protected until the device has been unlocked once after a restart. The store, the server and the last applied choice belong to `Socks5App`, because iOS can discard and rebuild the window while the application keeps running.
 
@@ -75,9 +79,19 @@ Inputs are locked, not merged, while the saved values are unknown. A text field 
 
 An import must describe a server that could be started, although a saved draft need not: a faulty file would otherwise replace a working configuration.
 
-There is no timer and no automatic repetition of failed saves, and choosing the present value again writes nothing. Changes during a slow save cost no further writes than the one with the latest values. Memory use follows the size of the document.
+SwiftUI presents one dialog at a time, and an alert that is requested while another dialog still moves away is reported to get lost. The pause of one second before each alert avoids that case.
+
+There is no repeating timer and no automatic repetition of failed saves, and choosing the present value again writes nothing. Changes during a slow save cost no further writes than the one with the latest values. Memory use follows the size of the document.
 
 ## Verification contract
+
+| Environment | State |
+| --- | --- |
+| Minimum system | iOS 17.2 |
+| Target system | iPhone with iOS 27, through SideStore or in LiveContainer |
+| Build | Xcode 27.1 on GitHub Actions; the engine also with GCC on Linux |
+| Executed | The document and the store on macOS and Linux; the root and both tabs, also with the engine, on Linux; the application in an iPhone 16 Simulator with iOS 27.2 |
+| Not executed | The application on an iPhone, in SideStore or in LiveContainer; the transfer of a file through the system dialogs or a cloud provider; a device before its first unlock |
 
 `Tests/Settings/run_checks.py` compiles the application's own sources and works with real files.
 
@@ -87,9 +101,7 @@ There is no timer and no automatic repetition of failed saves, and choosing the 
 
 `Tests/Settings/native_checks.py --core CORE --out DIR` runs the same application with the built engine on a Linux host with IPv6. Real clients log in while it imports, edits, starts, stops and restarts, with one and four workers.
 
-`Tests/Settings/SettingsPersistenceUITests.swift` runs in the iOS 27 Simulator: Start, Stop, options and tab across new processes, a refused start that returns refused, an unreadable file with its locked screens and recovery, and opening and closing both file dialogs. `Tests/Settings/verify_saved_file.py` then reads the settings file of the application. The same test also runs in applications with more tabs.
-
-No test transfers a file through the system dialogs or a cloud provider, or covers a device before its first unlock. Runs on an iPhone, under SideStore and in LiveContainer: not executed.
+`Tests/Settings/SettingsPersistenceUITests.swift` runs in the Simulator: Start, Stop, options and tab across new processes, a refused start that returns refused, an unreadable file with its locked screens and recovery, and opening and closing both file dialogs. `Tests/Settings/verify_saved_file.py` then reads the settings file of the application. The same test also runs in applications with more tabs.
 
 ## Operation and limitations
 
@@ -100,7 +112,6 @@ No test transfers a file through the system dialogs or a cloud provider, or cove
 - An application version that does not know a key ignores it, and its next save drops the key. Settings of a newer version, such as Periodic UDP Echo, are therefore lost in an older one; export them before going back.
 - A file provider that does not answer keeps later saves waiting until it returns. Changes still take effect, and Stop works.
 - iOS does not launch the application by itself. Saved services resume when the application is opened.
-- The minimum system is iOS 17.2; the application is meant for iOS 27 under SideStore or in LiveContainer.
 
 ## Related documents
 
