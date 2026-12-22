@@ -7,6 +7,7 @@ struct TagElement { let value: AnyHashable }
 struct TabItemElement { let label: Primitive }
 /// Covers what it is attached to. As in iOS, each of its buttons also closes it.
 struct AlertElement {}
+/// A file dialog is in the tree only while it is open.
 struct ImporterElement { let isPresented: Binding<Bool>, finish: (Result<URL, any Error>) -> Void }
 struct ExporterElement { let isPresented: Binding<Bool>, data: Data, finish: (Result<URL, any Error>) -> Void }
 
@@ -78,12 +79,14 @@ extension View {
     }
     func fileImporter(isPresented: Binding<Bool>, allowedContentTypes: [UTType],
                       onCompletion: @escaping (Result<URL, any Error>) -> Void) -> Primitive {
-        Primitive(ImporterElement(isPresented: isPresented, finish: onCompletion), around: [self])
+        let importer = ImporterElement(isPresented: isPresented, finish: onCompletion)
+        return Primitive(isPresented.wrappedValue ? importer : nil, around: [self])
     }
     func fileExporter(isPresented: Binding<Bool>, document: some FileDocument, contentType: UTType,
                       defaultFilename: String, onCompletion: @escaping (Result<URL, any Error>) -> Void) -> Primitive {
         let file = try? document.fileWrapper(configuration: WriteConfiguration())
-        return Primitive(ExporterElement(isPresented: isPresented, data: file!.contents, finish: onCompletion), around: [self])
+        let exporter = ExporterElement(isPresented: isPresented, data: file!.contents, finish: onCompletion)
+        return Primitive(isPresented.wrappedValue ? exporter : nil, around: [self])
     }
 }
 
@@ -121,9 +124,7 @@ extension AppWindow {
     /// The user leaves the open document picker with a file or an error.
     func pick(_ result: Result<URL, any Error>) async {
         var picker: ImporterElement?
-        visit { node, _ in
-            if let importer = node.element as? ImporterElement, importer.isPresented.wrappedValue { picker = importer }
-        }
+        visit { node, _ in if let importer = node.element as? ImporterElement { picker = importer } }
         picker!.isPresented.wrappedValue = false
         picker!.finish(result)
         await settle()
@@ -133,8 +134,7 @@ extension AppWindow {
     var openDialog: Binding<Bool>? {
         var found: Binding<Bool>?
         visit { node, _ in
-            let state = (node.element as? ImporterElement)?.isPresented ?? (node.element as? ExporterElement)?.isPresented
-            if state?.wrappedValue == true { found = state }
+            found = (node.element as? ImporterElement)?.isPresented ?? (node.element as? ExporterElement)?.isPresented ?? found
         }
         return found
     }
@@ -149,9 +149,7 @@ extension AppWindow {
     /// The document the exporter offers, and its completion as it was when it was presented.
     var exporter: ExporterElement? {
         var found: ExporterElement?
-        visit { node, _ in
-            if let exporter = node.element as? ExporterElement, exporter.isPresented.wrappedValue { found = exporter }
-        }
+        visit { node, _ in if let exporter = node.element as? ExporterElement { found = exporter } }
         return found
     }
 }
