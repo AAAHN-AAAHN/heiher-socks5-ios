@@ -94,16 +94,6 @@ final class LoopAudioService: Sendable {
         let mayStart: @Sendable () -> Bool
         let phase: @Sendable (Phase) -> Void
         let step: @Sendable (Step, Bool) -> Void
-
-        init(id: UInt64, epoch: UInt64, mayStart: @escaping @Sendable () -> Bool,
-             phase: @escaping @Sendable (Phase) -> Void,
-             step: @escaping @Sendable (Step, Bool) -> Void = { _, _ in }) {
-            self.id = id
-            self.epoch = epoch
-            self.mayStart = mayStart
-            self.phase = phase
-            self.step = step
-        }
     }
     struct Policy: Sendable {
         var interval = 0.5
@@ -439,7 +429,7 @@ private final class LoopAudioQueueOwner: @unchecked Sendable {
         playing = false
         rebuild = true
         monitor.knownFailure()
-        if current.on { publish(State(text: Phase.retry.rawValue)) }
+        if current.on && !assetBlocked { publish(State(text: Phase.retry.rawValue)) }
     }
 
     /// Decides what happens next from the latest intent. Every control entry ends here.
