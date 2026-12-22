@@ -69,7 +69,7 @@ Edits are possible once the stored settings are known. A file that cannot be rea
 
 `Patches/hev-socks5-listener-info.patch` adds `hev_socks5_server_listener_info()`. From the moment before the workers start until Stop it reports the bound address and port of one worker, also for port 0. `Socks5ServerEndpoint` turns a wildcard address into a loopback address. The server screen passes the credentials of each run and says when the run ends.
 
-Every edit, server run, On and Off takes a new number under one lock. The same lock covers the check of that number and one nonblocking system call. Work of an older number therefore sends nothing, even if a long list, a name lookup or a full socket holds it up.
+Every edit, server run, On and Off takes a new number under one lock. The same lock covers the check of that number and one nonblocking system call. Work of an older number therefore sends nothing, even if a long list, a name lookup or a full socket holds it up. The Echo classes are `@unchecked Sendable` as well: whatever can change in them belongs to one serial queue or is behind a lock.
 
 ## Design rationale and resource cost
 
