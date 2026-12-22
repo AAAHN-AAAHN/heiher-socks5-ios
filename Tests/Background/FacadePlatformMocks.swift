@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 #if canImport(Combine)
 import Combine
@@ -6,27 +7,135 @@ protocol ObservableObject: AnyObject {
     associatedtype ObjectWillChangePublisher = ObservableObjectPublisher
     var objectWillChange: ObjectWillChangePublisher { get }
 }
-@propertyWrapper struct Published<Value> { var wrappedValue: Value }
 // Keep the publisher type non-Sendable like Combine's actual declaration.
 // Only this fixture's subscriber state and operations belong to MainActor.
 final class ObservableObjectPublisher {
     @MainActor private var next = 0
     @MainActor private var observers: [Int: (()) -> Void] = [:]
     @MainActor init() {}
-    @MainActor func sink(receiveValue: @escaping (()) -> Void) -> FacadeSubscription {
+    @MainActor func sink(receiveValue: @escaping (()) -> Void) -> AnyCancellable {
         next += 1
         let id = next
         observers[id] = receiveValue
-        return FacadeSubscription { [weak self] in self?.observers.removeValue(forKey: id) }
+        return AnyCancellable { [weak self] in self?.observers.removeValue(forKey: id) }
     }
     @MainActor func send() { for callback in Array(observers.values) { callback(()) } }
 }
-@MainActor final class FacadeSubscription {
+@MainActor final class AnyCancellable {
     private let end: () -> Void
     init(_ end: @escaping () -> Void) { self.end = end }
     func cancel() { end() }
 }
 #endif
+
+/// The bundled file is wherever the test puts it.
+enum Bundle {
+    static let main = Files()
+    struct Files: Sendable {
+        func url(forResource name: String, withExtension type: String) -> URL? {
+            AudioSim.shared.enter("asset")
+            return AudioSim.shared.use { $0.asset }
+        }
+    }
+}
+
+/// The real executable of the process; an app in an app process unless a test changes it.
+nonisolated(unsafe) var loadedImage: String? = "/private/var/containers/Bundle/Application/A/Socks5.app/Socks5"
+func _dyld_get_image_name(_ index: UInt32) -> UnsafePointer<CChar>? {
+    guard index == 0, let loadedImage, let copy = strdup(loadedImage) else { return nil }
+    return UnsafePointer(copy)
+}
+
+/// Both ways to get execution time, with what the system would do about them.
+final class ExecutionTimeSim: @unchecked Sendable {
+    static let shared = ExecutionTimeSim()
+    struct World {
+        var tasks: [Int: @MainActor @Sendable () -> Void] = [:]
+        var begun: [(name: String?, main: Bool)] = []
+        var ended: [(id: Int, main: Bool, inHandler: Bool)] = []
+        var wrongEnds = 0
+        var activities: [@Sendable (Bool) -> Void] = [] // Blocks that hold their assertion.
+        var activitiesBegun = 0
+        var activitiesReturned = 0
+        var expiring = false
+        var refuses = false
+        var expiresFirst = false // Expiration arrives before the request returns.
+        var hold = false // The next request waits for `release`.
+        var held = false
+    }
+    private let lock = NSLock()
+    private var world = World()
+    let release = DispatchSemaphore(value: 0)
+    func use<Result>(_ body: (inout World) -> Result) -> Result {
+        lock.lock(); defer { lock.unlock() }
+        return body(&world)
+    }
+    func waitIfHeld() {
+        guard use({ world in defer { world.hold = false }; world.held = world.hold; return world.hold }) else { return }
+        release.wait()
+        use { $0.held = false }
+    }
+    /// The system calls each handler on main and expects the end before it returns.
+    @MainActor func expireTasks() {
+        let handlers = use { world -> [@MainActor @Sendable () -> Void] in
+            world.expiring = true
+            return Array(world.tasks.values)
+        }
+        for handler in handlers { handler() }
+        use { $0.expiring = false }
+    }
+    /// The system executes a running block a second time with true.
+    func expireActivities() { for block in use({ $0.activities }) { block(true) } }
+}
+
+struct UIBackgroundTaskIdentifier: RawRepresentable, Hashable, Sendable {
+    let rawValue: Int
+    static let invalid = Self(rawValue: 0)
+}
+
+@MainActor final class UIApplication {
+    enum State { case active, inactive, background }
+    static let shared = UIApplication()
+    var applicationState = State.active
+    nonisolated static let willResignActiveNotification = Notification.Name("WillResignActive")
+    nonisolated static let didEnterBackgroundNotification = Notification.Name("DidEnterBackground")
+    nonisolated static let willEnterForegroundNotification = Notification.Name("WillEnterForeground")
+    nonisolated static let protectedDataDidBecomeAvailableNotification = Notification.Name("ProtectedDataAvailable")
+
+    nonisolated func beginBackgroundTask(withName name: String?,
+                                         expirationHandler: (@MainActor @Sendable () -> Void)? = nil) -> UIBackgroundTaskIdentifier {
+        let sim = ExecutionTimeSim.shared
+        let id = sim.use { world -> Int in
+            world.begun.append((name, Thread.isMainThread))
+            guard !world.refuses else { return 0 }
+            world.tasks[world.begun.count] = expirationHandler ?? {}
+            return world.begun.count
+        }
+        sim.waitIfHeld()
+        if sim.use({ $0.expiresFirst }) { DispatchQueue.main.sync { sim.expireTasks() } }
+        return UIBackgroundTaskIdentifier(rawValue: id)
+    }
+    nonisolated func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {
+        ExecutionTimeSim.shared.use { world in
+            if world.tasks.removeValue(forKey: identifier.rawValue) == nil { world.wrongEnds += 1 }
+            world.ended.append((identifier.rawValue, Thread.isMainThread, world.expiring))
+        }
+    }
+}
+
+extension ProcessInfo {
+    func performExpiringActivity(withReason reason: String, using block: @escaping @Sendable (Bool) -> Void) {
+        let sim = ExecutionTimeSim.shared
+        sim.use { $0.activitiesBegun += 1 }
+        DispatchQueue.global().async {
+            sim.waitIfHeld()
+            guard !sim.use({ $0.refuses }) else { block(true); return }
+            sim.use { $0.activities.append(block) }
+            block(false)
+            sim.use { $0.activities.removeFirst(); $0.activitiesReturned += 1 }
+        }
+    }
+}
 
 protocol CLLocationManagerDelegate: AnyObject {
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager)
@@ -43,77 +152,28 @@ struct CLError: Error {
 }
 
 @MainActor final class CLLocationManager {
-    static var initialAuthorization = CLAuthorizationStatus.authorizedAlways
+    static var authorization = CLAuthorizationStatus.authorizedAlways
     static var instances: [CLLocationManager] = []
-    static var notifyOnDelegate = false
+    static var notifiesNewDelegate = false // While it is being set, otherwise a test calls it.
     weak var delegate: CLLocationManagerDelegate? {
-        didSet { if Self.notifyOnDelegate { delegate?.locationManagerDidChangeAuthorization(self) } }
+        didSet { if Self.notifiesNewDelegate { delegate?.locationManagerDidChangeAuthorization(self) } }
     }
-    var authorizationStatus = initialAuthorization
+    var authorizationStatus: CLAuthorizationStatus { Self.authorization }
     var desiredAccuracy = 0.0
     var distanceFilter = 0.0
     var allowsBackgroundLocationUpdates = false
     var showsBackgroundLocationIndicator = false
     var pausesLocationUpdatesAutomatically = true
+    var configured: Bool {
+        desiredAccuracy == kCLLocationAccuracyThreeKilometers && distanceFilter == kCLDistanceFilterNone
+            && allowsBackgroundLocationUpdates && showsBackgroundLocationIndicator && !pausesLocationUpdatesAutomatically
+    }
+    var startedConfigured = false
     var starts = 0
     var stops = 0
     var requests = 0
-    var accuracyAtStart = 0.0
-    var backgroundAtStart = false
-    var pausingAtStart = true
     init() { Self.instances.append(self) }
     func requestAlwaysAuthorization() { requests += 1 }
-    func startUpdatingLocation() {
-        starts += 1
-        accuracyAtStart = desiredAccuracy
-        backgroundAtStart = allowsBackgroundLocationUpdates
-        pausingAtStart = pausesLocationUpdatesAutomatically
-    }
+    func startUpdatingLocation() { starts += 1; startedConfigured = configured }
     func stopUpdatingLocation() { stops += 1 }
-}
-
-@MainActor final class UIApplication {
-    enum State { case active, inactive, background }
-    static let shared = UIApplication()
-    var applicationState = State.active
-    nonisolated static let willResignActiveNotification = Notification.Name("WillResignActive")
-    nonisolated static let didEnterBackgroundNotification = Notification.Name("DidEnterBackground")
-    nonisolated static let willEnterForegroundNotification = Notification.Name("WillEnterForeground")
-    nonisolated static let protectedDataDidBecomeAvailableNotification = Notification.Name("ProtectedDataAvailable")
-    nonisolated static let didBecomeActiveNotification = Notification.Name("AppDidBecomeActive")
-}
-
-let AVAudioSessionInterruptionTypeKey = "InterruptionType"
-let AVAudioSessionInterruptionOptionKey = "InterruptionOption"
-enum AVAudioSession {
-    enum InterruptionType: UInt { case ended = 0, began = 1 }
-    struct InterruptionOptions: OptionSet, Sendable {
-        let rawValue: UInt
-        static let shouldResume = Self(rawValue: 1)
-    }
-    static let interruptionNotification = Notification.Name("Interruption")
-    static let routeChangeNotification = Notification.Name("RouteChange")
-    static let mediaServicesWereLostNotification = Notification.Name("ServicesLost")
-    static let mediaServicesWereResetNotification = Notification.Name("ServicesReset")
-    static let silenceSecondaryAudioHintNotification = Notification.Name("SecondaryAudioHint")
-    static let spatialPlaybackCapabilitiesChangedNotification = Notification.Name("SpatialCapabilities")
-    static let renderingModeChangeNotification = Notification.Name("RenderingMode")
-    static let renderingCapabilitiesChangeNotification = Notification.Name("RenderingCapabilities")
-    static let outputMuteStateChangeNotification = Notification.Name("OutputMute")
-    static let userIntentToUnmuteOutputNotification = Notification.Name("UnmuteIntent")
-    static let didBecomeActiveNotification = Notification.Name("SessionActive")
-    static let didBecomeInactiveNotification = Notification.Name("SessionInactive")
-    enum DeactivationSource: Sendable { case app, system }
-    final class DeactivationContext: Sendable {
-        let source: DeactivationSource
-        init(_ source: DeactivationSource) { self.source = source }
-    }
-    static let deactivationContextKey = "DeactivationContext"
-    enum ResumptionRecommendation: Sendable { case shouldResume, shouldNotResume }
-    final class ResumptionContext: Sendable {
-        let recommendation: ResumptionRecommendation
-        init(_ recommendation: ResumptionRecommendation) { self.recommendation = recommendation }
-    }
-    static let resumptionContextKey = "ResumptionContext"
-    static let resumptionRecommendationNotification = Notification.Name("ResumptionRecommendation")
 }

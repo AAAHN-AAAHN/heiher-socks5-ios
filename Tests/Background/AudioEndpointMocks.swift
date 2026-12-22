@@ -1,242 +1,277 @@
-import Foundation
 import Dispatch
+import Foundation
 
-/// Controlled API outcomes for the actual AudioEndpoint body. These types are
-/// never linked into the application, and do not claim Apple runtime behavior.
-final class AudioEndpointFixture: @unchecked Sendable {
-    typealias Completion = @Sendable (Bool, Error?) -> Void
-    struct Trace {
+/// Stand-in for AVFAudio on the host. It follows the documented session and player
+/// behaviour, records every call and lets a test hold, reject or interrupt one.
+/// Outcomes are controlled; nothing here proves what a device does.
+final class AudioSim: @unchecked Sendable {
+    static let shared = AudioSim()
+    /// Selects the iOS 27 session API and is set once, before the app code runs.
+    nonisolated(unsafe) static var modern = true
+    /// The protection that is missing in this run, see check_audio.py.
+    nonisolated(unsafe) static var without = -1
+    static let queueKey = DispatchSpecificKey<Bool>()
+    static var now: Double { ProcessInfo.processInfo.systemUptime }
+
+    struct World {
+        // Recorded.
         var calls: [String] = []
-        var onWrongQueue = 0
-        var concurrent = 0
-        var peak = 0
-        var blocked: String?
-        var enteredBlock = false
-        var hookName: String?
-        var hook: (@Sendable () -> Void)?
-        var rejections: [String: Int] = [:]
-        var holdCompletion: String?
-        var pending: [(Bool, Completion)] = []
-        var duplicateCompletion = false
-        var rateEnabled = false
-        var active = false
-        var configured = false
-        var modeConfigured = true
-        var physicalPlaying = false
-        var created = 0
-        var discarded = 0
-        var livePlayers = 0
+        var running = 0
+        var peakRunning = 0
+        var offQueue = 0
+        var players = 0
         var peakPlayers = 0
-        var resource: String?
-        var assetReads = 0
-        var callbacks: [@MainActor @Sendable (Bool) -> Void] = []
+        var created = 0
+        var typeHints: [String?] = []
+        var delegates: [any AVAudioPlayerDelegate] = []
+        // The state of the simulated system.
+        var asset: URL?
+        var category = AVAudioSession.Category.soloAmbient
+        var mode = AVAudioSession.Mode.default
+        var options: AVAudioSession.CategoryOptions = []
+        var active = false
+        var playing = false
+        var servicesUp = true
+        var server = 0 // Raised by a reset of the media services; older players are dead.
+        var refusesActivation = false
+        var stillAt: Double? // The player claims to play but stays at this position.
+        var deviceClock = true // False: no player is connected, the clock reads 0.
+        var rateEnabled = false
+        // Requested by a test, by call name.
+        var reject: [String: Int] = [:]
+        var delay: [String: Double] = [:]
+        var hold: Set<String> = [] // The next such call waits for `release`.
+        var held: String?
+        var hook: [String: @Sendable () -> Void] = [:] // Runs once inside the next such call.
+        var holdReceipt: Set<String> = [] // The next such request is answered by `deliver`.
+        var receipts: [@Sendable () -> Void] = []
+        var repeatReceipt = false
     }
-    static let shared = AudioEndpointFixture()
-    let queueKey = DispatchSpecificKey<Bool>()
-    let release = DispatchSemaphore(value: 0)
     private let lock = NSLock()
-    // Environment configuration is fixed for a fixture process. Reading the
-    // whole environment on every simulated AV call adds unrelated host work.
-    private let traceEnabled = ProcessInfo.processInfo.environment["LOOP_ENDPOINT_TRACE"] == "1"
-    private var trace = Trace()
+    private var world = World()
+    let release = DispatchSemaphore(value: 0)
 
-    func use<T>(_ body: (inout Trace) -> T) -> T {
+    func use<Result>(_ body: (inout World) -> Result) -> Result {
         lock.lock(); defer { lock.unlock() }
-        return body(&trace)
+        return body(&world)
     }
-    @discardableResult func enter(_ name: String) -> Bool {
-        if traceEnabled {
-            FileHandle.standardError.write(Data(("API: " + name + "\n").utf8))
+    func count(_ name: String) -> Int { use { $0.calls.filter { $0 == name }.count } }
+
+    /// One entered API call. Returns false if the test rejects it.
+    @discardableResult
+    func enter(_ name: String) -> Bool {
+        let (hook, hold, delay, accepted) = use { world -> ((@Sendable () -> Void)?, Bool, Double, Bool) in
+            world.calls.append(name)
+            world.running += 1
+            world.peakRunning = max(world.peakRunning, world.running)
+            if DispatchQueue.getSpecific(key: Self.queueKey) != true { world.offQueue += 1 }
+            let hold = world.hold.remove(name) != nil
+            if hold { world.held = name }
+            let rejections = world.reject[name] ?? 0
+            if rejections > 0 { world.reject[name] = rejections - 1 }
+            return (world.hook.removeValue(forKey: name), hold, world.delay[name] ?? 0, rejections == 0)
         }
-        let step = use { value -> (Bool, (@Sendable () -> Void)?, Bool) in
-            value.calls.append(name)
-            value.concurrent += 1
-            value.peak = max(value.peak, value.concurrent)
-            if DispatchQueue.getSpecific(key: queueKey) != true { value.onWrongQueue += 1 }
-            let hold = value.blocked == name
-            if hold { value.blocked = nil; value.enteredBlock = true }
-            let action = value.hookName == name ? value.hook : nil
-            if action != nil { value.hook = nil; value.hookName = nil }
-            let remaining = value.rejections[name, default: 0]
-            if remaining > 0 { value.rejections[name] = remaining - 1 }
-            return (hold, action, remaining > 0)
+        hook?()
+        if hold { release.wait() }
+        if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+        use { world in
+            world.running -= 1
+            if hold { world.held = nil }
         }
-        step.1?()
-        if step.0 {
-            precondition(release.wait(timeout: .now() + 10) == .success, "FIXTURE_BLOCK_NOT_RELEASED")
-        }
-        use { $0.concurrent -= 1 }
-        return step.2
+        return accepted
     }
-    func complete(_ active: Bool, _ accepted: Bool, _ callback: @escaping Completion) {
-        let held = use { value -> Bool in
-            let name = active ? "activate" : "deactivate"
-            if value.holdCompletion == name {
-                value.holdCompletion = nil
-                value.pending.append((active, callback))
-                return true
-            }
-            // Even a rejected deactivation can have made the session inactive.
-            value.active = accepted && active
-            return false
+    func deliver() {
+        let receipts = use { world -> [@Sendable () -> Void] in
+            defer { world.receipts = [] }
+            return world.receipts
         }
-        guard !held else { return }
-        let error: Error? = accepted ? nil : Self.failure
-        callback(accepted, error)
-        if use({ value -> Bool in let old = value.duplicateCompletion; value.duplicateCompletion = false; return old }) {
-            callback(accepted, error)
-        }
+        for receipt in receipts { receipt() }
     }
-    func deliverPending() {
-        let callbacks = use { value -> [(Bool, Completion)] in
-            let old = value.pending; value.pending.removeAll(); return old
-        }
-        for (active, callback) in callbacks {
-            use { $0.active = active }
-            callback(true, nil)
-        }
+    static func error(_ code: Int) -> NSError { NSError(domain: "AudioSim", code: code) }
+
+    // System events, posted like the system posts them.
+    static func post(_ name: Notification.Name, _ info: [String: Any] = [:]) {
+        NotificationCenter.default.post(name: name, object: nil, userInfo: info)
     }
-    static var failure: NSError { NSError(domain: "ControlledAudioBoundary", code: 1) }
+    func interrupt(refusesActivation: Bool = false, posts: Bool = true) {
+        use { $0.active = false; $0.playing = false; $0.refusesActivation = refusesActivation }
+        guard posts else { return }
+        Self.post(AVAudioSession.interruptionNotification,
+                  [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        guard Self.modern else { return }
+        Self.post(AVAudioSession.didBecomeInactiveNotification,
+                  [AVAudioSession.deactivationContextKey: AVAudioSession.DeactivationContext(.system)])
+    }
+    func endInterruption(shouldResume: Bool = true) {
+        use { $0.refusesActivation = false }
+        Self.post(AVAudioSession.interruptionNotification,
+                  [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                   AVAudioSessionInterruptionOptionKey: shouldResume ? AVAudioSession.InterruptionOptions.shouldResume.rawValue : 0])
+    }
+    /// The session reports the same configuration afterwards, although it is gone.
+    func resetServices() {
+        use { $0.active = false; $0.playing = false; $0.servicesUp = true; $0.server += 1 }
+        Self.post(AVAudioSession.mediaServicesWereResetNotification)
+    }
 }
 
-struct Bundle {
-    static let main = Bundle()
-    func url(forResource name: String, withExtension suffix: String) -> URL? {
-        let fixture = AudioEndpointFixture.shared
-        fixture.enter("asset")
-        return fixture.use {
-            $0.assetReads += 1
-            return $0.resource.map { URL(fileURLWithPath: $0) }
-        }
-    }
+let AVAudioSessionInterruptionTypeKey = "InterruptionType"
+let AVAudioSessionInterruptionOptionKey = "InterruptionOption"
+
+struct AVAudioSessionActivationOptions: OptionSet, Sendable { let rawValue: UInt }
+struct AVAudioSessionDeactivationOptions: OptionSet, Sendable {
+    let rawValue: UInt
+    static let notifyOthersOnDeactivation = Self(rawValue: 1)
 }
 
 final class AVAudioSession: @unchecked Sendable {
-    enum Category: Sendable { case playback, ambient }
-    enum Mode: Sendable { case `default`, other }
+    enum Category: Sendable { case playback, soloAmbient }
+    enum Mode: Sendable { case `default`, moviePlayback }
     struct CategoryOptions: OptionSet, Sendable {
-        let rawValue: Int
-        static let mixWithOthers = CategoryOptions(rawValue: 1)
+        let rawValue: UInt
+        static let mixWithOthers = Self(rawValue: 1), duckOthers = Self(rawValue: 2)
     }
     struct SetActiveOptions: OptionSet, Sendable {
-        let rawValue: Int
-        static let notifyOthersOnDeactivation = SetActiveOptions(rawValue: 1)
+        let rawValue: UInt
+        static let notifyOthersOnDeactivation = Self(rawValue: 1)
     }
-    static let shared = AVAudioSession()
-    static func sharedInstance() -> AVAudioSession {
-        AudioEndpointFixture.shared.enter("session")
-        return shared
+    enum InterruptionType: UInt { case ended = 0, began = 1 }
+    struct InterruptionOptions: OptionSet, Sendable {
+        let rawValue: UInt
+        static let shouldResume = Self(rawValue: 1)
     }
-    var category: Category {
-        AudioEndpointFixture.shared.enter("category-get")
-        return AudioEndpointFixture.shared.use { $0.configured ? .playback : .ambient }
+    enum DeactivationSource: Sendable { case app, system }
+    final class DeactivationContext: Sendable {
+        let source: DeactivationSource
+        init(_ source: DeactivationSource) { self.source = source }
     }
-    var mode: Mode {
-        AudioEndpointFixture.shared.enter("mode-get")
-        return AudioEndpointFixture.shared.use { $0.modeConfigured ? .default : .other }
+    enum ResumptionRecommendation: Sendable { case shouldResume, shouldNotResume }
+    final class ResumptionContext: Sendable {
+        let recommendation: ResumptionRecommendation
+        init(_ recommendation: ResumptionRecommendation) { self.recommendation = recommendation }
     }
-    var categoryOptions: CategoryOptions {
-        AudioEndpointFixture.shared.enter("options-get")
-        return [.mixWithOthers]
-    }
-    var ioBufferDuration: Double { AudioEndpointFixture.shared.enter("buffer-get"); return 0.001 }
-    func setCategory(_ category: Category, mode: Mode, options: CategoryOptions) throws {
-        precondition(category == .playback && mode == .default && options == [.mixWithOthers])
-        if AudioEndpointFixture.shared.enter("category-set") { throw AudioEndpointFixture.failure }
-        AudioEndpointFixture.shared.use { $0.configured = true; $0.modeConfigured = true }
+    static let deactivationContextKey = "DeactivationContext"
+    static let resumptionContextKey = "ResumptionContext"
+    static let interruptionNotification = Notification.Name("Interruption")
+    static let routeChangeNotification = Notification.Name("RouteChange")
+    static let mediaServicesWereLostNotification = Notification.Name("ServicesLost")
+    static let mediaServicesWereResetNotification = Notification.Name("ServicesReset")
+    static let silenceSecondaryAudioHintNotification = Notification.Name("SecondaryAudioHint")
+    static let spatialPlaybackCapabilitiesChangedNotification = Notification.Name("SpatialCapabilities")
+    static let renderingModeChangeNotification = Notification.Name("RenderingMode")
+    static let renderingCapabilitiesChangeNotification = Notification.Name("RenderingCapabilities")
+    static let outputMuteStateChangeNotification = Notification.Name("OutputMute")
+    static let userIntentToUnmuteOutputNotification = Notification.Name("UnmuteIntent")
+    static let didBecomeActiveNotification = Notification.Name("SessionActive")
+    static let didBecomeInactiveNotification = Notification.Name("SessionInactive")
+    static let resumptionRecommendationNotification = Notification.Name("ResumptionRecommendation")
+
+    private static let instance = AVAudioSession()
+    private var sim: AudioSim { .shared }
+    static func sharedInstance() -> AVAudioSession { AudioSim.shared.enter("session"); return instance }
+    var category: Category { sim.enter("category-get"); return sim.use { $0.category } }
+    var mode: Mode { sim.enter("mode-get"); return sim.use { $0.mode } }
+    var categoryOptions: CategoryOptions { sim.enter("options-get"); return sim.use { $0.options } }
+    var ioBufferDuration: Double { sim.enter("buffer-get"); return 0.0213 }
+    func setCategory(_ category: Category, mode: Mode, options: CategoryOptions = []) throws {
+        guard sim.enter("category-set"), sim.use({ $0.servicesUp }) else { throw AudioSim.error(1) }
+        sim.use { $0.category = category; $0.mode = mode; $0.options = options }
     }
     func setPrefersNoInterruptionsFromSystemAlerts(_ value: Bool) throws {
-        precondition(value)
-        if AudioEndpointFixture.shared.enter("alerts") { throw AudioEndpointFixture.failure }
+        if !sim.enter("alerts") || !value { throw AudioSim.error(2) }
     }
     func setPrefersInterruptionOnRouteDisconnect(_ value: Bool) throws {
-        precondition(!value)
-        if AudioEndpointFixture.shared.enter("disconnect") { throw AudioEndpointFixture.failure }
+        if !sim.enter("disconnect") || value { throw AudioSim.error(3) }
     }
-    func activate(options: SetActiveOptions, completionHandler: @escaping AudioEndpointFixture.Completion) {
-        let accepted = !AudioEndpointFixture.shared.enter("activate")
-        AudioEndpointFixture.shared.complete(true, accepted, completionHandler)
+    private func change(_ active: Bool, _ accepted: Bool) -> NSError? {
+        sim.use { world in
+            guard accepted, world.servicesUp, !(active && world.refusesActivation) else { return AudioSim.error(4) }
+            world.active = active
+            if !active { world.playing = false }
+            return nil
+        }
     }
-    func deactivate(options: SetActiveOptions, completionHandler: @escaping AudioEndpointFixture.Completion) {
-        precondition(options == [.notifyOthersOnDeactivation])
-        let accepted = !AudioEndpointFixture.shared.enter("deactivate")
-        AudioEndpointFixture.shared.complete(false, accepted, completionHandler)
+    private func request(_ active: Bool, _ handler: @escaping @Sendable (Bool, Error?) -> Void) {
+        let name = active ? "activate" : "deactivate"
+        let accepted = sim.enter(name)
+        let receipt: @Sendable () -> Void = {
+            let error = self.change(active, accepted)
+            handler(error == nil, error)
+            if self.sim.use({ $0.repeatReceipt }) { handler(error == nil, error) }
+        }
+        let held = sim.use { world -> Bool in
+            guard world.holdReceipt.remove(name) != nil else { return false }
+            world.receipts.append(receipt)
+            return true
+        }
+        if !held { DispatchQueue.global().async(execute: receipt) }
+    }
+    func activate(options: AVAudioSessionActivationOptions, completionHandler: @escaping @Sendable (Bool, Error?) -> Void) {
+        request(true, completionHandler)
+    }
+    func deactivate(options: AVAudioSessionDeactivationOptions, completionHandler: @escaping @Sendable (Bool, Error?) -> Void) {
+        request(false, completionHandler)
     }
     func setActive(_ active: Bool, options: SetActiveOptions) throws {
-        precondition(options == (active ? [] : [.notifyOthersOnDeactivation]))
-        let accepted = !AudioEndpointFixture.shared.enter(active ? "activate" : "deactivate")
-        AudioEndpointFixture.shared.use { $0.active = accepted && active }
-        if !accepted { throw AudioEndpointFixture.failure }
+        if let error = change(active, sim.enter(active ? "activate" : "deactivate")) { throw error }
     }
 }
 
-// The actual iOS SDK infers MainActor isolation from this protocol. Retain that
-// constraint so an omitted nonisolated proxy initializer fails host compilation.
-@MainActor protocol AVAudioPlayerDelegate: AnyObject {
+protocol AVAudioPlayerDelegate: AnyObject, Sendable {
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool)
     func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?)
 }
+
 final class AVAudioPlayer: @unchecked Sendable {
-    private final class CallbackTarget: @unchecked Sendable {
-        let value: any AVAudioPlayerDelegate
-        init(_ value: any AVAudioPlayerDelegate) { self.value = value }
-    }
-    private var discarded = false
-    private weak var delegateValue: (any AVAudioPlayerDelegate)?
+    /// The argument of a delegate call made by a test. It never plays.
+    static let other = AVAudioPlayer()
+    private let server: Int
+    private var startedAt = 0.0
+    private weak var receiver: (any AVAudioPlayerDelegate)?
+    private var sim: AudioSim { .shared }
+    private var alive: Bool { sim.use { $0.servicesUp && $0.server == server } }
+
     init(data: Data, fileTypeHint: String?) throws {
-        precondition(data.count == 844 && data.dropFirst(44).allSatisfy { $0 == 0 } && fileTypeHint == "wav")
-        if AudioEndpointFixture.shared.enter("player-init") { throw AudioEndpointFixture.failure }
-        AudioEndpointFixture.shared.use {
-            $0.created += 1; $0.livePlayers += 1
-            $0.peakPlayers = max($0.peakPlayers, $0.livePlayers)
+        let sim = AudioSim.shared
+        guard sim.enter("player-init"), sim.use({ $0.servicesUp }), data.count == 844 else { throw AudioSim.error(5) }
+        server = sim.use { world in
+            world.typeHints.append(fileTypeHint)
+            world.created += 1
+            world.players += 1
+            world.peakPlayers = max(world.peakPlayers, world.players)
+            return world.server
         }
     }
-    var numberOfLoops: Int = 0 {
-        didSet { AudioEndpointFixture.shared.enter("loops"); precondition(numberOfLoops == -1) }
-    }
+    private init() { server = -1 }
+    deinit { sim.use { $0.players -= 1 } }
+    var numberOfLoops = 0 { didSet { sim.enter("loops") } }
     var delegate: (any AVAudioPlayerDelegate)? {
-        get { delegateValue }
+        get { receiver }
         set {
-            AudioEndpointFixture.shared.enter("delegate")
-            delegateValue = newValue
-            guard let newValue else { return }
-            let target = CallbackTarget(newValue)
-            AudioEndpointFixture.shared.use { trace in
-                trace.callbacks.append { [self, target] decoder in
-                    // Emulate an already-delivered delegate callback retaining
-                    // its old sender even after replacement; no property reads.
-                    if decoder { target.value.audioPlayerDecodeErrorDidOccur(self, error: AudioEndpointFixture.failure) }
-                    else { target.value.audioPlayerDidFinishPlaying(self, successfully: false) }
-                }
-            }
+            sim.enter("delegate")
+            receiver = newValue
+            if let newValue { sim.use { $0.delegates.append(newValue) } }
         }
     }
-    var isPlaying: Bool {
-        AudioEndpointFixture.shared.enter("playing-get")
-        return AudioEndpointFixture.shared.use { $0.physicalPlaying }
-    }
+    var isPlaying: Bool { sim.enter("playing-get"); return alive && sim.use { $0.playing } }
     var currentTime: Double {
-        AudioEndpointFixture.shared.enter("position-get")
-        return ProcessInfo.processInfo.systemUptime.truncatingRemainder(dividingBy: 0.05)
+        sim.enter("position-get")
+        let elapsed = AudioSim.now - startedAt
+        return sim.use { $0.stillAt } ?? elapsed.truncatingRemainder(dividingBy: 0.05)
     }
-    var deviceCurrentTime: Double { AudioEndpointFixture.shared.enter("clock-get"); return ProcessInfo.processInfo.systemUptime }
-    var duration: Double { AudioEndpointFixture.shared.enter("duration-get"); return 0.05 }
-    var enableRate: Bool {
-        AudioEndpointFixture.shared.enter("rate-enabled-get")
-        return AudioEndpointFixture.shared.use { $0.rateEnabled }
-    }
-    var rate: Float { AudioEndpointFixture.shared.enter("rate-get"); return 1 }
-    func prepareToPlay() -> Bool { !AudioEndpointFixture.shared.enter("prepare") }
+    var deviceCurrentTime: Double { sim.enter("clock-get"); return sim.use { $0.deviceClock } ? AudioSim.now : 0 }
+    var duration: Double { sim.enter("duration-get"); return 0.05 }
+    var enableRate: Bool { sim.enter("rate-enabled-get"); return sim.use { $0.rateEnabled } }
+    var rate: Float { sim.enter("rate-get"); return 1 }
+    func prepareToPlay() -> Bool { sim.enter("prepare") && alive }
     func play() -> Bool {
-        let accepted = !AudioEndpointFixture.shared.enter("play")
-        AudioEndpointFixture.shared.use { $0.physicalPlaying = accepted }
-        return accepted
-    }
-    func stop() {
-        AudioEndpointFixture.shared.enter("stop")
-        AudioEndpointFixture.shared.use {
-            $0.physicalPlaying = false
-            if !discarded { discarded = true; $0.discarded += 1; $0.livePlayers -= 1 }
+        guard sim.enter("play"), alive, numberOfLoops == -1 else { return false }
+        return sim.use { world in
+            guard world.active else { return false }
+            startedAt = AudioSim.now
+            world.playing = true
+            return true
         }
     }
+    func stop() { sim.enter("stop"); sim.use { $0.playing = false } }
 }

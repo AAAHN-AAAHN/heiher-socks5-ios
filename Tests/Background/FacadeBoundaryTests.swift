@@ -1,323 +1,358 @@
+import Dispatch
 import Foundation
 #if canImport(Combine)
 import Combine
 #endif
 
-private final class FacadeValue<T>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: T
-    init(_ value: T) { self.value = value }
-    func use<R>(_ body: (inout T) -> R) -> R { lock.lock(); defer { lock.unlock() }; return body(&value) }
-}
-private final class FacadeEndpoint: LoopAudioEndpoint, Sendable {
-    struct State {
-        var playing = false
-        var failures = 0
-        var starts: [Double] = []
-        var stops = 0
-        var inspections = 0
+// What the screens use: accepted intent, publication order, notifications and location.
+// Audio runs through the actual service and adapter on the simulated platform.
+
+private let sim = AudioSim.shared
+
+@MainActor private final class Fixture {
+    let service: LoopAudioService
+    var app: BackgroundKeepAlive!
+    init() {
+        service = LoopAudioService.tested()
+        service.observeAudioNotifications(BackgroundKeepAlive.audioNotifications,
+                                          normalize: { BackgroundKeepAlive.audioEventValue($0) })
+        app = BackgroundKeepAlive(audioService: service)
     }
-    let state = FacadeValue(State())
-    func perform(_ command: LoopAudioService.Command, context: LoopAudioService.Context,
-                 completion: @escaping @Sendable (LoopAudioService.Reply) -> Void) {
-        let now = ProcessInfo.processInfo.systemUptime
-        let reply = state.use { value -> LoopAudioService.Reply in
-            switch command {
-            case .stop: value.playing = false; value.stops += 1
-            case .start:
-                guard context.mayStart() else { return .init(superseded: true) }
-                value.starts.append(now)
-                if value.failures > 0 { value.failures -= 1; return .init(error: "Controlled activation rejection") }
-                value.playing = true
-            case .inspect: value.inspections += 1
-            }
-            return .init(sample: .init(generation: 1, epoch: context.epoch, playing: value.playing,
-                configured: true, position: now.truncatingRemainder(dividingBy: 0.05), deviceTime: now,
-                duration: 0.05, rate: 1, startedAt: now, finishedAt: now, bufferDuration: 0.001))
-        }
-        completion(reply)
+    var playing: Bool { app.audioState == "Playing silent WAV continuously" }
+    func startPlaying() async {
+        app.setAudio(true)
+        await until("START_DID_NOT_PLAY") { playing }
     }
-}
-// Only the UIKit singleton selection is replaced for this host fixture. The
-// injected service below always runs the actual service and facade bodies.
-extension LoopAudioService {
-    @MainActor static let shared = LoopAudioService { _, _ in FacadeEndpoint() }
+    /// Checks Off through an owner of its own, which also waits for the release.
+    func close() async {
+        app.setAudio(false)
+        app.setLocation(false)
+        let screen = Screen(service)
+        await screen.close()
+        await until("OFF_NOT_SHOWN") { app.audioState == "Off" && app.audioDetail == "" }
+    }
 }
 
-@main struct FacadeBoundaryTests {
-    @MainActor static var assertions = 0
-    @MainActor static func check(_ value: Bool, _ message: String) {
-        assertions += 1
-        if !value {
-            FileHandle.standardError.write(Data(("FAIL: " + message + "\n").utf8))
-            fatalError(message)
-        }
+/// The audio switch of AppRoot. A plain value stands for its stored setting.
+@MainActor private final class Root {
+    let keepAlive: BackgroundKeepAlive
+    var audioEnabled = false
+    init(_ app: BackgroundKeepAlive) { keepAlive = app }
+    func set(_ value: Bool) {
+        // check_audio.py puts the setter from AppRoot.swift here.
     }
-    @MainActor static func until(_ condition: () -> Bool, _ message: String, timeout: Double = 3) async throws {
-        let deadline = ProcessInfo.processInfo.systemUptime + timeout
-        while !condition() && ProcessInfo.processInfo.systemUptime < deadline {
-            try await Task.sleep(nanoseconds: 1_000_000)
-        }
-        check(condition(), message)
-    }
-    @MainActor private static func occupyMainExecutorForSchedulingBoundary() {
-        // Test-only synchronous blocking is deliberate: suspension with
-        // Task.sleep would free the executor and erase this boundary. Darwin
-        // forbids calling semaphore wait directly from an async function.
-        _ = DispatchSemaphore(value: 0).wait(timeout: .now() + 1.1)
-    }
-    @MainActor static func main() async throws {
-        let name = CommandLine.arguments[1]
-        let endpoint = FacadeEndpoint()
-        let service = LoopAudioService { _, _ in endpoint }
-        var app: BackgroundKeepAlive? = BackgroundKeepAlive(audioService: service)
-        func playing() -> Bool { app?.audioState == "Playing silent WAV continuously" }
-        func off() -> Bool { app?.audioState == "Off" }
-        func diagnostics() async -> LoopAudioService.Diagnostics {
-            await withCheckedContinuation { continuation in service.diagnostics { continuation.resume(returning: $0) } }
-        }
-        func stop() async throws {
-            app?.setAudio(false)
-            try await until(off, "FACADE_OFF_DID_NOT_DRAIN")
-        }
-        switch name {
-        case "reentry-intent":
-            var once = false
-            let subscription = app!.objectWillChange.sink { _ in
-                if !once && app?.audioEnabled == true { once = true; app?.setAudio(false) }
-            }
-            app!.setAudio(true)
-            check(once && app?.audioEnabled == false, "FACADE_REENTRANT_INTENT_OVERWRITTEN")
-            var observed = await diagnostics()
-            let deadline = ProcessInfo.processInfo.systemUptime + 3
-            while (observed.operation != nil || !off() || endpoint.state.use { $0.playing }) &&
-                    ProcessInfo.processInfo.systemUptime < deadline {
-                try await Task.sleep(nanoseconds: 1_000_000)
-                observed = await diagnostics()
-            }
-            check(!endpoint.state.use { $0.playing } && off() && !observed.timerActive,
-                  "FACADE_REENTRANT_OFF_LOST")
-            subscription.cancel()
-        case "reentry-publication":
-            var once = false
-            let subscription = app!.objectWillChange.sink { _ in
-                if !once && playing() { once = true; app?.setAudio(false) }
-            }
-            app!.setAudio(true)
-            try await until({ once && off() && app?.audioEnabled == false }, "FACADE_PUBLICATION_OVERWROTE_OFF")
-            check(app?.audioDetail == "", "FACADE_TORN_STATE_PUBLICATION")
-            subscription.cancel()
-        case "echo":
-            app!.setAudio(true)
-            try await until(playing, "FACADE_INITIAL_START")
-            var publications = 0
-            let subscription = app!.objectWillChange.sink { _ in publications += 1 }
-            for _ in 0..<10_000 { app!.syncAudio(true) }
-            check(publications == 0, "IDENTICAL_ECHO_PUBLISHED")
-            for _ in 0..<100 { app!.restore() }
-            try await Task.sleep(nanoseconds: 30_000_000)
-            check(endpoint.state.use { $0.starts.count } == 1, "HEALTHY_RESTORE_RESTARTED")
-            try await stop()
-            subscription.cancel()
-        case "owner":
-            app!.setAudio(true)
-            try await until(playing, "OWNER_INITIAL_START")
-            var second: BackgroundKeepAlive? = BackgroundKeepAlive(audioService: service)
-            second!.setAudio(true)
-            let released = { [weak app] in app == nil }
-            app = nil
-            check(released(), "FACADE_OWNER_RETAINED")
-            try await Task.sleep(nanoseconds: 30_000_000)
-            check(endpoint.state.use { $0.playing && $0.stops == 0 }, "OLD_OWNER_RELEASE_STOPPED_NEW_OWNER")
-            second = nil
-            try await until({ endpoint.state.use { !$0.playing && $0.stops == 1 } }, "LAST_OWNER_CLEANUP_MISSING")
-        case "notifications":
-            let delivered = FacadeValue([Notification.Name]())
-            let names = BackgroundKeepAlive.audioNotifications
-            service.observeAudioNotifications(names) { note in
-                delivered.use { $0.append(note.name) }
-                return BackgroundKeepAlive.audioEventValue(note)
-            }
-            service.observeAudioNotifications(names) { _ in preconditionFailure("Duplicate subscription") }
-            app!.setAudio(true)
-            try await until(playing, "NOTIFICATION_INITIAL_START")
-            for name in names { NotificationCenter.default.post(name: name, object: nil) }
-            let posted = FacadeValue(false)
-            DispatchQueue.global().async {
-                for name in names { NotificationCenter.default.post(name: name, object: nil) }
-                posted.use { $0 = true }
-            }
-            try await until({ posted.use { $0 } && delivered.use { $0.count == names.count * 2 } }, "POSTING_THREAD_REGISTRY_DELIVERY")
-            check(Set(delivered.use { $0 }) == Set(names), "NOTIFICATION_REGISTRY_DROPPED_NAME")
-            check(names.count == 17, "IOS27_NOTIFICATION_REGISTRY_INCOMPLETE")
-            try await stop()
-            let starts = endpoint.state.use { $0.starts.count }
-            for name in names { NotificationCenter.default.post(name: name, object: nil) }
-            try await Task.sleep(nanoseconds: 30_000_000)
-            check(endpoint.state.use { $0.starts.count } == starts && off(), "NOTIFICATION_RESTARTED_OFF")
-        case "inactive-source":
-            service.observeAudioNotifications(BackgroundKeepAlive.audioNotifications,
-                                              normalize: { BackgroundKeepAlive.audioEventValue($0) })
-            func postInactive(_ context: Any?) {
-                NotificationCenter.default.post(name: AVAudioSession.didBecomeInactiveNotification, object: nil,
-                    userInfo: context.map { [AVAudioSession.deactivationContextKey: $0] })
-            }
-            func settled(_ starts: Int, _ message: String) async throws {
-                let deadline = ProcessInfo.processInfo.systemUptime + 3
-                var ready = false
-                repeat {
-                    let observed = await diagnostics()
-                    ready = observed.operation == nil && playing() &&
-                        endpoint.state.use { $0.playing && $0.starts.count == starts }
-                    if !ready { try await Task.sleep(nanoseconds: 1_000_000) }
-                } while !ready && ProcessInfo.processInfo.systemUptime < deadline
-                check(ready, message)
-            }
-            app!.setAudio(true)
-            try await settled(1, "INACTIVE_SOURCE_INITIAL_START")
-            try await stop()
-            app!.setAudio(true)
-            try await settled(2, "INACTIVE_SOURCE_RENEWED_START")
-            // Model a completed Off's application-deactivation notification
-            // arriving after renewed playback. This is a controlled order,
-            // not a claim about an observed device's notification timing.
-            postInactive(AVAudioSession.DeactivationContext(.app))
-            // Cross the notification's control drain before counting a later
-            // inspection. An old in-flight sample is not a positive result.
-            _ = await diagnostics()
-            let inspections = endpoint.state.use { $0.inspections }
-            let deadline = ProcessInfo.processInfo.systemUptime + 3
-            var inspected = false
-            repeat {
-                let observedInspections = endpoint.state.use { $0.inspections }
-                let observed = await diagnostics()
-                let unchanged = endpoint.state.use { $0.starts.count == 2 && $0.playing }
-                if !unchanged { check(false, "APP_DEACTIVATION_INVALIDATED_RENEWED_PLAYBACK") }
-                inspected = observedInspections > inspections && observed.operation == nil && playing()
-                if !inspected { try await Task.sleep(nanoseconds: 1_000_000) }
-            } while !inspected && ProcessInfo.processInfo.systemUptime < deadline
-            check(inspected, "APP_DEACTIVATION_NOT_INSPECTED")
-
-            // The same-process host case is observable only through the actual
-            // player's state; an application hint must still recover a stop.
-            endpoint.state.use { $0.playing = false }
-            postInactive(AVAudioSession.DeactivationContext(.app))
-            try await settled(3, "APP_DEACTIVATION_STOP_NOT_RECOVERED")
-            postInactive(AVAudioSession.DeactivationContext(.system))
-            try await settled(4, "SYSTEM_DEACTIVATION_NOT_RECOVERED")
-            postInactive(nil)
-            try await settled(5, "MISSING_DEACTIVATION_CONTEXT_NOT_RECOVERED")
-            postInactive("malformed")
-            try await settled(6, "MALFORMED_DEACTIVATION_CONTEXT_NOT_RECOVERED")
-
-            let legacy = Notification(name: AVAudioSession.interruptionNotification,
-                userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
-            NotificationCenter.default.post(legacy)
-            try await settled(7, "LEGACY_BEGIN_NOT_RECOVERED")
-            let ended = Notification(name: AVAudioSession.interruptionNotification,
-                userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
-                           AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue])
-            if case .available = BackgroundKeepAlive.audioEventValue(ended) {} else {
-                check(false, "LEGACY_RESUME_ADVICE_CHANGED")
-            }
-            let noResume = Notification(name: AVAudioSession.interruptionNotification,
-                userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue])
-            if case .hint = BackgroundKeepAlive.audioEventValue(noResume) {} else {
-                check(false, "LEGACY_NEGATIVE_ADVICE_CHANGED")
-            }
-            if case .hint = BackgroundKeepAlive.audioEventValue(Notification(name: AVAudioSession.interruptionNotification)) {} else {
-                check(false, "LEGACY_MISSING_METADATA_CHANGED")
-            }
-            try await stop()
-            let starts = endpoint.state.use { $0.starts.count }
-            postInactive(AVAudioSession.DeactivationContext(.app))
-            postInactive(AVAudioSession.DeactivationContext(.system))
-            postInactive(nil)
-            postInactive("malformed")
-            _ = await diagnostics()
-            check(endpoint.state.use { $0.starts.count == starts } && off(), "INACTIVE_SOURCE_RESTARTED_OFF")
-        case "scheduling":
-            endpoint.state.use { $0.failures = 100 }
-            app!.setAudio(true)
-            try await until({ endpoint.state.use { !$0.starts.isEmpty } }, "INITIAL_RETRY_NOT_ENTERED")
-            occupyMainExecutorForSchedulingBoundary()
-            let starts = endpoint.state.use { $0.starts }
-            check(starts.count == 3, "CONTROL_TIMER_STOPPED_WITH_MAIN")
-            check(starts[1] - starts[0] >= 0.45 && starts[2] - starts[1] >= 0.45,
-                  "DEFAULT_RETRY_PACING_SHORTENED")
-            endpoint.state.use { $0.failures = 0 }
-            service.notify(.available)
-            try await until(playing, "FIRST_AVAILABILITY_DID_NOT_EXPEDITE", timeout: 0.3)
-            try await stop()
-        case "location":
-            app!.setLocation(true)
-            let manager = CLLocationManager.instances.last!
-            check(manager.starts == 1 && manager.allowsBackgroundLocationUpdates && !manager.pausesLocationUpdatesAutomatically,
-                  "LOCATION_CONTRACT_CHANGED")
-            app!.setAudio(true)
-            try await until(playing, "INDEPENDENT_AUDIO_START")
-            app!.setLocation(false)
-            check(app!.audioEnabled && endpoint.state.use { $0.playing }, "LOCATION_STOP_DISABLED_AUDIO")
-            try await stop()
-            app!.setLocation(true)
-            check(!app!.audioEnabled && app!.locationEnabled, "AUDIO_STOP_DISABLED_LOCATION")
-            app!.setLocation(false)
-            // Use the actual facade publisher. Darwin supplies Apple Combine;
-            // Linux supplies the same synchronous object publisher boundary.
-            // Publication must commit location values before nested user intent.
-            for scenario in ["intent-off", "intent-on", "start-off", "permission-off", "update-off", "off-state-on"] {
-                CLLocationManager.initialAuthorization = scenario == "permission-off" ? .notDetermined : .authorizedAlways
-                if ["intent-on", "update-off", "off-state-on"].contains(scenario) { app!.setLocation(true) }
-                let updateManager = CLLocationManager.instances.last
-                let beforeManagers = CLLocationManager.instances.count
-                let nestedOn = scenario == "intent-on" || scenario == "off-state-on"
-                var reentered = false
-                var startsAtOff = 0
-                var requestsAtOff = 0
-                let subscription = app!.objectWillChange.sink { _ in
-                    guard !reentered else { return }
-                    if scenario == "off-state-on", app!.locationEnabled { return }
-                    if scenario == "start-off" || scenario == "permission-off" {
-                        guard app!.locationEnabled, CLLocationManager.instances.count > beforeManagers else { return }
-                    }
-                    reentered = true
-                    app!.setLocation(nestedOn)
-                    startsAtOff = CLLocationManager.instances.reduce(0) { $0 + $1.starts }
-                    requestsAtOff = CLLocationManager.instances.reduce(0) { $0 + $1.requests }
-                }
-                switch scenario {
-                case "intent-on", "off-state-on": app!.setLocation(false)
-                case "update-off": app!.locationManager(updateManager!, didUpdateLocations: [CLLocation()])
-                default: app!.setLocation(true)
-                }
-                check(reentered, "LOCATION_PUBLICATION_MISSING_\(scenario)")
-                check(app!.locationEnabled == nestedOn, "LOCATION_LATEST_INTENT_OVERWRITTEN_\(scenario)")
-                check(nestedOn ? app!.locationState != "Off" : app!.locationState == "Off",
-                      "LOCATION_LATEST_STATE_OVERWRITTEN_\(scenario)")
-                if scenario == "start-off" {
-                    check(CLLocationManager.instances.reduce(0) { $0 + $1.starts } == startsAtOff,
-                          "LOCATION_START_AFTER_NEWER_OFF")
-                }
-                if scenario == "permission-off" {
-                    check(CLLocationManager.instances.reduce(0) { $0 + $1.requests } == requestsAtOff,
-                          "LOCATION_PERMISSION_AFTER_NEWER_OFF")
-                }
-                if nestedOn {
-                    check(CLLocationManager.instances.last?.delegate != nil,
-                          "LOCATION_NEWER_MANAGER_DETACHED_\(scenario)")
-                } else {
-                    check(CLLocationManager.instances.allSatisfy { $0.delegate == nil },
-                          "LOCATION_OFF_RETAINED_DELEGATE_\(scenario)")
-                }
-                subscription.cancel()
-                app!.setLocation(false)
-            }
-            CLLocationManager.initialAuthorization = .authorizedAlways
-        default: fatalError("Unknown facade scenario")
-        }
-        app = nil
-        let final = await diagnostics()
-        check(final.maximumOutstanding <= 1 && final.scheduledIngress <= 1, "FACADE_SERVICE_RESOURCE_BOUND")
-        print("PASS: facade \(name), \(assertions) assertions; Foundation notifications and actual service/facade; platform doubles")
-    }
+    /// A changed setting comes back through onChange.
+    func echo() { keepAlive.syncAudio(audioEnabled) }
 }
+
+private func notification(_ name: Notification.Name, _ info: [String: Any]? = nil) -> Notification {
+    Notification(name: name, userInfo: info)
+}
+
+let facadeCases: [String: AudioCase] = [
+    // MARK: Audio
+    "production-service": {
+        // The service that the app really uses, with its notifications and execution time.
+        let app = BackgroundKeepAlive(), time = ExecutionTimeSim.shared
+        app.setAudio(true)
+        await until("START_DID_NOT_PLAY") { app.audioState.hasPrefix("Playing") }
+        check(time.use { $0.begun.count == 1 && $0.tasks.isEmpty && $0.ended.count == 1 }, "START_WITHOUT_EXECUTION_TIME")
+        sim.interrupt()
+        await until("RECOVERY_WITHOUT_EXECUTION_TIME") {
+            time.use { $0.begun.count >= 2 && $0.tasks.isEmpty } && sim.use { $0.playing } && app.audioState.hasPrefix("Playing")
+        }
+        app.setAudio(false)
+        await until("OFF_LEFT_PLAYBACK") { app.audioState == "Off" && sim.use { !$0.active && $0.players == 0 } }
+    },
+    "nested-off": {
+        // An observer that turns audio off while On is still being published wins.
+        let test = Fixture(), app = test.app!
+        var nested = 0
+        let subscription = app.objectWillChange.sink { _ in
+            if app.audioEnabled { nested += 1; app.setAudio(false) }
+        }
+        app.setAudio(true)
+        check(nested == 1 && !app.audioEnabled, "OLDER_ON_OVERWROTE_NESTED_OFF")
+        await test.close()
+        check(sim.use { !$0.playing }, "NESTED_OFF_LEFT_PLAYBACK")
+        subscription.cancel()
+    },
+    "off-while-playing-is-shown": {
+        let test = Fixture(), app = test.app!
+        var nested = 0
+        let subscription = app.objectWillChange.sink { _ in
+            guard nested == 0 && test.playing else { return }
+            check(app.audioDetail.hasPrefix("Playback"), "HALF_A_STATE_PUBLISHED", app.audioDetail)
+            nested += 1
+            app.setAudio(false)
+        }
+        app.setAudio(true)
+        await until("OFF_LOST_DURING_PUBLICATION") { nested == 1 && app.audioState == "Off" }
+        check(!app.audioEnabled && app.audioDetail == "", "PUBLICATION_OVERWROTE_OFF")
+        subscription.cancel()
+        await test.close()
+    },
+    "echo": {
+        let test = Fixture(), app = test.app!
+        await test.startPlaying()
+        var publications = 0
+        let subscription = app.objectWillChange.sink { _ in publications += 1 }
+        for _ in 0..<10_000 { app.syncAudio(true) }
+        check(publications == 0, "UNCHANGED_SETTING_PUBLISHED")
+        for _ in 0..<100 { app.restore() }
+        await pause(0.7)
+        check(sim.count("play") == 1 && test.playing, "RESTORED_VIEW_RESTARTED_PLAYBACK")
+        subscription.cancel()
+        await test.close()
+    },
+    "owner": {
+        let test = Fixture()
+        await test.startPlaying()
+        var second: BackgroundKeepAlive? = BackgroundKeepAlive(audioService: test.service)
+        second!.setAudio(true)
+        let released = { [weak app = test.app] in app == nil }
+        test.app = nil
+        check(released(), "SERVICE_RETAINS_ITS_OWNER")
+        await pause(0.1)
+        check(sim.use { $0.playing } && sim.count("deactivate") == 0, "OLD_OWNER_STOPPED_THE_NEW_ONE")
+        second = nil
+        await until("LAST_OWNER_LEFT_PLAYBACK") { sim.use { !$0.playing && !$0.active && $0.players == 0 } }
+        check(sim.count("deactivate") == 1, "RELEASED_MORE_THAN_ONCE")
+    },
+    "notifications": {
+        let test = Fixture(), names = BackgroundKeepAlive.audioNotifications
+        check(names.count == (AudioSim.modern ? 17 : 14) && Set(names).count == names.count, "NOTIFICATION_LIST", "\(names.count)")
+        let service = LoopAudioService { _, _ in ScriptedEndpoint() }
+        let delivered = Shared([(name: Notification.Name, main: Bool)]())
+        service.observeAudioNotifications(names) { note in
+            delivered.use { $0.append((note.name, Thread.isMainThread)) }
+            return .hint
+        }
+        service.observeAudioNotifications(names) { _ in check(false, "SUBSCRIBED_TWICE"); return .hint }
+        for name in names { AudioSim.post(name) }
+        check(delivered.use { $0.map(\.name) } == names, "NOTIFICATION_NOT_OBSERVED")
+        let posted = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async { for name in names { AudioSim.post(name) }; posted.signal() }
+        await until("NOTIFICATION_NOT_OBSERVED") { delivered.use { $0.count } == 2 * names.count }
+        check(delivered.use { $0.suffix(names.count).allSatisfy { !$0.main } }, "SIGNAL_WAITED_FOR_THE_MAIN_THREAD")
+        // Off stays Off whatever the system reports.
+        await test.startPlaying()
+        test.app.setAudio(false)
+        await until("OFF_NOT_SHOWN") { test.app.audioState == "Off" }
+        let calls = sim.use { $0.calls.count }
+        for name in names { AudioSim.post(name) }
+        await pause(0.7)
+        check(sim.use { $0.calls.count } == calls && test.app.audioState == "Off", "NOTIFICATION_WORKED_WHILE_OFF")
+        await test.close()
+    },
+    "notification-meaning": {
+        typealias Session = AVAudioSession
+        let type = AVAudioSessionInterruptionTypeKey, option = AVAudioSessionInterruptionOptionKey
+        let began = Session.InterruptionType.began.rawValue, ended = Session.InterruptionType.ended.rawValue
+        var expected: [(Notification, LoopAudioService.Event)] = [
+            (notification(Session.interruptionNotification, [type: began]), .interrupted),
+            (notification(Session.interruptionNotification, [type: ended, option: Session.InterruptionOptions.shouldResume.rawValue]), .resume),
+            (notification(Session.interruptionNotification, [type: ended]), .resume),
+            (notification(Session.interruptionNotification, [type: UInt(99)]), .hint),
+            (notification(Session.interruptionNotification), .hint),
+            (notification(Session.mediaServicesWereLostNotification), .mediaLost),
+            (notification(Session.mediaServicesWereResetNotification), .mediaReset),
+            (notification(Session.routeChangeNotification), .routeChanged),
+            (notification(Session.silenceSecondaryAudioHintNotification), .hint),
+            (notification(Session.outputMuteStateChangeNotification), .hint),
+            (notification(UIApplication.willResignActiveNotification), .hint),
+            (notification(UIApplication.didEnterBackgroundNotification), .hint),
+            (notification(UIApplication.willEnterForegroundNotification), .available),
+            (notification(UIApplication.protectedDataDidBecomeAvailableNotification), .available)
+        ]
+        if AudioSim.modern {
+            let context = Session.deactivationContextKey, advice = Session.resumptionContextKey
+            expected += [
+                (notification(Session.didBecomeInactiveNotification, [context: Session.DeactivationContext(.app)]), .hint),
+                (notification(Session.didBecomeInactiveNotification, [context: Session.DeactivationContext(.system)]), .interrupted),
+                (notification(Session.didBecomeInactiveNotification, [context: "unknown"]), .interrupted),
+                (notification(Session.didBecomeInactiveNotification), .interrupted),
+                (notification(Session.didBecomeActiveNotification), .hint),
+                (notification(Session.resumptionRecommendationNotification, [advice: Session.ResumptionContext(.shouldResume)]), .resume),
+                (notification(Session.resumptionRecommendationNotification, [advice: Session.ResumptionContext(.shouldNotResume)]), .hint),
+                (notification(Session.resumptionRecommendationNotification), .resume)
+            ]
+        }
+        for (note, event) in expected {
+            let found = BackgroundKeepAlive.audioEventValue(note)
+            check(found == event, "NOTIFICATION_MEANING", "\(note.name.rawValue) \(String(describing: note.userInfo)): \(found)")
+        }
+    },
+    "own-release-reported-late": {
+        // The release of an earlier Off may be reported after a newer On.
+        let test = Fixture()
+        await test.startPlaying()
+        test.app.setAudio(false)
+        await test.startPlaying()
+        let key = AVAudioSession.deactivationContextKey
+        for _ in 0..<100 {
+            AudioSim.post(AVAudioSession.didBecomeInactiveNotification, [key: AVAudioSession.DeactivationContext(.app)])
+        }
+        await pause(0.7)
+        check(sim.use { $0.created } == 2 && test.playing, "OWN_RELEASE_STOPPED_NEWER_PLAYBACK")
+        // Host code in the same process may deactivate the session too. The player tells.
+        sim.interrupt(posts: false)
+        AudioSim.post(AVAudioSession.didBecomeInactiveNotification, [key: AVAudioSession.DeactivationContext(.app)])
+        await until("DEACTIVATION_BY_THE_HOST_NOT_RECOVERED") { sim.use { $0.playing } && test.playing }
+        await test.close()
+    },
+
+    // MARK: Location
+    "location": {
+        let test = Fixture(), app = test.app!
+        app.restore()
+        check(CLLocationManager.instances.isEmpty, "LOCATION_STARTED_WHILE_OFF")
+        CLLocationManager.notifiesNewDelegate = true
+        app.setLocation(true)
+        let manager = CLLocationManager.instances[0]
+        check(manager.starts == 1 && manager.startedConfigured, "LOCATION_SETUP")
+        for _ in 0..<50 { app.restore(); app.locationManagerDidChangeAuthorization(manager) }
+        check(CLLocationManager.instances.count == 1 && manager.starts == 1, "RESTORED_VIEW_RESTARTED_LOCATION")
+        app.locationManager(manager, didUpdateLocations: [])
+        check(app.readCount == 0, "EMPTY_UPDATE_COUNTED")
+        app.locationManager(manager, didUpdateLocations: [CLLocation(), CLLocation()])
+        check(app.readCount == 1 && app.lastRead != nil && app.locationState == "Continuous location active", "UPDATE_NOT_SHOWN")
+        app.locationManager(manager, didFailWithError: CLError(code: .locationUnknown))
+        app.restore()
+        check(app.locationEnabled && manager.stops == 0 && manager.starts == 1 && app.locationState.hasPrefix("Location error:"), "TEMPORARY_ERROR_ENDED_LOCATION")
+        app.locationManager(manager, didFailWithError: CLError(code: .denied))
+        app.locationManager(manager, didUpdateLocations: [CLLocation()])
+        check(app.locationEnabled && manager.stops == 1 && app.readCount == 1, "DENIAL_CHANGED_THE_CHOICE")
+        app.locationManagerDidChangeAuthorization(manager)
+        check(CLLocationManager.instances.count == 1 && manager.starts == 2, "NEW_PERMISSION_DID_NOT_RESTART_LOCATION")
+        // Neither switch touches the other.
+        await test.startPlaying()
+        app.setLocation(false)
+        check(app.audioEnabled && sim.use { $0.playing } && manager.delegate == nil && manager.stops == 2, "LOCATION_OFF_CHANGED_AUDIO")
+        @MainActor func oldCallbacks(_ expected: String) {
+            app.locationManager(manager, didUpdateLocations: [CLLocation()])
+            app.locationManager(manager, didFailWithError: CLError(code: .denied))
+            app.locationManagerDidChangeAuthorization(manager)
+            check(app.readCount == 1 && manager.starts == 2 && app.locationState == expected, "OLD_LOCATION_CALLBACK_WAS_USED", app.locationState)
+        }
+        oldCallbacks("Off")
+        app.setLocation(true)
+        oldCallbacks("Waiting for a location update")
+        app.setAudio(false)
+        check(app.locationEnabled && CLLocationManager.instances[1].starts == 1 && CLLocationManager.instances[1].stops == 0, "AUDIO_OFF_CHANGED_LOCATION")
+        await test.close()
+    },
+    "location-permission": {
+        let application = UIApplication.shared
+        for granted in [CLAuthorizationStatus.authorizedWhenInUse, .authorizedAlways] {
+            for state in [UIApplication.State.active, .inactive, .background] {
+                CLLocationManager.authorization = granted
+                application.applicationState = .active
+                let app = BackgroundKeepAlive()
+                app.setLocation(true)
+                let manager = CLLocationManager.instances.last!
+                check(manager.starts == 1 && manager.requests == 0, "GRANTED_LOCATION_NOT_STARTED")
+                // The user resets the permission while location runs.
+                application.applicationState = state
+                CLLocationManager.authorization = .notDetermined
+                for _ in 0..<50 { app.restore(); app.locationManagerDidChangeAuthorization(manager) }
+                app.locationManager(manager, didUpdateLocations: [CLLocation()])
+                check(manager.stops == 1 && manager.starts == 1 && app.locationEnabled && app.readCount == 0, "PERMISSION_RESET")
+                check(manager.requests == (state == .active ? 1 : 0), "PERMISSION_REQUESTED_IN_THE_BACKGROUND")
+                CLLocationManager.authorization = granted
+                app.locationManagerDidChangeAuthorization(manager)
+                // While-in-use access starts a background session only in the foreground.
+                let deferred = granted == .authorizedWhenInUse && state != .active
+                check(manager.starts == (deferred ? 1 : 2), "LOCATION_START_AFTER_NEW_PERMISSION")
+                check(!deferred || app.locationState == "Return to the app to start the location session", "DEFERRED_START_NOT_SHOWN")
+                application.applicationState = .active
+                for _ in 0..<50 { app.restore() }
+                check(manager.starts == 2, "DEFERRED_LOCATION_NOT_STARTED")
+                application.applicationState = .background
+                app.restore()
+                check(manager.starts == 2 && manager.stops == 1, "RUNNING_LOCATION_TOUCHED_IN_THE_BACKGROUND")
+                app.setLocation(false)
+            }
+        }
+        // The first question is asked once and only on screen.
+        CLLocationManager.authorization = .notDetermined
+        application.applicationState = .inactive
+        let app = BackgroundKeepAlive()
+        app.setLocation(true)
+        let manager = CLLocationManager.instances.last!
+        check(manager.requests == 0, "PERMISSION_REQUESTED_IN_THE_BACKGROUND")
+        application.applicationState = .active
+        for _ in 0..<50 { app.restore(); app.locationManagerDidChangeAuthorization(manager) }
+        check(manager.requests == 1 && manager.starts == 0 && manager.stops == 0, "PERMISSION_REQUESTED_TWICE")
+        for refused in [CLAuthorizationStatus.denied, .restricted] {
+            CLLocationManager.authorization = refused
+            app.locationManagerDidChangeAuthorization(manager)
+            app.restore()
+            check(app.locationEnabled && manager.starts == 0, "LOCATION_STARTED_WITHOUT_PERMISSION")
+            check(app.locationState == "Location access unavailable; enable it in iOS Settings", "REFUSED_PERMISSION_NOT_EXPLAINED", app.locationState)
+        }
+        app.setLocation(false)
+    },
+    "location-nested": {
+        // A choice made while an older one is being published wins, including its effects.
+        for scenario in ["off-in-on", "on-in-off", "off-in-start", "off-in-request", "off-in-update", "on-after-off-state"] {
+            CLLocationManager.authorization = scenario == "off-in-request" ? .notDetermined : .authorizedAlways
+            let app = BackgroundKeepAlive()
+            let nestedOn = ["on-in-off", "on-after-off-state"].contains(scenario)
+            if nestedOn || scenario == "off-in-update" { app.setLocation(true) }
+            let before = CLLocationManager.instances.count
+            var nested = false
+            var starts = 0, requests = 0
+            @MainActor func total(_ count: (CLLocationManager) -> Int) -> Int { CLLocationManager.instances.map(count).reduce(0, +) }
+            let subscription = app.objectWillChange.sink { _ in
+                guard !nested, scenario != "on-after-off-state" || app.locationState == "Off",
+                      !["off-in-start", "off-in-request"].contains(scenario) || CLLocationManager.instances.count > before else { return }
+                nested = true
+                app.setLocation(nestedOn)
+                starts = total(\.starts)
+                requests = total(\.requests)
+            }
+            if nestedOn { app.setLocation(false) }
+            else if scenario == "off-in-update" { app.locationManager(CLLocationManager.instances.last!, didUpdateLocations: [CLLocation()]) }
+            else { app.setLocation(true) }
+            check(nested && app.locationEnabled == nestedOn && (app.locationState == "Off") != nestedOn, "OLDER_CHOICE_OVERWROTE_A_NEWER_ONE", scenario)
+            check(total(\.starts) == starts && total(\.requests) == requests, "LOCATION_WORK_AFTER_A_NEWER_CHOICE", scenario)
+            check(CLLocationManager.instances.filter { $0.delegate != nil }.count == (nestedOn ? 1 : 0), "DELEGATE_DOES_NOT_FOLLOW_THE_CHOICE", scenario)
+            subscription.cancel()
+            app.setLocation(false)
+        }
+    },
+
+    // MARK: Stored setting
+    "root-switch": {
+        let test = Fixture(), root = Root(test.app)
+        root.set(true)
+        root.echo()
+        check(root.audioEnabled && test.app.audioEnabled, "ON_NOT_STORED")
+        root.set(false)
+        root.echo()
+        check(!root.audioEnabled && !test.app.audioEnabled, "OFF_NOT_STORED")
+        await test.close()
+    },
+    "root-nested": {
+        // A nested choice must be the one that is stored, or its echo undoes it.
+        for scenario in ["off-in-on", "on-in-off", "off-while-playing-is-shown"] {
+            let test = Fixture(), root = Root(test.app)
+            let latest = scenario == "on-in-off"
+            if latest { root.set(true) }
+            var nested = false
+            let subscription = test.app.objectWillChange.sink { _ in
+                guard !nested, scenario == "off-while-playing-is-shown" ? test.playing : test.app.audioEnabled != latest else { return }
+                nested = true
+                root.set(latest)
+            }
+            root.set(!latest)
+            await until("NESTED_CHOICE_MISSING") { nested }
+            subscription.cancel()
+            check(root.audioEnabled == latest, "OLDER_CHOICE_STORED", scenario)
+            root.echo()
+            check(test.app.audioEnabled == latest, "STORED_CHOICE_UNDID_A_NEWER_ONE", scenario)
+            await test.close()
+        }
+    }
+]
