@@ -337,12 +337,13 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
     private var renewalLead: UInt64 { min(Socks5UDPClient.setupLimit, idleLimit / 2) }
 
     /// When to replace an association that will have paused for too long at its
-    /// next round. Nil while that round can reuse it.
+    /// next round. Nil while that round can use it, even if its timer is late.
     private func renewal(of slot: Slot, now: UInt64) -> UInt64? {
-        let round = max(slot.nextRound ?? now, now)
-        guard slot.cursor == nil, let usedAt = slot.usedAt,
-              round - usedAt > idleLimit - renewalLead else { return nil }
-        return round - renewalLead
+        guard slot.cursor == nil, let usedAt = slot.usedAt else { return nil }
+        let round = slot.nextRound ?? now
+        if round - usedAt > idleLimit - renewalLead { return round - renewalLead }
+        // After a suspension the server may have ended it already.
+        return now - usedAt > idleLimit ? now : nil
     }
 
     private func event(_ event: Socks5UDPClient.Event, index: Int) {
