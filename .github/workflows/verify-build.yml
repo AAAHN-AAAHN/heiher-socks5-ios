@@ -1,155 +1,112 @@
-name: Verify server and persistent-settings boundaries
+name: Verify and build
 on:
   push:
-    branches: [feature/server-control, feature/settings-persistence]
+    branches: [main, 'feature/**', 'release/**']
   workflow_dispatch:
+    inputs:
+      ipa:
+        description: Package the unsigned IPA after every check has passed
+        type: boolean
+        default: false
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  verify:
+  checks:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, xcode-27]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Install formatter without replacing the compiler
-        shell: bash
+      - name: Require the current head of every parent branch
+        if: github.event_name == 'push'
+        run: python3 Build/check.py current
+      - name: Install the upstream C formatter and the tools of its tests
         run: |
-          set -euo pipefail
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -qq
-            sudo apt-get install -y clang-format-18
+            sudo apt-get install -y clang-format-18 iproute2 nftables
           else
             brew install llvm@18
-            mkdir -p "$RUNNER_TEMP/format-only"
-            ln -s "$(brew --prefix llvm@18)/bin/clang-format" "$RUNNER_TEMP/format-only/clang-format-18"
-            echo "$RUNNER_TEMP/format-only" >> "$GITHUB_PATH"
+            mkdir -p "$RUNNER_TEMP/formatter"
+            ln -s "$(brew --prefix llvm@18)/bin/clang-format" "$RUNNER_TEMP/formatter/clang-format-18"
+            echo "$RUNNER_TEMP/formatter" >> "$GITHUB_PATH"
           fi
-      - name: Native, lifecycle and persistence checks without IPA
-        shell: bash
-        id: build
-        env:
-          BUILD_IPA: '0'
-        run: bash Build/build.sh
-      - name: Actual iOS 27 API type checks
-        if: runner.os == 'macOS'
-        run: bash Build/check_swift_sdk.sh
-      - name: Provision the exact CPython cache required by the runtime checks
-        if: runner.os == 'macOS' && github.ref == 'refs/heads/feature/server-control'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.14.9'
-          architecture: arm64
-          check-latest: false
-          update-environment: false
-          allow-prereleases: false
-          freethreaded: false
-      - name: Actual server-control UI and native listener on iOS 27 Simulator
-        env:
-          DEVELOPER_DIR: /Applications/Xcode_27.app/Contents/Developer
-        if: runner.os == 'macOS' && github.ref == 'refs/heads/feature/server-control'
-        id: ui
-        run: |
-          set -euo pipefail
-          runtime_observer_bind() {
-            "$runtime_common_python" -B - "$runtime_common_source_root" "$runtime_common_source_commit" "$@" <<'HOST_OBSERVER_BINDING'
-          import hashlib, pathlib, stat, subprocess, sys
-          root = pathlib.Path(sys.argv[1])
-          relative = 'Build/observed_command_status.py'
-          path = root / relative
-          if not root.is_absolute() or root.resolve(strict=True) != root or path.is_symlink() or path.parent.is_symlink():
-              raise SystemExit('Status reader must be an unlinked file in the exact source root')
-          info = path.stat()
-          if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o644 or info.st_nlink != 1 or info.st_size != 16072:
-              raise SystemExit('Status reader file type, mode, links or size differs')
-          raw = path.read_bytes()
-          if len(raw) != 16072 or hashlib.sha256(raw).hexdigest() != 'be004e87f1106c4c6cf3971418af2797b500ea3d90edcc5975229cad9eaadbbf':
-              raise SystemExit('Status reader bytes differ from the frozen reader')
-          blob = hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest()
-          entry = subprocess.run(['git', '-C', str(root), 'ls-tree', sys.argv[2], '--', relative], capture_output=True, timeout=10)
-          if entry.returncode != 0 or entry.stderr != b'' or entry.stdout != ('100644 blob ' + blob + '\t' + relative + '\n').encode():
-              raise SystemExit('Status reader is not tracked exactly by the actual source commit')
-          sys.argv = [str(path), *sys.argv[3:]]
-          exec(compile(raw, str(path), 'exec'), {'__name__': '__main__', '__file__': str(path)})
-          HOST_OBSERVER_BINDING
-          }
-          runtime_common_source_root="$(pwd -P)"
-          runtime_common_source_commit="$(git rev-parse HEAD)"
-          runtime_common_source_tree="$(git rev-parse 'HEAD^{tree}')"
-          runtime_common_cache="${RUNNER_TOOL_CACHE:?}/Python/3.14.9/arm64"
-          runtime_common_python="$runtime_common_cache/bin/python3.14"
-          if [[ ! -f "${runtime_common_cache}.complete" || ! -x "$runtime_common_python" ]]; then
-            printf 'Required completed CPython3.14.9 arm64 cache is unavailable.\n' >&2
-            exit 1
-          fi
-          runtime_common_helper=Build/runtime_environment.py
-          runtime_common_args=(--mode canonical --owner server
-            --source-root "$runtime_common_source_root" --source-commit "$runtime_common_source_commit" --source-tree "$runtime_common_source_tree")
-          runtime_common_args+=(--control-root "$runtime_common_source_root" --control-commit "$GITHUB_SHA" --control-tree "$runtime_common_source_tree")
-          runtime_common_invoke() {
-            "$runtime_common_python" "$runtime_common_helper" "$@" "${runtime_common_args[@]}"
-          }
-          # Capture real process status even under the original set -e discipline.
-          if runtime_common_invoke prepare; then
-            runtime_common_prepare_status=0
-          else
-            runtime_common_prepare_status=$?
-          fi
-          if runtime_common_invoke record-prepare-exit --actual-status "$runtime_common_prepare_status"; then
-            runtime_common_record_status=0
-          else
-            runtime_common_record_status=$?
-          fi
-          if [ "$runtime_common_prepare_status" -ne 0 ]; then exit "$runtime_common_prepare_status"; fi
-          if [ "$runtime_common_record_status" -ne 0 ]; then exit "$runtime_common_record_status"; fi
-          runtime_common_invoke before --consumer server-ui
-          runtime_observer_bind before server server-ui "$runtime_common_source_root" "$runtime_common_source_commit" "$runtime_common_source_tree"
-          runtime_observer_output="$runtime_common_source_root/artifacts/server-control-ui-audit/runtime-preparation/consumers/server-ui/host-observation"
-          if "$runtime_common_python" -B "$runtime_common_source_root/Build/observe_host_during_command.py" --output "$runtime_observer_output" -- python3 Tests/ServerControl/ui_audit.py; then
-            runtime_observer_actual_status=0
-          else
-            runtime_observer_actual_status=$?
-          fi
-          runtime_common_original_status=
-          if runtime_common_original_status="$(runtime_observer_bind after server server-ui "$runtime_common_source_root" "$runtime_common_source_commit" "$runtime_common_source_tree" "$runtime_observer_actual_status")"; then
-            runtime_observer_binding_status=0
-          else
-            runtime_observer_binding_status=$?
-          fi
-          if [[ "$runtime_common_original_status" =~ ^(0|[1-9][0-9]{0,2})$ ]] && [ "$runtime_common_original_status" -le 255 ]; then
-            if runtime_common_invoke after --consumer server-ui --actual-status "$runtime_common_original_status"; then
-              runtime_common_after_status=0
-            else
-              runtime_common_after_status=$?
-            fi
-          else
-            printf 'No trustworthy original exit status; no original-status after binding is claimed.\n' >&2
-            if [ "$runtime_observer_actual_status" -ne 0 ]; then exit "$runtime_observer_actual_status"; fi
-            exit 1
-          fi
-          if [ "$runtime_common_original_status" -ne 0 ]; then exit "$runtime_common_original_status"; fi
-          if [ "$runtime_observer_actual_status" -ne 0 ]; then exit "$runtime_observer_actual_status"; fi
-          if [ "$runtime_observer_binding_status" -ne 0 ]; then exit "$runtime_observer_binding_status"; fi
-          if [ "$runtime_common_after_status" -ne 0 ]; then exit "$runtime_common_after_status"; fi
-      - name: Record exact tested source
-        if: ${{ always() && steps.build.outputs.artifact_path != '' }}
-        run: python3 Build/record_evidence.py
+      - run: bash Build/build.sh checks
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: ${{ always() && steps.build.outputs.artifact_path != '' }}
+        if: always()
         with:
-          name: Socks5-${{ steps.build.outputs.composition }}-${{ runner.os }}
-          path: ${{ steps.build.outputs.artifact_path }}
-          retention-days: 30
+          name: checks-${{ matrix.os }}
+          path: artifacts/
+
+  product:
+    runs-on: xcode-27
+    timeout-minutes: 35
+    outputs:
+      ui: ${{ steps.ui.outputs.names }}
+    steps:
+      - *checkout
+      - run: bash Build/build.sh product
+      - name: Keep the framework and the archived app with their permissions
+        run: tar -czf product.tar.gz .build/*/HevSocks5Server.xcframework .build/*/Socks5.xcarchive .build/*/source.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: ${{ always() && steps.ui.outcome != '' && steps.ui.outcome != 'skipped' }}
         with:
-          name: Feature-UI-${{ runner.os }}
-          path: artifacts/server-control-ui-audit/
-          retention-days: 30
+          name: product
+          path: product.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: product-logs
+          path: artifacts/
+      - id: ui
+        run: echo "names=$(python3 Build/ui_tests.py --list)" >> "$GITHUB_OUTPUT"
+
+  ui:
+    needs: product
+    if: needs.product.outputs.ui != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(needs.product.outputs.ui) }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - &product
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: product
+      - run: tar -xzf product.tar.gz && rm product.tar.gz
+      - run: python3 Build/ui_tests.py "${{ matrix.name }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ui-${{ matrix.name }}
+          path: |
+            artifacts/
+            !artifacts/**/UI.xcresult/**
+
+  ipa:
+    needs: [checks, product, ui]
+    if: inputs.ipa && !failure() && !cancelled()
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *product
+      - run: tar -xzf product.tar.gz && rm product.tar.gz
+      - run: bash Build/build.sh ipa
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Socks5-unsigned
+          path: artifacts/
