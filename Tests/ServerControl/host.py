@@ -1,6 +1,7 @@
 """Programs that run the app's own sources on this computer, and SOCKS5 clients for their server."""
 import json
 from pathlib import Path
+import re
 import select
 import shutil
 import socket
@@ -22,7 +23,8 @@ def libraries(core):
 def swift(folder, program, app, tests, core=None):
     """Compile app sources with test sources, and link the engine unless the tests stand in for it.
 
-    Linux has no SwiftUI. UIHost.swift supplies the types that the app sources take from it.
+    Linux has no SwiftUI. UIHost.swift supplies the types that the app sources take from it;
+    a branch that uses more of Apple's frameworks passes a file with the rest among its tests.
     """
     copies = folder / (program + '-sources')
     copies.mkdir(parents=True)
@@ -32,7 +34,8 @@ def swift(folder, program, app, tests, core=None):
         if core is None:
             code = code.replace('import HevSocks5Server\n', '')
         if LINUX:
-            code = code.replace('import SwiftUI\n', 'import Foundation\n').replace('@main\n', '').partition('#Preview')[0]
+            code = re.sub(r'^import (?!Darwin|Foundation|Glibc|HevSocks5Server)\w+$', 'import Foundation', code, flags=re.M)
+            code = code.replace('@main\n', '').partition('#Preview')[0]
         sources.append(copies / Path(name).name)
         sources[-1].write_text(code)
     if LINUX:

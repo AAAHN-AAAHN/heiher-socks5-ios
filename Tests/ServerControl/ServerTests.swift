@@ -156,19 +156,14 @@ import Combine
         settings.authUsername = "first"
         settings.authPassword = "secret"
         var firstID: UUID?
-        let onChange = {
+        let observation = server.objectWillChange.sink { _ in
             guard firstID == nil, let run = server.run else { return }
             precondition(server.isRunning && server.status == "Running" && run.settings == settings)
             firstID = run.id
             server.apply(settings, running: false)
             precondition(server.run == nil && server.status == "Stopping")
         }
-#if canImport(Combine)
-        let observation = server.objectWillChange.sink { _ in onChange() }
         defer { observation.cancel() }
-#else
-        server.objectWillChange.receivers.append(onChange)
-#endif
         server.apply(settings, running: true, start: true)
         precondition(firstID != nil && server.run == nil)
         await waitUntil { !server.isRunning }

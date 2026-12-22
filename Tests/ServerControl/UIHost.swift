@@ -7,10 +7,21 @@ import Foundation
 
 // MARK: Observation and state
 
+final class AnyCancellable {
+    private var action: (() -> Void)?
+    init(_ action: @escaping () -> Void) { self.action = action }
+    func cancel() { action?(); action = nil }
+    deinit { action?() }
+}
 final class ObservableObjectPublisher {
-    var receivers: [() -> Void] = []
-    fileprivate var updatesWindow = false
-    func send() { for receive in receivers { receive() } }
+    private var receivers: [(id: UUID, receive: (()) -> Void)] = []
+    fileprivate var window: AnyCancellable?
+    func send() { for receiver in receivers { receiver.receive(()) } }
+    func sink(receiveValue: @escaping (()) -> Void) -> AnyCancellable {
+        let id = UUID()
+        receivers.append((id, receiveValue))
+        return AnyCancellable { [weak self] in self?.receivers.removeAll { $0.id == id } }
+    }
 }
 protocol ObservableObject: AnyObject { var objectWillChange: ObservableObjectPublisher { get } }
 
@@ -79,10 +90,13 @@ extension Never: View { var body: Never { return fatalError() } }
     var body: Never { return fatalError() }
 }
 
+/// A hidden node keeps its state and effects, like the content of a tab that is not selected.
 struct Node {
     let path: String, element: Any?
-    var children: [Node], disabled = false
-    @MainActor var texts: [String] { [(element as? TextElement)?.text].compactMap { $0 } + children.flatMap(\.texts) }
+    var children: [Node], disabled = false, hidden = false
+    @MainActor var texts: [String] {
+        hidden ? [] : [(element as? TextElement)?.text].compactMap { $0 } + children.flatMap(\.texts)
+    }
 }
 struct TextElement { let text: String }
 struct FieldElement { let text: Binding<String> }
@@ -203,9 +217,8 @@ struct WindowGroup: Scene {
 
     static func observe(_ object: some ObservableObject) {
         let publisher = object.objectWillChange
-        guard !publisher.updatesWindow else { return }
-        publisher.updatesWindow = true
-        publisher.receivers.append { MainActor.assumeIsolated { AppWindow.current?.invalidate() } }
+        guard publisher.window == nil else { return }
+        publisher.window = publisher.sink { MainActor.assumeIsolated { AppWindow.current?.invalidate() } }
     }
 
     func invalidate() {
@@ -221,15 +234,18 @@ struct WindowGroup: Scene {
         AppWindow.connect(process.app, "app", process.storage)
         tree = (process.app.body as! WindowGroup).content().node("")
         var found: [(String, any Effect)] = []
-        visit { node, _ in if let effect = node.element as? any Effect { found.append((node.path, effect)) } }
+        visit(hidden: true) { node, _ in
+            if let effect = node.element as? any Effect { found.append((node.path, effect)) }
+        }
         let previous = effects
         effects = Dictionary(uniqueKeysWithValues: found)
         for (path, effect) in previous where effects[path] == nil { effect.end() }
         for (path, effect) in found { effect.run(after: previous[path]) }
     }
 
-    func visit(_ body: (Node, _ enabled: Bool) -> Void) {
+    func visit(hidden: Bool = false, _ body: (Node, _ enabled: Bool) -> Void) {
         func walk(_ node: Node, _ enabled: Bool) {
+            guard hidden || !node.hidden else { return }
             let enabled = enabled && !node.disabled
             body(node, enabled)
             for child in node.children { walk(child, enabled) }

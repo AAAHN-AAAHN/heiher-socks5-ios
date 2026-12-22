@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from host import HERE, LINUX, swift
+from host import HERE, LINUX, ROOT, swift
 
 SETTINGS = ['Server/ServerSettings.swift']
 CONTROLLER = SETTINGS + ['Server/ServerController.swift']
@@ -21,7 +21,9 @@ def main():
         run(folder, 'configuration', SETTINGS, 'ConfigurationTests.swift')
         run(folder, 'controller', CONTROLLER, 'ServerMocks.swift', 'ServerTests.swift')
         run(folder, 'transitions', CONTROLLER, 'TransitionBoundary.swift', 'TransitionMatrix.swift')
-        if LINUX:
+        if (ROOT / 'Socks5/Settings').exists():
+            print('NOT RUN: the app root with saved settings has tests of its own')
+        elif LINUX:
             run(folder, 'root', APP, 'ServerMocks.swift', 'RootTests.swift')
         else:
             print('NOT RUN: the app root needs UIHost, which stands in for SwiftUI on Linux only')
