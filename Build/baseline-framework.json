@@ -1,37 +1,29 @@
 {
-  "build": {
-    "built_at_utc": "2026-11-12T14:41:19.348699+00:00",
-    "command": "bash build-apple.sh",
-    "framework_archive_sha256": "449468c63e3e9f71f527f54f937672d915d8e06abead4100cf40a2993d98a3a6",
-    "iphoneos_sdk": "27.1",
-    "maintenance_commit": "16dfd4c53ef800492ad3b3eb9efb2e2a35c0acce",
-    "patches": [],
-    "workflow_run": "43239408921",
-    "xcode": "Xcode 27.1\nBuild version 27A9275"
-  },
   "files": {
-    "Info.plist": "73b2ced9337330ca8a54f135016e0c54642280f13c05b5c65b5c6d7d010b8661",
+    "Info.plist": "aa13e23601d9df7f992b87da9f65e3222a720b48e6bb8fdca7cc1de7403f9fb4",
     "ios-arm64/Headers/hev-main.h": "5945613b7debba5217148aaa6db6eae589e1bd30b81564b10d9534bb323bf453",
     "ios-arm64/Headers/module.modulemap": "7c0cb52819fbd2b4be3d45e35fd8f81430225adb3d1f898ebc9ed820ac2b07ba",
-    "ios-arm64/libhev-socks5-server.a": "bc63c4f8b98e7079cb561a80b3b418c76004f68bd10fd5c246d1c9de5888f423",
+    "ios-arm64/libhev-socks5-server.a": "7899d68816a32f74ab6443ce0dbad8613ccde90d7cc1ebc2cfc3d9a696bf73e2",
     "ios-arm64_x86_64-simulator/Headers/hev-main.h": "5945613b7debba5217148aaa6db6eae589e1bd30b81564b10d9534bb323bf453",
     "ios-arm64_x86_64-simulator/Headers/module.modulemap": "7c0cb52819fbd2b4be3d45e35fd8f81430225adb3d1f898ebc9ed820ac2b07ba",
-    "ios-arm64_x86_64-simulator/libhev-socks5-server.a": "2065a1b52ecfac189ea49ea36cca7973492a9721e53b08b62da306e69bdf2f32",
+    "ios-arm64_x86_64-simulator/libhev-socks5-server.a": "9b95dc87db81423f1c410d106fa983fb3d519106a89437dfe142f3e2a65eb7fd",
     "macos-arm64_x86_64/Headers/hev-main.h": "5945613b7debba5217148aaa6db6eae589e1bd30b81564b10d9534bb323bf453",
     "macos-arm64_x86_64/Headers/module.modulemap": "7c0cb52819fbd2b4be3d45e35fd8f81430225adb3d1f898ebc9ed820ac2b07ba",
-    "macos-arm64_x86_64/libhev-socks5-server.a": "989d0a28c5139cf424fc50db138dbfd3fe34ffcec3792865161325bc2b4c33f7",
+    "macos-arm64_x86_64/libhev-socks5-server.a": "845b8b8f375fccea8975241bd6d463c58f58c495e3a9b538b360949ff56cc93a",
     "tvos-arm64/Headers/hev-main.h": "5945613b7debba5217148aaa6db6eae589e1bd30b81564b10d9534bb323bf453",
     "tvos-arm64/Headers/module.modulemap": "7c0cb52819fbd2b4be3d45e35fd8f81430225adb3d1f898ebc9ed820ac2b07ba",
-    "tvos-arm64/libhev-socks5-server.a": "b1c8956b4051ad42ace4c02f716a5c4208b39e5b4509510bc0d711e4cf6d3f83",
+    "tvos-arm64/libhev-socks5-server.a": "6cfdf80e0d0a5c348515c1283fa43f596f8cc35f0bb899258d52adc62b07371a",
     "tvos-arm64_x86_64-simulator/Headers/hev-main.h": "5945613b7debba5217148aaa6db6eae589e1bd30b81564b10d9534bb323bf453",
     "tvos-arm64_x86_64-simulator/Headers/module.modulemap": "7c0cb52819fbd2b4be3d45e35fd8f81430225adb3d1f898ebc9ed820ac2b07ba",
-    "tvos-arm64_x86_64-simulator/libhev-socks5-server.a": "669816ee87d567a3474fd2c171dfb233548a9393a37f9cd6f31d6812cf820226"
+    "tvos-arm64_x86_64-simulator/libhev-socks5-server.a": "a3d81ef1282aab270cc96b77297eb9d3777a9dd2e055975ff4106c2ece64ddf6"
   },
+  "sdk": "iphoneos27.1",
+  "source": "4d78b69ee44707201aa368b90a089db48c9fd61b",
   "sources": {
-    ".": "d23aaad702eb532ddb7c03be4598ed6f79cb79c1",
-    "src/core": "b43fa857fb39c854da01d13bc55eded66b4f4a3b",
-    "third-part/hev-task-system": "ded55c412b3951bc7decb5cb3b9135701e762998",
+    ".": "622cca8a8212dd233594a4c2fe1cb9bde65ca51a",
+    "src/core": "1dae4ed20cf52e90bcfb6d293126f85002556be2",
+    "third-part/hev-task-system": "9d9ecaeda89b063111def23cce37c4737a5c177d",
     "third-part/yaml": "0c82efd10dc67b9e7f159d2c7f5d1dc3c1b5bc11"
   },
-  "upstream_app": "180012e8b9dbaa2002a68ebd2c75bccebcfb789c"
+  "xcode": "27A9275"
 }

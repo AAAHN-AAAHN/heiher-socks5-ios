@@ -1,23 +1,25 @@
-diff --git a/src/hev-socks5-session.c b/src/hev-socks5-session.c
-index 87625081c7e7c1ff805390907ab1cff7edecfe06..6454eba2f026324c972e11138e2143b86bf933ce 100644
---- a/src/hev-socks5-session.c
-+++ b/src/hev-socks5-session.c
-@@ -172,11 +172,13 @@ hev_socks5_session_udp_bind (HevSocks5Server *self, int sock,
-         dst = &addr;
+diff --git a/src/hev-socks5-server.c b/src/hev-socks5-server.c
+index 5ea9442c1af05facc0d673686095cac1e710c7ba..2a6ea1f05a4ba78ff6b258d4ca2ccf0737f129e1 100644
+--- a/src/hev-socks5-server.c
++++ b/src/hev-socks5-server.c
+@@ -525,12 +525,14 @@ hev_socks5_server_udp_bind (HevSocks5Server *self, int sock,
+         return -1;
      }
  
--    res = hev_task_io_socket_connect (sock, (struct sockaddr *)dst,
+-    res = hev_task_io_socket_connect (sock, (struct sockaddr *)client,
 -                                      sizeof (struct sockaddr_in6),
--                                      hev_task_io_nowait, NULL);
--    if (res < 0)
+-                                      task_io_yielder, self);
+-    if (res < 0) {
+-        LOG_W ("%p socks5 server socket connect", self);
 -        return -1;
-+    if (dst->sin6_port != 0) {
-+        res = hev_task_io_socket_connect (sock, (struct sockaddr *)dst,
++    if (client->sin6_port != 0) {
++        res = hev_task_io_socket_connect (sock, (struct sockaddr *)client,
 +                                          sizeof (struct sockaddr_in6),
-+                                          hev_task_io_nowait, NULL);
-+        if (res < 0)
++                                          task_io_yielder, self);
++        if (res < 0) {
++            LOG_W ("%p socks5 server socket connect", self);
 +            return -1;
-+    }
++        }
+     }
  
-     HEV_SOCKS5 (self)->udp_associated = !!dst->sin6_port;
- 
+     hev_socks5_server_udp_drain (sock);

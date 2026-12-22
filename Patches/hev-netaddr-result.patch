@@ -1,18 +1,12 @@
 diff --git a/src/misc/hev-misc.c b/src/misc/hev-misc.c
-index f5092d3ede6b90ec74015a6e5fe4b7edf2985e5f..cba09041874855e5208d1b58aa554ef13e8acdf0 100644
+index 7b72fdf9cbdd7b7c394cdaf08dd99db1065dc6e1..1d81c0114777d5f6d62fec3093522d2b4fa901ea 100644
 --- a/src/misc/hev-misc.c
 +++ b/src/misc/hev-misc.c
-@@ -45,8 +45,12 @@ hev_netaddr_resolve (struct sockaddr_in6 *daddr, const char *addr,
-     hints.ai_socktype = SOCK_STREAM;
+@@ -46,7 +46,7 @@ hev_netaddr_resolve (struct sockaddr_in6 *daddr, const char *addr,
      hints.ai_flags = AI_PASSIVE;
  
--    res = hev_task_dns_getaddrinfo (addr, port, &hints, &result);
+     res = hev_task_dns_getaddrinfo (addr, port, &hints, &result);
 -    if (res < 0)
-+    /* Serial startup has no task to suspend while the resolver is pending. */
-+    if (hev_task_self ())
-+        res = hev_task_dns_getaddrinfo (addr, port, &hints, &result);
-+    else
-+        res = getaddrinfo (addr, port, &hints, &result);
 +    if (res != 0)
          return -1;
  
