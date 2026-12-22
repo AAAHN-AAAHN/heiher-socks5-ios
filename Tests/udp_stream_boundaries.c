@@ -300,12 +300,13 @@ receive (int atype, size_t len, size_t cut, int before, int managed)
     res = hev_socks5_udp_recvmmsg_buf (self, msg, before + 1, 1,
                                        managed ? &buffer : NULL);
     assert (consumed == available);
+    /* A pause only counts as silence between two frames. */
     if (cut == total)
         assert (res == before + 1);
-    else if (cut < 5 && before)
-        assert (res == 1);
+    else if (cut)
+        assert (res == -1 && errno == EPIPE);
     else
-        assert (res <= 0);
+        assert (res == (before ? 1 : end_result));
     if (res > 0 && before)
         assert (msg[0].len == 6 && !memcmp (msg[0].buf, "before", 6));
     if (cut == total) {

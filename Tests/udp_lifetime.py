@@ -5,8 +5,8 @@ import socket
 import sys
 import time
 
-from udp_client import (PLAIN, QUIET, Server, accepted, arrival, datagram, encode, ended, exact, expect, frame,
-                        framed_answer, pattern, roundtrip)
+from udp_client import (LIMIT, PLAIN, QUIET, Server, accepted, arrival, datagram, encode, ended, exact, expect,
+                        extra, frame, framed_answer, pattern, roundtrip)
 
 HOST = '127.0.0.1'
 UDP, FRAMES = 3, 5  # The commands UDP ASSOCIATE and UDP in TCP.
@@ -81,6 +81,29 @@ def finished_client(server):
         for payload in payloads:
             framed_answer(control, destination, payload)
         between(ended(control, 5), 1.8, 4)
+
+
+def unfinished_frame(server):
+    """A client that stops inside a frame for too long only gets answers from then on. More bytes are no new frame."""
+    with datagram(HOST) as destination, contextlib.ExitStack() as stack:
+        data = frame(encode(*destination.getsockname()), b'request')
+        controls = []
+        for size in (1, 5):  # The first byte, and the part with both lengths.
+            control = stack.enter_context(socket.create_connection((HOST, server.port), 5))
+            accepted(control, FRAMES, encode('0.0.0.0', 0))
+            control.sendall(data)
+            _, relay = arrival(destination, 'The request')
+            control.sendall(data[:size])
+            controls.append((control, relay))
+        time.sleep(QUIET)  # The server waits for the rest of the frames now.
+        for control, relay in controls:
+            destination.sendto(b'answer', relay)
+        for control, _ in controls:
+            framed_answer(control, destination, b'answer')
+            control.sendall(data)
+        assert not extra(destination), 'Bytes behind an unfinished frame were taken for a new one'
+        for control, _ in controls:
+            assert ended(control, LIMIT) is not None, 'The association does not end'
 
 
 def closed(sock, attempts):
@@ -176,7 +199,9 @@ def tests(binary, out):
                 yield (f'last datagram {names[command]} {"running" if used else "new"} {size}',
                        lambda arguments=(command, used, size): with_server(last_datagram, *arguments))
         yield f'closed control {names[command]}', lambda command=command: with_server(closed_control, command)
-    yield 'finished client', lambda: with_server(finished_client, udp_read_write_timeout=2000, udp_new_timeout=2000)
+    for action in finished_client, unfinished_frame:
+        yield action.__name__.replace('_', ' '), lambda action=action: with_server(
+            action, udp_read_write_timeout=2000, udp_new_timeout=2000)
     yield 'bind failure', lambda: with_server(bind_failure, main={'bind-address-v4': '192.0.2.1'})
     yield 'unanswered CONNECT', lambda: with_server(unanswered_connect, connect_timeout=1000)
     yield 'default lifetime', minute.result
