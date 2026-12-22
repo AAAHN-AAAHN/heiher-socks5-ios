@@ -70,6 +70,7 @@ private extension TrafficStatisticsSampler {
         testOrder()
         testManyAddresses()
         testRejectedReadings()
+        testAddressesDuringAReading()
         testVisits()
         testNewServerRuns()
         testDelay()
@@ -139,11 +140,54 @@ private extension TrafficStatisticsSampler {
             check(Native.reads == read, "no other reading at once")
         }
         Native.rejected = nil
-        Native.beforeCopy = { Native.rows.insert(row(2, "b", order: 2, received: 5), at: 0) }
         screen.sample()
-        check(screen.isOutdated && screen.addresses == ["a"], "not some of the rows")
+        check(!screen.isOutdated && screen.volumes == [[20, 0]] && screen.total.received == 20, "all values")
+    }
+
+    /// Addresses that appear during a reading do not disturb it and follow at the next one in their order, also
+    /// if the first reading found only some of them. If they leave no room, only values that are there change.
+    private static func testAddressesDuringAReading() {
+        Native.rows = [row(0), row(1, "a", order: 1, received: 10)]
+        var screen = TrafficStatisticsSampler()
         screen.sample()
-        check(!screen.isOutdated && screen.volumes == [[20, 0], [5, 0]] && screen.total.received == 25, "all rows")
+        Native.rows[1].received = 20
+        Native.beforeCopy = { Native.rows.insert(row(3, "c", order: 3, received: 5), at: 0) }
+        screen.sample()
+        check(!screen.isOutdated && screen.volumes == [[20, 0]] && screen.total.received == 20, "values at once")
+        Native.rows.append(row(2, "b", order: 2, received: 7))
+        screen.sample()
+        check(!screen.isOutdated && screen.volumes == [[20, 0], [7, 0], [5, 0]], "b before c")
+        check(screen.total.received == 32, "their bytes")
+
+        func new(_ count: UInt64) -> [HevSocks5EndpointStats] {
+            let known = UInt64(Native.rows.count)
+            return (known..<known + count).map { row($0, "\($0)", order: $0, sent: 1) }
+        }
+        for resuming in [false, true] {
+            // The row of c is the first one and has room. That of b is the last one, behind the new ones.
+            let last = screen, more = new(5000)
+            Native.rows[0].received += 100
+            Native.rows[Native.rows.count - 1].received += 100
+            Native.beforeCopy = { Native.rows.insert(contentsOf: more.reversed(), at: 1) }
+            ProcessInfo.processInfo.systemUptime += 0.5
+            screen.sample(resuming: resuming)
+            check(screen.isOutdated && screen.addresses == last.addresses, "no new address without the others")
+            check(screen.total.received == last.total.received + 200, "Total at once")
+            check(screen.volumes[2][0] == last.volumes[2][0] + 100, "c at once")
+            check(screen.speeds[3] == (resuming ? 0 : 200), "speed of c")
+            check(screen.volumes[1] == last.volumes[1], "last value of b")
+            ProcessInfo.processInfo.systemUptime += 0.5
+            screen.sample()
+            check(!screen.isOutdated && screen.addresses == last.addresses + more.map { "\($0.id)" }, "in their order")
+            check(screen.volumes[1][0] == last.volumes[1][0] + 100, "new value of b")
+            check(screen.speeds[2] == (resuming ? 0 : 100), "speed of b since its last value")
+        }
+
+        // A longer reading has room for more of them.
+        let more = new(2000)
+        Native.beforeCopy = { Native.rows += more }
+        screen.sample()
+        check(!screen.isOutdated, "room for 2,000")
     }
 
     /// Another visit shows the last values until its first reading and measures speeds from then on.
@@ -249,20 +293,19 @@ private extension TrafficStatisticsSampler {
         // Between two boundaries, where a fixed pause would always stay.
         let phase = now().truncatingRemainder(dividingBy: 0.5)
         try? await Task.sleep(for: .seconds(0.75 - phase))
-        let begin = now()
         let task = start()
+        // The main actor runs this next, before anything that the task waits for.
+        await Task { @MainActor in check(log.starts.count == 1, "immediate") }.value
         while log.starts.count < 6 { try? await Task.sleep(for: .milliseconds(5)) }
         task.cancel()
-        await task.value
         let count = log.starts.count
-        try? await Task.sleep(for: .milliseconds(700))
+        await task.value
         check(log.starts.count == count, "nothing after a cancellation")
         check(log.resuming == [true] + Array(repeating: false, count: count - 1), "one first reading")
-        check(log.starts[0] - begin < 0.2, "immediate")
         let delays = zip(log.starts.dropFirst(), log.ends).map { start, end in
             start - ((end * 2).rounded(.down) + 1) / 2
         }
         check(delays.allSatisfy { $0 > -0.001 }, "not before the next boundary: \(delays)")
-        check(delays.min()! < 0.1, "at a boundary: \(delays)")
+        check(delays.min()! < 0.2, "at a boundary, a fixed pause is 0.25 s late or more: \(delays)")
     }
 }

@@ -25,6 +25,9 @@ struct TrafficStatistics {
         sampledAt = time
     }
 
+    /// The next sample is the new base of the speeds. The values stay until then.
+    mutating func resetSpeedBase() { sampledAt = nil }
+
     static func capacity(_ bytes: Double) -> String {
         scaled(bytes, units: ["KB", "MB", "GB", "TB", "PB"])
     }
@@ -63,6 +66,8 @@ struct EndpointTrafficStatistics {
         entries.filter { $0.id != 0 || $0.traffic.received != 0 || $0.traffic.sent != 0 }
     }
 
+    func contains(id: UInt64) -> Bool { positions[id] != nil }
+
     mutating func sample(id: UInt64, address: @autoclosure () -> String, received: UInt64,
                          sent: UInt64, at time: TimeInterval) {
         let position = positions[id, default: entries.count]
@@ -71,5 +76,9 @@ struct EndpointTrafficStatistics {
             entries.append(Entry(id: id, address: address()))
         }
         entries[position].traffic.sample(received: received, sent: sent, at: time)
+    }
+
+    mutating func resetSpeedBase() {
+        for position in entries.indices { entries[position].traffic.resetSpeedBase() }
     }
 }
