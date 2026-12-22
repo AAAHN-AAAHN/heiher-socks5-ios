@@ -19,7 +19,7 @@ import Combine
         try await failedLoad()
         try await leftoverCopy()
         try await observers()
-        try await serviceChoices()
+        try await startAndStop()
         try await failedRollback()
         try await coordination()
         try await sequence()
@@ -520,31 +520,26 @@ import Combine
         print("PASS: observers see complete states, and their own choices stay")
     }
 
-    static func serviceChoices() async throws {
+    static func startAndStop() async throws {
         let fixture = try Fixture(example()), store = await fixture.loaded()
-        func services() -> [SettingsStore.Change] { [store.audioChange, store.locationChange, store.serverRunningChange] }
         let loaded = store.change
-        check(loaded.origin == .load && services() == [loaded, loaded, loaded])
+        check(loaded.origin == .load && store.serverRunningChange == loaded)
         store.set(\.selectedTab, .settings)
         store.set(\.server.listenPort, "45678")
-        store.set(\.background.periodicUDPEcho.enabled, false)
-        check(services() == [loaded, loaded, loaded], "An unrelated edit counts as a choice for a service")
         store.set(\.background.silentAudio, false)
-        let off = store.audioChange
-        store.set(\.background.silentAudio, false)
-        check(store.audioChange != off && store.audioChange == store.change && store.audioChange.origin == .user)
+        check(store.serverRunningChange == loaded, "An edit of another field counts as Start or Stop")
         store.set(\.serverRunning, false)
-        check(store.serverRunningChange == store.change && store.locationChange == loaded && store.audioChange != store.change)
-        store.set(\.background, store.value.background)
-        check(services() == [store.change, store.change, store.serverRunningChange] && store.serverRunningChange != store.change)
+        let stop = store.serverRunningChange
+        check(stop == store.change && stop.origin == .user)
+        store.set(\.serverRunning, false)
+        check(store.serverRunningChange != stop && store.serverRunningChange == store.change)
         try await store.importFile(fixture.document(example(1)))
-        check(store.change.origin == .imported)
-        check(services() == [store.change, store.change, store.change])
-        let imported = store.change
+        let imported = store.serverRunningChange
+        check(imported == store.change && imported.origin == .imported)
         try await store.importFile(fixture.document(example(1)))
-        check(store.change != imported, "A second import of the same file is not a new request")
+        check(store.serverRunningChange != imported, "A second import of the same file is not a new request")
         try fixture.end()
-        print("PASS: each service sees its own latest choice, and whether it was made, loaded or imported")
+        print("PASS: the store knows the latest Start or Stop, and whether it was made, loaded or imported")
     }
 
     /// The import is on the disk. Its write fails after that, or a newer choice supersedes it, and

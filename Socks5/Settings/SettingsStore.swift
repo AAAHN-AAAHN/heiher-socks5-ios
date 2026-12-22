@@ -23,10 +23,7 @@ final class SettingsStore: @MainActor ObservableObject {
     private(set) var loadState = LoadState.loading
     private(set) var savePending = false
     private(set) var change = Change(revision: 0, origin: .load)
-    // Reuse accepted Change identities for direct service intents. A
-    // synchronous callback may edit an unrelated field without superseding Off.
-    private(set) var audioChange = Change(revision: 0, origin: .load)
-    private(set) var locationChange = Change(revision: 0, origin: .load)
+    /// The latest Start/Stop choice. An edit of another field does not replace it.
     private(set) var serverRunningChange = Change(revision: 0, origin: .load)
     var isImporting: Bool { pendingImport != nil || activeImport != nil }
     /// Why the values shown cannot be edited yet.
@@ -103,20 +100,16 @@ final class SettingsStore: @MainActor ObservableObject {
         let load: LoadState
         let pending: Bool
         let change: Change
-        let audio: Change
-        let location: Change
         let serverRunning: Change
         let importing: Bool
     }
     private var lastPublished = ViewState(value: AppSettings(), error: nil, load: .loading,
         pending: false, change: Change(revision: 0, origin: .load),
-        audio: Change(revision: 0, origin: .load), location: Change(revision: 0, origin: .load),
         serverRunning: Change(revision: 0, origin: .load), importing: false)
 
     private func publishChanges() {
         let next = ViewState(value: value, error: errorMessage, load: loadState,
-            pending: savePending, change: change, audio: audioChange, location: locationChange,
-            serverRunning: serverRunningChange, importing: isImporting)
+            pending: savePending, change: change, serverRunning: serverRunningChange, importing: isImporting)
         guard next != lastPublished else { return }
         lastPublished = next
         objectWillChange.send()
@@ -145,7 +138,7 @@ final class SettingsStore: @MainActor ObservableObject {
         value = next
         revision += 1
         change = Change(revision: revision, origin: .user)
-        markIntent(path)
+        if path == \AppSettings.serverRunning { serverRunningChange = change }
         if loadState == .ready {
             // Coalesce into the running snapshot too. A repeated choice/flush must
             // not enqueue a duplicate write; returning to an older durable value
@@ -184,13 +177,6 @@ final class SettingsStore: @MainActor ObservableObject {
         }
     }
 
-    private func markIntent(_ path: PartialKeyPath<AppSettings>) {
-        let whole = path == \AppSettings.self
-        let background = whole || path == \AppSettings.background
-        if background || path == \AppSettings.background.silentAudio { audioChange = change }
-        if background || path == \AppSettings.background.continuousLocation { locationChange = change }
-        if whole || path == \AppSettings.serverRunning { serverRunningChange = change }
-    }
     private func supersedeImports() {
         activeImport?.cancellation.cancel()
         if let old = pendingImport {
@@ -234,7 +220,7 @@ final class SettingsStore: @MainActor ObservableObject {
                     value = next
                     revision += 1
                     change = Change(revision: revision, origin: .load)
-                    markIntent(\AppSettings.self)
+                    serverRunningChange = change
                     storageFailure = nil
                     errorMessage = nil
                     loadState = .ready
@@ -338,7 +324,7 @@ final class SettingsStore: @MainActor ObservableObject {
                 value = next
                 revision += 1
                 change = Change(revision: revision, origin: .imported)
-                markIntent(\AppSettings.self)
+                serverRunningChange = change
                 loadState = .ready
             }
             let target = fileURL, legacy = legacy
