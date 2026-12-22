@@ -76,7 +76,8 @@ final class SettingsStore: @MainActor ObservableObject {
         var errorDescription: String? { message }
     }
 
-    private let io = DispatchQueue(label: "Socks5.settings.io", qos: .utility)
+    // The inputs and a restored Start wait for the first read.
+    private let io = DispatchQueue(label: "Socks5.settings.io", qos: .userInitiated)
     private let fileURL: URL
     private let storage: Storage
     private let legacy: Legacy
