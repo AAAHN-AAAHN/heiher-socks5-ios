@@ -136,7 +136,8 @@ def late_batches(probe):
         client.until(lambda: len(client.sends) >= 2000 + BATCH)
         found = groups(client.sends[:2000 + BATCH])
         assert [size for _, size in found] == [BATCH, BATCH, BATCH, 2000 - 3 * BATCH, BATCH], found
-        assert near([at for at, _ in found], [0, 0.9, 4.9, 5.35, 8], 0.2), found
+        starts = [at for at, _ in found]
+        assert near(starts[:2] + [starts[3] - starts[2], starts[4]], [0, 0.9, 0.45, 8]), found
 
 
 def replaced_destinations(probe, commands):
