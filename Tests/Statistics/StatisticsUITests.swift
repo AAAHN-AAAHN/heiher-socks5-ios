@@ -17,9 +17,13 @@ final class StatisticsUITests: XCTestCase {
         show("Statistics", in: app)
         for (name, orientation) in [("portrait", UIDeviceOrientation.portrait), ("landscape", .landscapeLeft)] {
             XCUIDevice.shared.orientation = orientation
-            XCTAssertEqual(titles(in: app), ["Total", "127.0.0.1", "::1"])
+            let form = app.collectionViews.firstMatch
+            XCTAssertTrue(waitUntil {
+                form.exists && (form.frame.width > form.frame.height) == (orientation == .landscapeLeft)
+            })
             checkTable("Total", in: app)
             capture("statistics-\(name)")
+            checkTitles(["Total", "127.0.0.1", "::1"], in: app)
             checkTable("127.0.0.1", in: app)
             checkTable("::1", in: app)
             capture("statistics-last-table-\(name)")
@@ -40,9 +44,12 @@ final class StatisticsUITests: XCTestCase {
         for title in ["Total", "127.0.0.1", "::1"] { checkTable(title, in: app) }
 
         XCUIDevice.shared.press(.home)
-        XCTAssertTrue(waitUntil(10) { app.state != .runningForeground })
+        // The state changes only while such a call runs the loop. Without audio the app is soon suspended.
+        XCTAssertTrue(waitUntil {
+            app.wait(for: .runningBackground, timeout: 1) || app.wait(for: .runningBackgroundSuspended, timeout: 1)
+        })
         app.activate()
-        XCTAssertTrue(app.navigationBars["Statistics"].waitForExistence(timeout: 10))
+        XCTAssertTrue(waitUntil { app.navigationBars["Statistics"].exists })
         XCTAssertFalse(text("No peer socket I/O recorded yet.", in: app).exists)
         for title in ["Total", "127.0.0.1", "::1"] { checkTable(title, in: app) }
         capture("statistics-after-return")
@@ -57,7 +64,7 @@ final class StatisticsUITests: XCTestCase {
         try relay(from: "127.0.0.1", sizes: [64])
         try relay(from: "::1", sizes: [64])
         checkTable("Total", in: app)
-        XCTAssertEqual(titles(in: app), ["Total", "127.0.0.1", "::1"])
+        checkTitles(["Total", "127.0.0.1", "::1"], in: app)
         stopServer(in: app)
         show("Statistics", in: app)
         checkTable("Total", in: app)
@@ -67,7 +74,8 @@ final class StatisticsUITests: XCTestCase {
         try relay(from: "::1", sizes: [64])
         try relay(from: "127.0.0.1", sizes: [64])
         checkTable("Total", in: app)
-        XCTAssertEqual(titles(in: app), ["Total", "::1", "127.0.0.1"], "The order of the new run")
+        // The order of the new run.
+        checkTitles(["Total", "::1", "127.0.0.1"], in: app)
         stopServer(in: app)
         app.terminate()
         app.launch()
@@ -81,7 +89,7 @@ final class StatisticsUITests: XCTestCase {
         let lines = ["In + Out: the sum of both directions before display rounding.", "Values use two decimal places."]
         for line in lines {
             reveal([text(line, in: app)], in: app)
-            XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", line)).count, 1)
+            XCTAssertEqual(texts(in: app).filter { $0.label == line }.count, 1)
         }
         capture("statistics-explanations")
     }
@@ -101,7 +109,7 @@ final class StatisticsUITests: XCTestCase {
         show("Server", in: app)
         let start = app.buttons["Start"], stop = app.buttons["Stop"]
         // An app that saves its settings enables neither button before it has read them.
-        XCTAssertTrue(waitUntil(10) { start.exists && (start.isEnabled || stop.isEnabled) })
+        XCTAssertTrue(waitUntil { start.isEnabled || stop.isEnabled })
         if stop.isEnabled { stopServer(in: app) }
         return app
     }
@@ -120,16 +128,21 @@ final class StatisticsUITests: XCTestCase {
     }
 
     @MainActor private func press(_ button: XCUIElement, in app: XCUIApplication) {
-        XCTAssertTrue(button.waitForExistence(timeout: 5))
-        for _ in 0..<6 where !button.isHittable { app.scrollViews.firstMatch.swipeUp() }
-        XCTAssertTrue(button.isHittable && button.isEnabled)
+        XCTAssertTrue(waitUntil {
+            if button.isHittable { return button.isEnabled }
+            scroll(in: app) { app.scrollViews.firstMatch.swipeUp() }
+            return false
+        })
         button.tap()
     }
 
+    /// Selects a tab and waits for its screen, because a tap returns before the app has handled it.
     @MainActor private func show(_ name: String, in app: XCUIApplication) {
         let tab = app.tabBars.buttons[name]
-        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        let screen = name == "Server" ? app.buttons["Start"] : app.navigationBars[name]
+        XCTAssertTrue(waitUntil { tab.exists })
         tab.tap()
+        XCTAssertTrue(waitUntil { screen.exists })
     }
 
     @MainActor private func capture(_ name: String) {
@@ -139,8 +152,9 @@ final class StatisticsUITests: XCTestCase {
         add(image)
     }
 
-    private func waitUntil(_ seconds: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(seconds)
+    /// On a busy machine a single query of the Simulator can take half a minute.
+    private func waitUntil(_ condition: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(90)
         repeat {
             if condition() { return true }
             Thread.sleep(forTimeInterval: 0.05)
@@ -154,43 +168,69 @@ final class StatisticsUITests: XCTestCase {
         app.staticTexts.matching(NSPredicate(format: "label == %@", label)).firstMatch
     }
 
-    @MainActor private func isVisible(_ element: XCUIElement) -> Bool { element.exists && element.isHittable }
+    /// All texts of the screen at one moment. Every property of an element is a query of its own.
+    @MainActor private func texts(in app: XCUIApplication) -> [XCUIElementSnapshot] {
+        func texts(of element: XCUIElementSnapshot) -> [XCUIElementSnapshot] {
+            element.elementType == .staticText ? [element] : element.children.flatMap { texts(of: $0) }
+        }
+        return (try? app.snapshot()).map { texts(of: $0) } ?? []
+    }
+
+    /// Waits until the texts have moved, because a gesture returns before the app has handled it. At the
+    /// end of the list nothing moves.
+    @MainActor private func scroll(in app: XCUIApplication, _ gesture: () -> Void) {
+        let places = { self.texts(in: app).map { $0.frame.minY } }
+        let before = places()
+        gesture()
+        let end = Date().addingTimeInterval(5)
+        while places() == before && Date() < end { Thread.sleep(forTimeInterval: 0.05) }
+    }
 
     @MainActor private func scrollToTop(in app: XCUIApplication) {
-        let title = app.staticTexts["total-title"]
-        XCTAssertTrue(app.collectionViews.firstMatch.waitForExistence(timeout: 5))
-        for _ in 0..<12 where !isVisible(title) { app.collectionViews.firstMatch.swipeDown() }
-        XCTAssertTrue(isVisible(title))
+        let form = app.collectionViews.firstMatch, title = app.staticTexts["total-title"]
+        XCTAssertTrue(waitUntil {
+            if title.exists && title.isHittable { return true }
+            if form.exists { scroll(in: app) { form.swipeDown() } }
+            return false
+        })
     }
 
     @MainActor private func scrollDown(in app: XCUIApplication) {
         let form = app.collectionViews.firstMatch
         let from = form.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.65))
         let to = form.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.40))
-        from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
+        scroll(in: app) {
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
     }
 
-    /// Scrolls in small steps until all elements are visible together.
+    /// Scrolls in small steps until all elements are visible together. Every twentieth step starts again
+    /// at the top, in case the app has handled one too late.
     @MainActor private func reveal(_ elements: [XCUIElement], in app: XCUIApplication) {
-        func allVisible() -> Bool { elements.allSatisfy { isVisible($0) } }
-        if allVisible() { return }
-        scrollToTop(in: app)
-        for _ in 0..<20 where !allVisible() { scrollDown(in: app) }
-        XCTAssertTrue(allVisible(), "Scrolling must reach \(elements)")
+        for step in 0..<60 {
+            if elements.allSatisfy({ $0.exists && $0.isHittable }) { return }
+            if step % 20 == 0 { scrollToTop(in: app) } else { scrollDown(in: app) }
+        }
+        XCTFail("Scrolling must reach \(elements)")
     }
 
     /// The titles of all tables from top to bottom. The explanations follow the last table.
-    @MainActor private func titles(in app: XCUIApplication) -> [String] {
-        let headers = app.staticTexts.matching(NSPredicate(format: "identifier MATCHES 'total-title|client-[0-9]+'"))
+    @MainActor private func checkTitles(_ titles: [String], in app: XCUIApplication) {
         var found: [String] = []
-        scrollToTop(in: app)
-        for _ in 0..<20 {
-            let shown = headers.allElementsBoundByIndex.sorted { $0.frame.minY < $1.frame.minY }.map { $0.label }
-            found += shown.filter { !found.contains($0) }
-            if isVisible(app.staticTexts["measurement-speed"]) { break }
-            scrollDown(in: app)
-        }
-        return found
+        XCTAssertTrue(waitUntil {
+            found = []
+            scrollToTop(in: app)
+            for _ in 0..<20 {
+                let shown = texts(in: app).sorted { $0.frame.minY < $1.frame.minY }
+                for text in shown where !found.contains(text.label) {
+                    let title = text.identifier.range(of: "^(total-title|client-[0-9]+)$", options: .regularExpression)
+                    if title != nil { found.append(text.label) }
+                }
+                if shown.contains(where: { $0.identifier == "measurement-speed" }) { break }
+                scrollDown(in: app)
+            }
+            return found == titles
+        }, "The tables are \(found), not \(titles)")
     }
 
     /// Labels, places and values of one table when no byte moves any more.
@@ -199,43 +239,49 @@ final class StatisticsUITests: XCTestCase {
         if title == "Total" {
             traffic = expected.values.reduce((0, 0)) { ($0.0 + $1.received, $0.1 + $1.sent) }
         }
+        let labels: KeyValuePairs = [
+            "column-in": "In", "column-out": "Out", "column-sum": "In + Out",
+            "label-speed": "Spd.", "speed-in": "0.00 Kbps", "speed-out": "0.00 Kbps", "speed-sum": "0.00 Kbps",
+            "label-volume": "Vol.", "usage-in": kilobytes(traffic.received), "usage-out": kilobytes(traffic.sent),
+            "usage-sum": kilobytes(traffic.received + traffic.sent),
+        ]
         let header = text(title, in: app)
         reveal([header], in: app)
         let id = title == "Total" ? "total" : header.identifier
-        func cell(_ name: String) -> XCUIElement { app.staticTexts[id + "-" + name] }
-        reveal([cell("column-in"), cell("usage-sum")], in: app)
-        let sum = cell("usage-sum"), rate = cell("speed-sum")
+        reveal(labels.map { app.staticTexts[id + "-" + $0.key] }, in: app)
+        var cells: [String: XCUIElementSnapshot] = [:]
         XCTAssertTrue(waitUntil {
-            sum.label == kilobytes(traffic.received + traffic.sent) && rate.label == "0.00 Kbps"
-        }, "\(title): \(sum.label), \(rate.label), expected \(traffic)")
+            cells = [:]
+            for text in texts(in: app) where text.identifier.hasPrefix(id + "-") {
+                cells[String(text.identifier.dropFirst(id.count + 1))] = text
+            }
+            return labels.allSatisfy { cells[$0.key]?.label == $0.value }
+        }, "\(title) shows \(cells.mapValues { $0.label }), not \(labels)")
 
-        let speed = cell("label-speed"), volume = cell("label-volume")
-        XCTAssertEqual([speed.label, volume.label], ["Spd.", "Vol."])
-        XCTAssertEqual(speed.frame.minX, volume.frame.minX, accuracy: 1)
-        XCTAssertEqual(speed.frame.maxX, volume.frame.maxX, accuracy: 1)
-        XCTAssertLessThan(speed.frame.width, cell("column-out").frame.midX - cell("column-in").frame.midX,
+        func frame(_ name: String) -> CGRect { cells[name]!.frame }
+        let speed = frame("label-speed"), volume = frame("label-volume")
+        XCTAssertEqual(speed.minX, volume.minX, accuracy: 1)
+        XCTAssertEqual(speed.maxX, volume.maxX, accuracy: 1)
+        XCTAssertLessThan(speed.width, frame("column-out").midX - frame("column-in").midX,
                           "The labels leave more room for the values")
-        var left = speed.frame.maxX
-        for (column, name, bytes) in [("in", "In", traffic.received), ("out", "Out", traffic.sent),
-                                      ("sum", "In + Out", traffic.received + traffic.sent)] {
-            let heading = cell("column-" + column), rate = cell("speed-" + column), amount = cell("usage-" + column)
-            XCTAssertTrue(isVisible(heading) && isVisible(rate) && isVisible(amount))
-            XCTAssertEqual([heading.label, rate.label, amount.label], [name, "0.00 Kbps", kilobytes(bytes)])
-            XCTAssertEqual(heading.frame.midX, rate.frame.midX, accuracy: 1)
-            XCTAssertEqual(heading.frame.midX, amount.frame.midX, accuracy: 1)
-            XCTAssertLessThan(heading.frame.minY, rate.frame.minY)
-            XCTAssertLessThan(rate.frame.minY, amount.frame.minY)
-            XCTAssertEqual(speed.frame.midY, rate.frame.midY, accuracy: 1)
-            XCTAssertEqual(volume.frame.midY, amount.frame.midY, accuracy: 1)
-            XCTAssertLessThanOrEqual(left, min(rate.frame.minX, amount.frame.minX) + 1, "Columns must not overlap")
-            left = max(rate.frame.maxX, amount.frame.maxX)
+        var left = speed.maxX
+        for column in ["in", "out", "sum"] {
+            let heading = frame("column-" + column), rate = frame("speed-" + column), amount = frame("usage-" + column)
+            XCTAssertEqual(heading.midX, rate.midX, accuracy: 1)
+            XCTAssertEqual(heading.midX, amount.midX, accuracy: 1)
+            XCTAssertLessThan(heading.minY, rate.minY)
+            XCTAssertLessThan(rate.minY, amount.minY)
+            XCTAssertEqual(speed.midY, rate.midY, accuracy: 1)
+            XCTAssertEqual(volume.midY, amount.midY, accuracy: 1)
+            XCTAssertLessThanOrEqual(left, min(rate.minX, amount.minX) + 1, "Columns must not overlap")
+            left = max(rate.maxX, amount.maxX)
         }
     }
 
     @MainActor private func checkNoTraffic(in app: XCUIApplication) {
         show("Statistics", in: app)
         checkTable("Total", in: app)
-        XCTAssertEqual(titles(in: app), ["Total"])
+        checkTitles(["Total"], in: app)
         reveal([text("No peer socket I/O recorded yet.", in: app)], in: app)
     }
 
@@ -302,12 +348,12 @@ final class StatisticsUITests: XCTestCase {
         expected[peer, default: (0, 0)].sent += sent
     }
 
-    /// A socket for datagrams of any size, with a limit of two seconds for each call.
+    /// A socket for datagrams of any size. Only a server that never answers reaches the limit of a call.
     private func open(_ type: Int32, _ host: String) -> Int32 {
         let descriptor = socket(host.contains(":") ? AF_INET6 : AF_INET, type, 0)
         var noSignal: Int32 = 1
         var size: Int32 = 256 * 1024
-        var limit = timeval(tv_sec: 2, tv_usec: 0)
+        var limit = timeval(tv_sec: 60, tv_usec: 0)
         XCTAssertEqual(setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, 4), 0)
         for option in [SO_SNDBUF, SO_RCVBUF] {
             XCTAssertEqual(setsockopt(descriptor, SOL_SOCKET, option, &size, 4), 0)
