@@ -153,7 +153,9 @@ def results(out, count):
     output('xcrun', 'xcresulttool', 'export', 'attachments', '--path', bundle, '--output-path', folder, limit=180)
     for test in json.loads((folder / 'manifest.json').read_text()):
         for item in test['attachments']:
-            (folder / item['exportedFileName']).rename(folder / item['suggestedHumanReadableName'])
+            # A failure adds the names of the elements it looked for, and these contain quotation marks.
+            name = re.sub(r'[^\w. -]', '_', item['suggestedHumanReadableName'])
+            (folder / item['exportedFileName']).rename(folder / name)
     found = [summary[key] for key in ('passedTests', 'failedTests', 'skippedTests')]
     print('passed, failed, skipped:', found, flush=True)
     return found == [count, 0, 0]
