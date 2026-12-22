@@ -1,122 +1,112 @@
-name: Verify and build declared SOCKS5 features
+name: Verify and build
 on:
   push:
-    branches: [main, feature/udp-compat, feature/traffic-statistics, feature/background, feature/server-control, feature/settings-persistence, feature/app-icon, release/integrated]
+    branches: [main, 'feature/**', 'release/**']
   workflow_dispatch:
-  workflow_call:
     inputs:
-      ref:
-        required: true
-        type: string
+      ipa:
+        description: Package the unsigned IPA after every check has passed
+        type: boolean
+        default: false
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  verify:
-    if: ${{ !contains(github.event.head_commit.message, '[icon-checks-only]') }}
+  checks:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, xcode-27]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Install upstream formatter
-        shell: bash
+      - name: Require the current head of every parent branch
+        if: github.event_name == 'push'
+        run: python3 Build/check.py current
+      - name: Install the upstream C formatter and the tools of its tests
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -qq
-            sudo apt-get install -y clang-format-18
+            sudo apt-get install -y clang-format-18 iproute2 nftables
           else
             brew install llvm@18
-            mkdir -p "$HOME/.local/bin"
-            ln -sf "$(brew --prefix llvm@18)/bin/clang-format" "$HOME/.local/bin/clang-format-18"
-            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+            mkdir -p "$RUNNER_TEMP/formatter"
+            ln -s "$(brew --prefix llvm@18)/bin/clang-format" "$RUNNER_TEMP/formatter/clang-format-18"
+            echo "$RUNNER_TEMP/formatter" >> "$GITHUB_PATH"
           fi
-      - name: Validate source, test native code, and archive iOS on macOS
-        id: build
-        shell: bash
-        run: bash Build/build.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: ${{ always() && steps.build.outputs.artifact_path != '' }}
-        with:
-          name: Socks5-${{ steps.build.outputs.composition }}-${{ runner.os }}
-          path: ${{ steps.build.outputs.artifact_path }}
-          retention-days: 30
-  icon-checks:
-    if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[icon-checks-only]') }}
-    runs-on: xcode-27
-    timeout-minutes: 20
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Provision the exact CPython cache required by the runtime checks
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.14.9'
-          architecture: arm64
-          check-latest: false
-          update-environment: false
-          allow-prereleases: false
-          freethreaded: false
-      - name: Audit icon source, compile assets and verify Simulator registration (no IPA)
-        shell: bash
-        run: |
-          set -euo pipefail
-          runtime_common_source_root="$(pwd -P)"
-          runtime_common_source_commit="$(git rev-parse HEAD)"
-          runtime_common_source_tree="$(git rev-parse 'HEAD^{tree}')"
-          runtime_common_cache="${RUNNER_TOOL_CACHE:?}/Python/3.14.9/arm64"
-          runtime_common_python="$runtime_common_cache/bin/python3.14"
-          if [[ ! -f "${runtime_common_cache}.complete" || ! -x "$runtime_common_python" ]]; then
-            printf 'Required completed CPython3.14.9 arm64 cache is unavailable.\n' >&2
-            exit 1
-          fi
-          runtime_common_helper=Tests/AppIcon/runtime_environment.py
-          runtime_common_args=(--mode canonical --owner icon
-            --source-root "$runtime_common_source_root" --source-commit "$runtime_common_source_commit" --source-tree "$runtime_common_source_tree")
-          runtime_common_args+=(--control-root "$runtime_common_source_root" --control-commit "$GITHUB_SHA" --control-tree "$runtime_common_source_tree")
-          runtime_common_invoke() {
-            "$runtime_common_python" "$runtime_common_helper" "$@" "${runtime_common_args[@]}"
-          }
-          # Capture real process status even under the original set -e discipline.
-          if runtime_common_invoke prepare; then
-            runtime_common_prepare_status=0
-          else
-            runtime_common_prepare_status=$?
-          fi
-          if runtime_common_invoke record-prepare-exit --actual-status "$runtime_common_prepare_status"; then
-            runtime_common_record_status=0
-          else
-            runtime_common_record_status=$?
-          fi
-          if [ "$runtime_common_prepare_status" -ne 0 ]; then exit "$runtime_common_prepare_status"; fi
-          if [ "$runtime_common_record_status" -ne 0 ]; then exit "$runtime_common_record_status"; fi
-          runtime_common_invoke before --consumer icon-ui
-          if bash Tests/AppIcon/run_checks.sh; then
-            runtime_common_original_status=0
-          else
-            runtime_common_original_status=$?
-          fi
-          if runtime_common_invoke after --consumer icon-ui --actual-status "$runtime_common_original_status"; then
-            runtime_common_after_status=0
-          else
-            runtime_common_after_status=$?
-          fi
-          if [ "$runtime_common_original_status" -ne 0 ]; then exit "$runtime_common_original_status"; fi
-          if [ "$runtime_common_after_status" -ne 0 ]; then exit "$runtime_common_after_status"; fi
+      - run: bash Build/build.sh checks
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: AppIcon-iOS27-audit
-          path: artifacts/icon-checks/
-          retention-days: 30
+          name: checks-${{ matrix.os }}
+          path: artifacts/
+
+  product:
+    runs-on: xcode-27
+    timeout-minutes: 35
+    outputs:
+      ui: ${{ steps.ui.outputs.names }}
+    steps:
+      - *checkout
+      - run: bash Build/build.sh product
+      - name: Keep the framework and the archived app with their permissions
+        run: tar -czf product.tar.gz .build/*/HevSocks5Server.xcframework .build/*/Socks5.xcarchive .build/*/source.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: product
+          path: product.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: product-logs
+          path: artifacts/
+      - id: ui
+        run: echo "names=$(python3 Build/ui_tests.py --list)" >> "$GITHUB_OUTPUT"
+
+  ui:
+    needs: product
+    if: needs.product.outputs.ui != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(needs.product.outputs.ui) }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - &product
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: product
+      - run: tar -xzf product.tar.gz && rm product.tar.gz
+      - run: python3 Build/ui_tests.py "${{ matrix.name }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ui-${{ matrix.name }}
+          path: |
+            artifacts/
+            !artifacts/**/UI.xcresult/**
+
+  ipa:
+    needs: [checks, product, ui]
+    if: inputs.ipa && !failure() && !cancelled()
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *product
+      - run: tar -xzf product.tar.gz && rm product.tar.gz
+      - run: bash Build/build.sh ipa
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Socks5-unsigned
+          path: artifacts/
