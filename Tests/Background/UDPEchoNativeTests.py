@@ -4,6 +4,7 @@ import ipaddress
 import itertools
 import json
 import select
+import socket
 import subprocess
 import sys
 import time
@@ -60,6 +61,11 @@ auth:
         if host.is_unspecified:     # As Socks5ServerEndpoint does.
             host = '127.0.0.1' if host.version == 4 or self.ipv4 else '::1'
         self.host, self.port = str(host), listener['port']
+        # The first two connections at once can end the original engine, so let it finish this one before the test.
+        with socket.create_connection((self.host, self.port), 5) as first:
+            first.shutdown(socket.SHUT_WR)
+            while first.recv(8):
+                pass
 
     def stop(self):
         self.ask('stop')
