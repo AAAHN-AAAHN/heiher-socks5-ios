@@ -1,9 +1,9 @@
 {
   "branch": "feature/udp-compat",
   "parents": {
-    "main": "e87a23de8a19df081479fad7949fe95b7a382967"
+    "main": "95e7602766f92dbd15a3fa2c73fcc8a6261974a3"
   },
-  "frozen_source": "87aef6316f088686fe2df4159070aa8e67eb0e0b",
+  "frozen_source": "827f3f0ffb4fcca7c5e84b1fb1e9c3619150b8a2",
   "owned_documents": [
     "README.md",
     "docs/features/udp-compatibility.md"
