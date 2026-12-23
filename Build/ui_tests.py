@@ -173,9 +173,10 @@ def main(name):
     with tempfile.TemporaryDirectory(prefix='ui-', dir=ROOT / '.build') as directory, simulator() as device:
         folder = Path(directory)
         project(folder, entry['tests'], bundle)
+        # While a new Simulator starts, a machine can need more than the default 30 seconds to list it.
         build = ['-project', folder / 'Socks5.xcodeproj', '-scheme', 'UITests', '-derivedDataPath', folder / 'DerivedData',
-                 '-destination', 'id=' + device, 'CODE_SIGNING_ALLOWED=NO', 'SWIFT_TREAT_WARNINGS_AS_ERRORS=YES',
-                 'MARKETING_VERSION=3.0.0', 'CURRENT_PROJECT_VERSION=1']
+                 '-destination', 'id=' + device, '-destination-timeout', '300', 'CODE_SIGNING_ALLOWED=NO',
+                 'SWIFT_TREAT_WARNINGS_AS_ERRORS=YES', 'MARKETING_VERSION=3.0.0', 'CURRENT_PROJECT_VERSION=1']
         run(out / 'ui-build.log', 900, 'xcodebuild', 'build-for-testing', *build)
         run(out / 'ui-boot.log', 120, 'xcrun', 'simctl', 'bootstatus', device, '-b')
         with fixture(entry.get('fixture'), out) as env:

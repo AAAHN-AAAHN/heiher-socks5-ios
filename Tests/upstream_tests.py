@@ -20,9 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def run(core, *options):
     """The number of tests and the names of those that failed."""
-    # Python must not leave cache files in the engine source, least of all as root.
-    command = ['env', 'PYTHONDONTWRITEBYTECODE=1', 'HEVTEST_SLOW=1', str(core / 'tests/run.sh'), 'func', '--no-build', *options]
-    result = subprocess.run((['sudo'] if os.geteuid() else []) + command, text=True, timeout=600,
+    # Only root may end the suite. Python must not leave cache files in the engine source, least of all as root.
+    command = ['timeout', '-k', '5', '600', 'env', 'PYTHONDONTWRITEBYTECODE=1', 'HEVTEST_SLOW=1',
+               str(core / 'tests/run.sh'), 'func', '--no-build', *options]
+    result = subprocess.run((['sudo'] if os.geteuid() else []) + command, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     print(result.stdout, flush=True)
     count = re.search(r'^Ran (\d+) tests? ', result.stdout, re.M)
