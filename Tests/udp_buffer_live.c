@@ -262,6 +262,7 @@ main (void)
     hev_task_system_run ();
     hev_task_system_fini ();
     printf ("%7.2f s: end of the association\n", ended);
+    fflush (stdout);
 
     /* Memory returns in the sixth minute after each demand. */
     assert (event_count == 3);
