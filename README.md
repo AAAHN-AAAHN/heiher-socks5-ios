@@ -38,7 +38,7 @@ A datagram of 48,001 bytes makes room for 48,500 bytes. If the largest one after
 
 Clients that know this extension of the engine can send UDP as frames in the TCP connection (command 5). Sizes, names and buffers follow the same rules. The three bytes that are reserved in a datagram carry the lengths of a frame, so they are checked against the address instead.
 
-A client that has finished sending still receives the answers to its requests until the association has been idle for its time. Without a request before, the association ends at once. It also ends at once after a frame that is malformed, too large for the available memory, or incomplete because the stream ends or pauses for that time. Nothing behind such a frame can be read, and complete frames before it are lost if they arrived in the same receive batch. An answer that cannot be written completely, for example because the client does not take it before the timeout, ends the association as well: behind a cut frame the client could read no other.
+A client that has finished sending still receives the answers to its requests until the association has been idle for its time. Without a request before, the association ends at once. It also ends at once after a frame that is malformed, too large for the available memory, or incomplete because the stream ends or pauses for that time. The complete frames before it are still forwarded, but nothing behind it can be read. An answer that cannot be written completely, for example because the client does not take it before the timeout, ends the association as well: behind a cut frame the client could read no other.
 
 ### Errors and the end of an association
 
