@@ -45,7 +45,9 @@ Import reads the whole file and checks it before anything changes: every key, ev
 
 An import can take a while, for example if the file has to be downloaded. The Settings tab shows it. Opening another tab meanwhile does not disturb it, and the opened tab stays. Any other change is newer than the import and wins: the import is cancelled and has to be repeated. Of several imports the last one counts.
 
-An alert on the open tab says why the last chosen file was not imported, whether it was refused, could not be read or was cancelled by a change. It also appears if another file dialog was opened and closed meanwhile, if another operation failed too, or if iOS has rebuilt the window. It waits until no dialog is open and comes about a second later. An older export, retry or import never covers a newer file operation.
+An alert on the open tab says that the last chosen file was not imported and why, whether it was refused, could not be read or was cancelled by a change. It also appears if another file dialog was opened and closed meanwhile, if another operation failed too, or if iOS has rebuilt the window. It waits until no dialog is open and comes about a second later. An older export, retry or import never covers a newer file operation.
+
+After a failed export, retry or choice of a file, the three buttons wait until its alert has been read. Otherwise an import could replace settings in the belief that a copy of them exists.
 
 A document without Echo settings gets their defaults, Off. Echo settings with a missing or wrong field refuse the document. Unknown keys are ignored, and there is no size limit.
 

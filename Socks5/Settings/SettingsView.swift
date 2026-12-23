@@ -38,6 +38,7 @@ struct SettingsDialogs {
     /// The text of the open alert.
     var message: String?
     /// Why an export, a retry or the choice of a file failed. The store keeps a failed import.
+    /// The Settings tab starts no other file operation before the user has read it.
     var failure: String?
 
     var isOpen: Bool { importing || exporting || preparingExport || message != nil }
@@ -78,7 +79,6 @@ struct SettingsView: View {
     private func beginFileRequest() -> UUID {
         let request = UUID()
         fileRequest = request
-        dialogs.failure = nil
         return request
     }
 
@@ -105,11 +105,12 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    .disabled(dialogs.preparingExport || settings.loadState != .ready)
+                    .disabled(dialogs.failure != nil || dialogs.preparingExport || settings.loadState != .ready)
                     Button("Import JSON") {
                         _ = beginFileRequest()
                         dialogs.importing = true
                     }
+                    .disabled(dialogs.failure != nil)
                 } header: {
                     Text("Configuration")
                 } footer: {
@@ -136,6 +137,7 @@ struct SettingsView: View {
                                     }
                                 }
                             }
+                            .disabled(dialogs.failure != nil)
                         } else {
                             Button("Retry Loading") { settings.retryLoad() }
                                 .disabled(settings.loadState == .loading)

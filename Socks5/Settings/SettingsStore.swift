@@ -188,7 +188,7 @@ final class SettingsStore: @MainActor ObservableObject {
         } catch {
             // A file that was chosen meanwhile reports its own outcome.
             if number == importCount {
-                importFailure = error.localizedDescription
+                importFailure = "The file was not imported. " + error.localizedDescription
                 publishChanges()
             }
             throw error

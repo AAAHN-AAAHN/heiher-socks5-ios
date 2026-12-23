@@ -220,7 +220,7 @@ import Combine
         var shown: String?
         let observation = store.objectWillChange.sink { _ in shown = store.importFailure }
         func refuse(_ document: URL, _ what: String) async throws {
-            let reason = await failure { try await store.importFile(document) }
+            let reason = "The file was not imported. " + (await failure { try await store.importFile(document) })
             check(shown == reason && store.importFailure == reason, "Nobody learns why \(what) was refused")
             check(try store.value == next && store.change == before && fixture.bytes == bytes, "\(what) changed the settings")
             check(try !store.savePending && store.errorMessage == nil && fixture.backups.isEmpty)
@@ -274,7 +274,7 @@ import Combine
                 let live = store.value
                 fixture.disk.release()
                 let reason = await failure { try await task.value }
-                check(reason.contains("another setting was changed") && store.importFailure == reason,
+                check(reason.contains("another setting was changed") && store.importFailure?.hasSuffix(reason) == true,
                       "The user does not learn why the import ended: " + reason)
                 try await store.flush()
                 check(try store.value == live && fixture.saved == live, "A late import changed a newer choice")
@@ -335,7 +335,7 @@ import Combine
             _ = await failure { try await first.value }
             _ = await failure { try await second.value }
             var reason: String?
-            do { try await third.value } catch { reason = error.localizedDescription }
+            do { try await third.value } catch { reason = "The file was not imported. " + error.localizedDescription }
             check((reason == nil) == (last.first == UInt8(ascii: "{")))
             check(store.importFailure == reason, "An older import reports beside the last one")
             try await store.flush()

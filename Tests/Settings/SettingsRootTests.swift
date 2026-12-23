@@ -17,6 +17,9 @@ import Foundation
         check(!EngineProbe.overlapped)
     }
 
+    /// The beginning of every alert about an import.
+    static let notImported = "The file was not imported. "
+
     static var file: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Socks5/settings.json")
@@ -229,7 +232,7 @@ import Foundation
             await window.press("Stop")
         }
         await window.expect("the reason on the opened tab") {
-            window.texts.contains(SettingsError.superseded.localizedDescription) && !window.button("Start").enabled
+            window.alert == notImported + SettingsError.superseded.localizedDescription && !window.button("Start").enabled
         }
         await window.press("OK")
         check(window.texts.contains("Stopped") && window.field("Listen Port").text.wrappedValue == "20011")
@@ -241,7 +244,7 @@ import Foundation
 
     /// Whatever is opened, closed or chosen while a file is read: the user learns why it was not imported.
     static func failedImports() async throws {
-        let refusal = "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535."
+        let refusal = notImported + "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535."
         let invalid = settings(port: 99999, running: true), valid = settings(port: 20019, running: false, tab: .settings)
         let process = try launch(settings(port: 20018, running: false, tab: .settings).encoded())
         var window = AppWindow(process)
@@ -267,7 +270,7 @@ import Foundation
                 await window.press("Server")
                 await window.replace("Workers", with: "3")
             }
-            await read(SettingsError.superseded.localizedDescription)
+            await read(notImported + SettingsError.superseded.localizedDescription)
             check(window.field("Listen Port").text.wrappedValue == "20018")
             try await whileReading(window, invalid) { await open(dialog) }
             await noAlert(window, "The alert comes while a file dialog is open")
@@ -313,7 +316,7 @@ import Foundation
         try await whileReading(window, valid) { await window.press("Retry Save") }
         await window.expect("the reason of the retry") { window.alert.map(unsaved.hasSuffix) ?? false }
         await window.press("OK")
-        await read("The settings destination is not a file.")
+        await read(notImported + "The settings destination is not a file.")
         await noAlert(window)
         print("PASS: no dialog, edit, new window or other failure hides why a file was not imported")
     }
@@ -406,16 +409,18 @@ import Foundation
         check(try AppSettings.decoded(exporter.data) == start)
         await finish(exporter)
         await noAlert(window)
+        // An import before the user knows of the failure would replace settings that were never exported.
         await finish(await export(), "No space")
+        check(window.alert == nil && !window.button("Export JSON").enabled && !window.button("Import JSON").enabled,
+              "Another file operation can hide why the export failed")
         await window.expect("the error of the export") { window.alert == "No space" && !window.button("Export JSON").enabled }
         await window.press("OK")
-        check(window.alert == nil && window.button("Export JSON").enabled)
+        check(window.alert == nil && window.button("Export JSON").enabled && window.button("Import JSON").enabled)
         await importing(.failure(SettingsError.invalid("No provider")))
         await window.expect("the error of the picker") { window.alert == "No provider" }
         await window.press("OK")
 
         // The outcome of an older export must not hide what came after it.
-        await finish(await export(), "Old error")
         exporter = await export()
         exporter.isPresented.wrappedValue = false
         await importing(.success(try document(other.encoded())))
