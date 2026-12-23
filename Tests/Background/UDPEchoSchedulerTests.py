@@ -83,7 +83,7 @@ def edits(probe):
             edited = client.ask(command)['done'] / 1e9
             client.until(lambda: len(client.sends) > count)
             assert client.sends[count] - edited < 0.2
-        client.until(lambda: len(peer.datagrams) >= 5)
+        client.until(lambda: len(client.sends) >= 5 and len(peer.datagrams) >= 5)
         assert near(gaps(client.sends[2:5]), [0.5, 0.5]), client.sends
         assert [host for _, host in peer.datagrams[:5]] == ['127.0.0.1'] + ['127.0.0.2'] * 4
         assert client.connections == 1

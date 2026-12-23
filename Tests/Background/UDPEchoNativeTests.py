@@ -114,6 +114,8 @@ def restart(build):
         # The listener comes back at the same address, unnoticed by the app: the service finds it.
         server.stop()
         client.until(lambda: client.text == CLOSED)
+        # The association of the other family can end a moment later.
+        client.wait(0.1)
         sent = len(client.sends)
         client.wait(0.3)
         assert len(client.sends) == sent
