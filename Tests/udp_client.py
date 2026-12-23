@@ -188,15 +188,22 @@ class Server:
         with self.log.open('wb') as stream:
             self.process = subprocess.Popen(self.command, stdout=stream, stderr=stream)
         for _ in range(250):
-            with contextlib.suppress(OSError):
-                socket.create_connection(('127.0.0.1', self.port), .1).close()
+            try:
+                with socket.create_connection(('127.0.0.1', self.port), LIMIT) as control:
+                    # The first connection fills the class tables of the engine without a lock, so it must be alone.
+                    control.shutdown(socket.SHUT_WR)
+                    while control.recv(256):
+                        pass
                 return self
+            except socket.timeout:
+                break
+            except OSError:  # The server does not listen yet.
+                time.sleep(.02)
             if self.process.poll() is not None:
                 break
-            time.sleep(.02)
         code = self.process.poll()
         self.process.kill()
-        raise RuntimeError(f'The server does not listen (exit code {code}): ' + self.log.read_text())
+        raise RuntimeError(f'The server does not answer (exit code {code}): ' + self.log.read_text())
 
     def __exit__(self, *_):
         result = self.process.poll()
