@@ -1,4 +1,4 @@
-import Darwin
+import UIKit
 import XCTest
 
 /// The Echo section of the Background tab with the app's own server and the receiver on UDP port 7 of the
@@ -135,13 +135,6 @@ final class PeriodicUDPEchoUITests: XCTestCase {
         return screen
     }
 
-    @MainActor private func capture(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     /// Waits until this many more datagrams have arrived for each family.
     private func expectDatagrams(_ more: [String: Int], line: UInt = #line) throws {
         let before = try fixture("snapshot").counts
@@ -168,8 +161,7 @@ final class PeriodicUDPEchoUITests: XCTestCase {
     /// A command for the receiver: "reply", "drop" or "snapshot". It answers with what has arrived.
     private func fixture(_ command: String) throws -> Received {
         let port = try XCTUnwrap(UInt16(ProcessInfo.processInfo.environment["UDP_ECHO_FIXTURE_PORT"] ?? ""))
-        let answer = try XCTUnwrap(ask(port: port, Array((command + "\n").utf8), limit: 4096, timeout: 30),
-                                   "The receiver does not answer")
+        let answer = try ask(port: port, Array((command + "\n").utf8), limit: 4096, seconds: 30)
         let received = try JSONDecoder().decode(Received.self, from: Data(answer))
         XCTAssertTrue(received.valid, "Every datagram is one zero byte")
         return received
@@ -280,45 +272,4 @@ private struct BackgroundScreen {
         }, "The row shows \(sentRow.value ?? "nothing")", line: line)
         return count ?? 0
     }
-}
-
-/// A tap or typing can return before the app has handled it, so every check waits for what the app must show.
-private func waitUntil(_ condition: () -> Bool) -> Bool {
-    let deadline = Date().addingTimeInterval(10)
-    while Date() < deadline {
-        if condition() { return true }
-        Thread.sleep(forTimeInterval: 0.05)
-    }
-    return condition()
-}
-
-private func serverAnswers() -> Bool { ask(port: 1080, [5, 1, 0], limit: 2, timeout: 5) == [5, 0] }
-
-/// Sends a request to a TCP port of the host and returns up to `limit` bytes of the answer.
-private func ask(port: UInt16, _ request: [UInt8], limit: Int, timeout: Int) -> [UInt8]? {
-    let descriptor = socket(AF_INET, SOCK_STREAM, 0)
-    guard descriptor >= 0 else { return nil }
-    defer { close(descriptor) }
-    var timeout = timeval(tv_sec: timeout, tv_usec: 0), noSignal: Int32 = 1
-    setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-    setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
-    var address = sockaddr_in()
-    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-    address.sin_family = sa_family_t(AF_INET)
-    address.sin_port = port.bigEndian
-    address.sin_addr.s_addr = inet_addr("127.0.0.1")
-    let connected = withUnsafePointer(to: &address) {
-        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-            connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-        }
-    }
-    guard connected == 0, send(descriptor, request, request.count, 0) == request.count else { return nil }
-    var answer = [UInt8](), part = [UInt8](repeating: 0, count: limit)
-    while answer.count < limit {
-        let count = recv(descriptor, &part, limit - answer.count, 0)
-        guard count >= 0 else { return nil }
-        if count == 0 { break }
-        answer += part.prefix(count)
-    }
-    return answer
 }
