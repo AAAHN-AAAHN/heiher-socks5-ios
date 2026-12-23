@@ -145,23 +145,6 @@ final class StatisticsUITests: XCTestCase {
         XCTAssertTrue(waitUntil { screen.exists })
     }
 
-    @MainActor private func capture(_ name: String) {
-        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        image.name = name
-        image.lifetime = .keepAlways
-        add(image)
-    }
-
-    /// On a busy machine a single query of the Simulator can take half a minute.
-    private func waitUntil(_ condition: () -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(90)
-        repeat {
-            if condition() { return true }
-            Thread.sleep(forTimeInterval: 0.05)
-        } while Date() < end
-        return false
-    }
-
     // MARK: The Statistics screen
 
     @MainActor private func text(_ label: String, in app: XCUIApplication) -> XCUIElement {
