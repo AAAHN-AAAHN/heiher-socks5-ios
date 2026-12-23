@@ -111,6 +111,11 @@ let facadeCases: [String: AudioCase] = [
         setenv("LC_HOME_PATH", "/var/mobile/Containers/Data/Application/C", 1)
         await production([LoadedImage(path: guestBundle + "/Socks5")], bundle: guestBundle, inOtherApp: true)
     },
+    "process-extension-of-hidden-host": {
+        setenv("LC_HOME_PATH", "/var/mobile/Containers/Data/Application/C", 1)
+        setenv("LP_HOME_PATH", "/var/mobile/Containers/Data/PluginKitPlugin/E", 1)
+        await production([LoadedImage(path: guestBundle + "/Socks5")], bundle: guestBundle, inExtension: true)
+    },
     "process-unknown": { await production([], inOtherApp: true) },
     "nested-off": {
         // An observer that turns audio off while On is still being published wins.

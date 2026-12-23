@@ -67,7 +67,7 @@ A recovery asks for finite execution time before its first audio call, once per 
 
 In the first two cases the process and its audio session are the app's own. A guest may share the session with a host, which has not agreed to such requests. No host coordinates its session with a guest, so there is no code for one.
 
-LiveContainer replaces the bundle and executable path that a guest sees, but the list of images only with its option `Hide LiveContainer from dyld API`. The app then recognizes it by its environment variable `LC_HOME_PATH` and counts as a guest in both modes.
+LiveContainer replaces the bundle and executable path that a guest sees, but the list of images only with its option `Hide LiveContainer from dyld API`. The app then recognizes a guest by the environment variable `LC_HOME_PATH` and the extension by `LP_HOME_PATH`. Older versions of LiveContainer do not set the second one; with that option the app counts there as a guest in both modes.
 
 `Info.plist` declares the background mode `audio` to keep playing and `location` to receive location in the background. It also holds the texts of the location question. Guests of LiveContainer get the modes of its own `Info.plist`, which has both too.
 
@@ -93,7 +93,7 @@ Echo works on one serial queue with one timer that is armed only for the next du
 
 A relay keeps unread datagrams in its socket buffer. More than 512 destinations of one family are therefore sent in batches of 512, which are spread over nine tenths of the period and at most one second apart. A round never overlaps the next one.
 
-The app's server ends an association after 60 seconds without a datagram. Rounds up to 55 seconds apart use one association as long as it lives. With a period above 55 seconds every round gets an association of its own by design: the service opens it five seconds before the round and sends no traffic to keep an old one alive. After a suspension of the app beyond the limit it opens a new one at once. An association that ends unused for another reason is replaced in time for the next round. Two such ends in a row after a similar pause count as the shorter limit of another server.
+The app's server ends an association after 60 seconds without a datagram. Rounds use one association while no more than 55 seconds lie between the last datagram of one and the start of the next. After a longer pause a round gets an association of its own by design: the service opens it five seconds before the round and sends no traffic to keep the old one alive. After a suspension of the app beyond the limit it opens a new one at once. An association that ends unused for another reason is replaced in time for the next round. Two such ends in a row after a similar pause count as the shorter limit of another server.
 
 ## Verification contract
 
@@ -127,7 +127,7 @@ Destinations receive real traffic, so use addresses that may be used this way. U
 
 Complete arrival is tested up to 16,384 datagrams per second and for 65,536 datagrams in five seconds. More, such as 65,536 per second, can exceed what a busy server reads in time. The system then drops the rest, which still counts as sent. The rate that an iPhone sustains is not measured.
 
-The relay of a server must have the address family of the connection to it; otherwise the state text names this limit. With another server that ends unused associations sooner, up to two rounds can be lost before its limit is known. The server screen writes credentials between single quotes, so a name or password that contains one reaches the engine changed or not at all.
+The relay of a server must have the address family of the connection to it; otherwise the state text names this limit. With another server that ends unused associations sooner, usually up to two rounds are lost before its limit is known. The server screen writes credentials between single quotes, so a name or password that contains one reaches the engine changed or not at all.
 
 ## Related documents
 

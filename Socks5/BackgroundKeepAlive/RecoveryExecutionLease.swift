@@ -68,8 +68,9 @@ enum ProcessKind {
     /// list of loaded images still names the program that iOS has started.
     static let current: ProcessKind = {
         guard let image = mainImage else { return .guest }
-        if image.contains(".appex/") { return .appExtension }
-        // LiveContainer can hide itself from that list, but it always sets this variable.
+        // LiveContainer can hide itself from that list, but it sets the second variable for
+        // every guest, and the first one in its extension.
+        if image.contains(".appex/") || getenv("LP_HOME_PATH") != nil { return .appExtension }
         guard getenv("LC_HOME_PATH") == nil else { return .guest }
         return resolved(image).hasPrefix(resolved(Bundle.main.bundlePath) + "/") ? .app : .guest
     }()

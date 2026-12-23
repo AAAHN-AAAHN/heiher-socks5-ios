@@ -54,6 +54,8 @@ PROTECTIONS = (
      'let end = giveBack\n        giveBack = nil', 'let end = giveBack\n        if !WITHOUT { giveBack = nil }'),
     ('facade/process-extension', 'WRONG_PROTECTION_FOR_THE_PROCESS', 'RecoveryExecutionLease',
      'image.contains(".appex/")', 'image.contains(".appex/") && !WITHOUT'),
+    ('facade/process-extension-of-hidden-host', 'WRONG_PROTECTION_FOR_THE_PROCESS', 'RecoveryExecutionLease',
+     'getenv("LP_HOME_PATH") != nil', 'getenv("LP_HOME_PATH") != nil && !WITHOUT'),
     ('facade/process-guest', 'PREFERENCES_OF_ANOTHER_APP_CHANGED', 'LoopAudioService',
      'ProcessKind.current != .guest', 'ProcessKind.current != .guest || WITHOUT'),
     ('facade/process-guest', 'WRONG_PROMISE_ON_THE_SCREEN', 'BackgroundKeepAlive',
