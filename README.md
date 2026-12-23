@@ -129,6 +129,8 @@ Complete arrival is tested up to 16,384 datagrams per second and for 65,536 data
 
 The relay of a server must have the address family of the connection to it; otherwise the state text names this limit. With another server that ends unused associations sooner, usually up to two rounds are lost before its limit is known. The server screen writes credentials between single quotes, so a name or password that contains one reaches the engine changed or not at all.
 
+With destinations of both address families Echo opens two connections at once. If they are the first ones after the launch, the original engine can end the process, as the [README of main](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/README.md#operation-and-limitations) explains. Server control removes both limits.
+
 ## Related documents
 
 - [UDP compatibility](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/feature/udp-compat/docs/features/udp-compatibility.md)
