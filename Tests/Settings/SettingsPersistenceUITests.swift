@@ -1,4 +1,3 @@
-import Darwin
 import UIKit
 import XCTest
 
@@ -25,13 +24,13 @@ final class SettingsPersistenceUITests: XCTestCase {
             XCTAssertTrue(waitUntil { !start.isEnabled && stop.isEnabled })
             stop.tap()
             XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled })
-            XCTAssertFalse(listens("127.0.0.1") || listens("::1"))
+            XCTAssertFalse(serverAnswers() || serverAnswers("::1"))
             XCTAssertEqual(app.textFields.element(boundBy: 0).value as? String, "2")
             capture("server-restored-and-stopped-\(name)")
         }
         openSavedSettings(of: app)
         relaunch(app)
-        XCTAssertFalse(waitUntil(2) { listens("127.0.0.1") }, "A saved Stop stays stopped")
+        XCTAssertFalse(waitUntil(2) { serverAnswers() }, "A saved Stop stays stopped")
         open("Server", in: app)
         XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled })
         openSavedSettings(of: app)
@@ -44,14 +43,14 @@ final class SettingsPersistenceUITests: XCTestCase {
         enter("99999", in: port, of: app)
         reveal(start, in: app)
         start.tap()
-        XCTAssertTrue(app.staticTexts[refusal].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitUntil { app.staticTexts[refusal].exists })
         openSavedSettings(of: app)
         relaunch(app)
         open("Server", in: app)
-        XCTAssertTrue(app.staticTexts[refusal].waitForExistence(timeout: 5), "The saved Start is refused again")
+        XCTAssertTrue(waitUntil { app.staticTexts[refusal].exists }, "The saved Start is refused again")
         XCTAssertTrue(waitUntil { port.value as? String == "99999" && start.isEnabled && stop.isEnabled })
         enter("1080", in: port, of: app)
-        XCTAssertFalse(waitUntil(2) { listens("127.0.0.1") }, "Correcting the port must not start the server")
+        XCTAssertFalse(waitUntil(2) { serverAnswers() }, "Correcting the port must not start the server")
         XCTAssertTrue(app.staticTexts[refusal].exists)
         openSavedSettings(of: app)
         relaunch(app)
@@ -59,7 +58,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         open("Server", in: app)
         reveal(stop, in: app)
         stop.tap()
-        XCTAssertTrue(waitUntil { start.isEnabled && !listens("127.0.0.1") })
+        XCTAssertTrue(waitUntil { start.isEnabled && !serverAnswers() })
         openSavedSettings(of: app)
     }
 
@@ -84,7 +83,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         for (name, orientation) in orientations {
             XCUIDevice.shared.orientation = orientation
             open("Server", in: app)
-            XCTAssertTrue(waitUntil(10) { reason.exists && workers.exists })
+            XCTAssertTrue(waitUntil { reason.exists && workers.exists })
             XCTAssertFalse(workers.isEnabled || start.isEnabled || stop.isEnabled, "Defaults must not replace unread settings")
             capture("server-locked-\(name)")
             openSettings(of: app)
@@ -102,7 +101,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         try saved.write(to: file)
         app.activate()
         open("Server", in: app)
-        XCTAssertTrue(waitUntil(10) { workers.isEnabled && start.isEnabled && !reason.exists }, "Activation reads the file again")
+        XCTAssertTrue(waitUntil { workers.isEnabled && start.isEnabled && !reason.exists }, "Activation reads the file again")
         XCTAssertEqual(workers.value as? String, "2")
         openSavedSettings(of: app)
     }
@@ -117,14 +116,14 @@ final class SettingsPersistenceUITests: XCTestCase {
             button.tap()
             if title == "Import JSON" {
                 let cancel = app.buttons["Cancel"].firstMatch
-                XCTAssertTrue(waitUntil(60) { cancel.exists && cancel.isHittable }, "The first dialog of a new device is slow")
+                XCTAssertTrue(waitUntil { cancel.exists && cancel.isHittable })
                 capture("dialog-import")
                 cancel.tap()
                 XCTAssertTrue(waitUntil { button.isHittable && !cancel.exists })
             } else {
                 // The export page has no Cancel; a person drags it away.
                 let save = app.buttons["DOCPicker.actionButton"]
-                XCTAssertTrue(waitUntil(60) { save.exists && save.isHittable }, "The first dialog of a new device is slow")
+                XCTAssertTrue(waitUntil { save.exists && save.isHittable })
                 let name = app.textFields["DOCPicker.filenameTextField"]
                 XCTAssertTrue(waitUntil { name.value as? String == "Socks5-settings" })
                 capture("dialog-export")
@@ -136,7 +135,7 @@ final class SettingsPersistenceUITests: XCTestCase {
             XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 2), "Cancelling is not an error")
         }
         relaunch(app)
-        XCTAssertFalse(waitUntil(2) { listens("127.0.0.1") }, "A cancelled dialog must preserve Stop")
+        XCTAssertFalse(waitUntil(2) { serverAnswers() }, "A cancelled dialog must preserve Stop")
         openSavedSettings(of: app)
     }
 
@@ -151,12 +150,12 @@ final class SettingsPersistenceUITests: XCTestCase {
         app.launch()
         let start = app.buttons["Start"], stop = app.buttons["Stop"]
         open("Server", in: app)
-        XCTAssertTrue(waitUntil(10) { start.exists && (start.isEnabled || stop.isEnabled) })
+        XCTAssertTrue(waitUntil { start.exists && (start.isEnabled || stop.isEnabled) })
         if stop.isEnabled {
             reveal(stop, in: app)
             stop.tap()
         }
-        XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled && !listens("127.0.0.1") })
+        XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled && !serverAnswers() })
         for (index, text) in [(0, "2"), (2, "1080")] {
             let field = app.textFields.element(boundBy: index)
             if field.value as? String != text { enter(text, in: field, of: app) }
@@ -167,9 +166,9 @@ final class SettingsPersistenceUITests: XCTestCase {
     /// A new process, once the old one has left the port. It opens with the Settings tab as the last one.
     @MainActor private func relaunch(_ app: XCUIApplication) {
         app.terminate()
-        XCTAssertTrue(waitUntil { !listens("127.0.0.1") && !listens("::1") })
+        XCTAssertTrue(waitUntil { !serverAnswers() && !serverAnswers("::1") })
         app.launch()
-        XCTAssertTrue(app.buttons["Export JSON"].waitForExistence(timeout: 10), "The last tab opens again")
+        XCTAssertTrue(waitUntil { app.buttons["Export JSON"].exists }, "The last tab opens again")
     }
 
     /// The top of the Settings tab. Its form keeps its position, and only its visible rows exist.
@@ -186,7 +185,7 @@ final class SettingsPersistenceUITests: XCTestCase {
     /// Only the Settings tab shows whether a change still waits for its save.
     @MainActor private func openSavedSettings(of app: XCUIApplication) {
         openSettings(of: app)
-        XCTAssertTrue(waitUntil(10) {
+        XCTAssertTrue(waitUntil {
             app.buttons["Export JSON"].isEnabled && !app.staticTexts["Saving changes..."].exists && !app.buttons["Retry Save"].exists
         }, "The settings must be saved")
     }
@@ -204,13 +203,13 @@ final class SettingsPersistenceUITests: XCTestCase {
             XCTAssertTrue(waitUntil { !app.keyboards.firstMatch.exists })
         }
         let tab = app.tabBars.buttons[name]
-        XCTAssertTrue(waitUntil(10) { tab.exists && tab.isHittable })
+        XCTAssertTrue(waitUntil { tab.exists && tab.isHittable })
         tab.tap()
     }
 
     @MainActor private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
         let form = app.scrollViews.firstMatch
-        XCTAssertTrue(element.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitUntil { element.exists })
         for _ in 0..<12 {
             if element.isHittable { return }
             if element.frame.midY > form.frame.midY { form.swipeUp() } else { form.swipeDown() }
@@ -221,74 +220,5 @@ final class SettingsPersistenceUITests: XCTestCase {
     @MainActor private func enter(_ text: String, in field: XCUIElement, of app: XCUIApplication) {
         reveal(field, in: app)
         field.enter(text)
-    }
-
-    private func waitUntil(_ seconds: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        repeat {
-            if condition() { return true }
-            Thread.sleep(forTimeInterval: 0.05)
-        } while Date() < end
-        return false
-    }
-
-    @MainActor private func capture(_ name: String) {
-        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        image.name = name
-        image.lifetime = .keepAlways
-        add(image)
-    }
-
-    /// Every address must answer in time. A failure also tells what the greetings met, what the Server screen shows
-    /// and how a later greeting ends. The later one explains the failure and cannot undo it.
-    @MainActor private func expectServer(on hosts: [String] = ["127.0.0.1"], in app: XCUIApplication, _ rule: String,
-                                         file: StaticString = #filePath, line: UInt = #line) {
-        let began = Date()
-        var greetings = 0, met: [String] = []
-        let answered = waitUntil {
-            let problems = hosts.compactMap { problem(with: $0) }.joined(separator: ", ")
-            greetings += 1
-            if met.last != problems { met.append(problems) }
-            return problems.isEmpty
-        }
-        if answered { return }
-        continueAfterFailure = true
-        var screen = "The app is not in the foreground"
-        if app.wait(for: .runningForeground, timeout: 1) {
-            let tab = app.tabBars.buttons["Server"]
-            if tab.exists && tab.isHittable { tab.tap() }
-            let texts = app.staticTexts.matching(NSPredicate(format: "NOT label ENDSWITH ':'")).allElementsBoundByIndex
-            screen = "The Server screen shows \(texts.map { $0.label })"
-            capture("server-without-answer")
-        }
-        let later = hosts.map { problem(with: $0, limit: timeval(tv_sec: 5, tv_usec: 0)) ?? "\($0) answered" }
-        continueAfterFailure = false
-        XCTFail("\(rule). \(greetings) greetings: \(met.joined(separator: "; then ")). \(screen). "
-            + "After \(Int(Date().timeIntervalSince(began))) s: \(later.joined(separator: ", "))", file: file, line: line)
-    }
-
-    private func listens(_ host: String) -> Bool { problem(with: host) == nil }
-
-    /// Why a SOCKS5 greeting gets no answer, or nil. The text Running alone does not prove a listener.
-    private func problem(with host: String, limit: timeval = timeval(tv_sec: 0, tv_usec: 250_000)) -> String? {
-        func failed(_ step: String) -> String { "\(host) \(step): \(String(cString: strerror(errno)))" }
-        var hints = addrinfo()
-        hints.ai_flags = AI_NUMERICHOST
-        hints.ai_socktype = SOCK_STREAM
-        var found: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(host, "1080", &hints, &found) == 0, let address = found?.pointee else { return "\(host) is no address" }
-        defer { freeaddrinfo(found) }
-        let client = socket(address.ai_family, SOCK_STREAM, 0)
-        guard client >= 0 else { return failed("socket") }
-        defer { close(client) }
-        var noSignal: Int32 = 1, limit = limit
-        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout.size(ofValue: noSignal)))
-        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout.size(ofValue: limit)))
-        var bytes: [UInt8] = [5, 1, 0]
-        guard connect(client, address.ai_addr, address.ai_addrlen) == 0 else { return failed("connect") }
-        guard send(client, bytes, 3, 0) == 3 else { return failed("send") }
-        let count = recv(client, &bytes, 2, MSG_WAITALL)
-        guard count >= 0 else { return failed("reply") }
-        return count == 2 && bytes.starts(with: [5, 0]) ? nil : "\(host) reply: \(bytes.prefix(count))"
     }
 }
