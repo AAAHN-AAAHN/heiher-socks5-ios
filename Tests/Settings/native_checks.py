@@ -50,7 +50,7 @@ def saved_settings(program, out, workers):
             reach('the imported replacement', lambda: login(options))
             assert not login(options, authUsername='\uac00') and not login(edited)
             choose(host, document | dict(version=99))
-            reach('the refusal', lambda: 'Unsupported settings version.' in host.turn())
+            reach('the refusal', lambda: 'The file was not imported. Unsupported settings version.' in host.turn())
             host.turn(dict(press='OK'))
             assert saved()['server'] == options and login(options), 'A refused import changed something'
 
