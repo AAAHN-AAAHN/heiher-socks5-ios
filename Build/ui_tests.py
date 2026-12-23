@@ -17,7 +17,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'Build/features.json').read_bytes())
@@ -121,14 +120,6 @@ def simulator():
                 print('Simulator cleanup:', error, flush=True)
 
 
-def settle():
-    """A new device keeps the machine busy for minutes after its boot, and a test then waits longer than a person would."""
-    started = time.monotonic()
-    while (load := os.getloadavg()[0]) > os.cpu_count() and time.monotonic() - started < 300:
-        time.sleep(5)
-    print(f'load {load:.1f} with {os.cpu_count()} processors after {time.monotonic() - started:.0f} s', flush=True)
-
-
 @contextmanager
 def fixture(command, out):
     """A host process that prints its test environment as one JSON line and runs until SIGTERM."""
@@ -187,7 +178,6 @@ def main(name):
                  'MARKETING_VERSION=3.0.0', 'CURRENT_PROJECT_VERSION=1']
         run(out / 'ui-build.log', 900, 'xcodebuild', 'build-for-testing', *build)
         run(out / 'ui-boot.log', 120, 'xcrun', 'simctl', 'bootstatus', device, '-b')
-        settle()
         with fixture(entry.get('fixture'), out) as env:
             try:
                 run(out / 'ui-test.log', 900, 'xcodebuild', 'test-without-building', *build, '-resultBundlePath',
