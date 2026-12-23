@@ -93,7 +93,7 @@ On Linux the same command also runs the application's root and form. `Tests/Serv
 
 The command then links the controller with the engine and uses real clients on the loopback interface. A port in use and a refused replacement are tested, like the quit requests, with one, four and 64 workers. Exact credentials, twenty restarts on one port, Stop and replacement with unfinished, active and blocked clients, and completions that arrive late are tested with one and four.
 
-`Tests/ServerControl/ServerControlUITests.swift` runs in the Simulator: the corrected configuration that stays stopped, Start and Stop in both orientations, IPv6 only, and the defaults after a relaunch without saved settings. It accepts a server only when a SOCKS5 greeting is answered in time; otherwise the failure names what each greeting met and what the screen showed. The file also runs in applications that show the form in a tab.
+`Tests/ServerControl/ServerControlUITests.swift` runs in the Simulator: the corrected configuration that stays stopped, Start and Stop in both orientations, IPv6 only, and the defaults after a relaunch without saved settings. It accepts a server only when a SOCKS5 greeting is answered; otherwise the failure names what the greetings met and what the screen showed. The file also runs in applications that show the form in a tab.
 
 ## Operation and limitations
 
