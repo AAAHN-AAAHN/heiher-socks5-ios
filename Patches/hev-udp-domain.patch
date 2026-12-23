@@ -1,8 +1,8 @@
 diff --git a/src/hev-socks5-udp.c b/src/hev-socks5-udp.c
-index d095e5d34030197a680592f563c12087d006a9b5..da334f55f5de66077ae135ecfa18f4036c234db7 100644
+index 047382c894fb3cc7500aa9ea865d61dfcb6ed869..b9bf5dca6efaca8799cfa79bc35dc97ecccd4c4b 100644
 --- a/src/hev-socks5-udp.c
 +++ b/src/hev-socks5-udp.c
-@@ -665,13 +665,13 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+@@ -666,12 +666,12 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
              return res;
          }
  
@@ -10,16 +10,15 @@ index d095e5d34030197a680592f563c12087d006a9b5..da334f55f5de66077ae135ecfa18f403
 +        addrlen = hev_socks5_addr_len (&udp.addr);
 +        if (addrlen <= 0 || udp.hdrlen != 3 + addrlen) {
              LOG_D ("%p socks5 udp head len", self);
-             errno = EINVAL;
-             return -1;
+             goto broken;
          }
  
 -        addrlen = udp.hdrlen - 3;
          udp.datlen = ntohs (udp.datlen);
          size = addrlen + udp.datlen;
          if (buffer && (size > UDP_BUF_SIZE)) {
-@@ -722,6 +722,17 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
-     return rlen;
+@@ -726,6 +726,17 @@ broken:
+     return rlen ? rlen : -1;
  }
  
 +/* Empty names, names with a NUL byte and address pairs are no destination. */
@@ -36,7 +35,7 @@ index d095e5d34030197a680592f563c12087d006a9b5..da334f55f5de66077ae135ecfa18f403
  /*
   * The first valid sender at the address of the control connection becomes the
   * peer. Datagrams that were queued before connect can still come from others.
-@@ -829,7 +840,8 @@ hev_socks5_udp_recvmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+@@ -833,7 +844,8 @@ hev_socks5_udp_recvmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
          }
  
          if (!HEV_SOCKS5 (self)->udp_associated &&
@@ -46,7 +45,7 @@ index d095e5d34030197a680592f563c12087d006a9b5..da334f55f5de66077ae135ecfa18f403
              LOG_D ("%p socks5 udp peer", self);
              msgv[i].addr = NULL;
              msgv[i].len = 0;
-@@ -888,7 +900,7 @@ hev_socks5_udp_fwd_f (HevSocks5UDP *self, int fd, void *buf, unsigned int num,
+@@ -892,7 +904,7 @@ hev_socks5_udp_fwd_f (HevSocks5UDP *self, int fd, void *buf, unsigned int num,
          for (i = 0, n = 0; i < res; i++) {
              int family;
  

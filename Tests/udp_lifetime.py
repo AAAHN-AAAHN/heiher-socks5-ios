@@ -6,7 +6,7 @@ import sys
 import time
 
 from udp_client import (LIMIT, PLAIN, QUIET, Server, accepted, arrival, datagram, encode, ended, exact, expect,
-                        extra, finish, frame, framed_answer, pattern, roundtrip)
+                        finish, frame, framed_answer, pattern, roundtrip)
 
 HOST = '127.0.0.1'
 UDP, FRAMES = 3, 5  # The commands UDP ASSOCIATE and UDP in TCP.
@@ -90,7 +90,7 @@ def finished_client(server):
 
 
 def unfinished_frame(server):
-    """A client that stops inside a frame for too long loses its association. More bytes are no new frame."""
+    """A client that stops inside a frame for too long loses its association. The frames before it arrive, no others."""
     with datagram(HOST) as destination, contextlib.ExitStack() as stack:
         data = frame(encode(*destination.getsockname()), b'request')
         controls = []
@@ -99,7 +99,7 @@ def unfinished_frame(server):
             accepted(control, FRAMES, encode('0.0.0.0', 0))
             control.sendall(data)
             _, relay = arrival(destination, 'The request')
-            control.sendall(data[:size])
+            control.sendall(data * 3 + data[:size])
             controls.append((control, relay))
         time.sleep(QUIET)  # The server waits for the rest of the frames now, and the answers for the server.
         for control, relay in controls:
@@ -108,9 +108,9 @@ def unfinished_frame(server):
             framed_answer(control, destination, b'answer')
             with contextlib.suppress(OSError):  # The server may have closed it already.
                 control.sendall(data)
-        assert not extra(destination), 'Bytes behind an unfinished frame were taken for a new one'
         for control, _ in controls:
             assert ended(control, LIMIT) is not None, 'The association goes on'
+        expect(destination, [b'request'] * 6, 'Three frames before each unfinished one')
 
 
 def closed(sock):

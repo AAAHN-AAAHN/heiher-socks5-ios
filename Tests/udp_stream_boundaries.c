@@ -238,13 +238,19 @@ static HevSocks5 base;
 #define self ((HevSocks5UDP *)&base)
 
 static void
-reset (int type)
+associate (int type)
 {
     memset (&base, 0, sizeof (base));
     HEV_OBJECT (&base)->klass = &klass.base;
     base.type = type;
     base.timeout = 1000;
     base.udp_associated = 1;
+}
+
+static void
+reset (int type)
+{
+    associate (type);
     available = consumed = 0;
     first_piece = 5;
     end_result = -1;
@@ -284,6 +290,7 @@ receive (int atype, size_t len, size_t cut, int before, int managed)
     size_t head, total;
     int i, res;
 
+    associate (HEV_SOCKS5_TYPE_UDP_IN_TCP);
     for (i = 0; i < 2; i++) {
         msg[i].buf = space[i];
         msg[i].len = managed ? UDP_BUF_SIZE : sizeof (space[i]);
@@ -303,11 +310,11 @@ receive (int atype, size_t len, size_t cut, int before, int managed)
     /* A pause only counts as silence between two frames. */
     if (cut == total)
         assert (res == before + 1);
-    else if (cut)
-        assert (res == -1 && errno == EPIPE);
+    else if (before)
+        assert (res == 1);
     else
-        assert (res == (before ? 1 : end_result));
-    if (res > 0 && before)
+        assert (cut ? res == -1 && errno == EPIPE : res == end_result);
+    if (before)
         assert (msg[0].len == 6 && !memcmp (msg[0].buf, "before", 6));
     if (cut == total) {
         assert (!memcmp (msg[before].addr, wire + head + 3, total - len - 3));
@@ -320,6 +327,12 @@ receive (int atype, size_t len, size_t cut, int before, int managed)
         hev_free (buffer.need_ts);
     } else {
         assert (!buffer.steps);
+    }
+    /* What arrives later is no new frame. */
+    if (cut && cut < total) {
+        available = head + total;
+        res = hev_socks5_udp_recvmmsg (self, msg, 1, 1);
+        assert (res == -1 && errno == EPIPE && consumed == head + cut);
     }
 }
 
@@ -350,7 +363,7 @@ receive_frames (void)
             }
         }
     }
-    puts ("PASS: frames up to 65535 bytes, no part of a cut frame is used");
+    puts ("PASS: frames up to 65535 bytes, none is lost before a cut one");
 }
 
 /* A header length that differs from the address moves its port or payload. */
@@ -367,6 +380,7 @@ frame_headers (void)
             HevSocks5UDPMsg msg = { .buf = space, .len = sizeof (space) };
             HevSocks5UDPBuffer buffer = { 0 };
 
+            associate (HEV_SOCKS5_TYPE_UDP_IN_TCP);
             memcpy (wire, (unsigned char[]){ 0, 1, length, type, 248 }, 5);
             available = 5;
             consumed = bodies = 0;
@@ -457,28 +471,58 @@ script (size_t i)
     call_count = sends[i].count;
 }
 
+/* What follows the four requests, as the number of its bytes. */
+enum
+{
+    NOTHING = 0,
+    CUT_HEAD = 3,
+    CUT_BODY = 13,
+    MALFORMED = 14, /* A whole frame with a wrong header length. */
+};
+
 static void
-forward_sends (void)
+forward_batch (size_t i, int tail, int count)
 {
     static const int types[] = { HEV_SOCKS5_ADDR_TYPE_IPV4,
                                  HEV_SOCKS5_ADDR_TYPE_NAME,
                                  HEV_SOCKS5_ADDR_TYPE_IPV6 };
-    size_t i;
     int j;
 
+    reset (HEV_SOCKS5_TYPE_UDP_IN_TCP);
+    unresolved = sends[i].unresolved;
+    bind_result = sends[i].bind_result;
+    script (i);
+    for (j = 0; j < 4; j++)
+        available += frame (wire + available, types[(i + j) % 3], payloads[j],
+                            lengths[j]);
+    frame (wire + available, HEV_SOCKS5_ADDR_TYPE_IPV4, "last", 4);
+    if (tail == MALFORMED)
+        wire[available + 2]--;
+    available += tail;
+
+    assert (forward (count) == sends[i].result);
+    assert (resolved == 4 && binds == (unresolved != 15));
+    assert (call_index == call_count && delivered == sends[i].delivered);
+    /* An unusable frame costs none of the others, but it is the last one. */
+    if (sends[i].result > 0)
+        assert (forward (count) == (tail ? -1 : 0));
+}
+
+static void
+forward_sends (void)
+{
+    static const int tails[] = { NOTHING, CUT_HEAD, CUT_BODY, MALFORMED };
+    size_t i;
+    int j, count;
+
+    /* The batch has room for what follows, or the next one begins with it. */
     for (i = 0; i < sizeof (sends) / sizeof (sends[0]); i++) {
-        reset (HEV_SOCKS5_TYPE_UDP_IN_TCP);
-        unresolved = sends[i].unresolved;
-        bind_result = sends[i].bind_result;
-        script (i);
-        for (j = 0; j < 4; j++)
-            available += frame (wire + available, types[(i + j) % 3],
-                                payloads[j], lengths[j]);
-        assert (forward (4) == sends[i].result);
-        assert (resolved == 4 && binds == (unresolved != 15));
-        assert (call_index == call_count && delivered == sends[i].delivered);
+        for (j = 0; j < 4; j++) {
+            for (count = 5; count >= 4; count--)
+                forward_batch (i, tails[j], count);
+        }
     }
-    puts ("PASS: requests, a failed one is skipped alone");
+    puts ("PASS: requests, a failed one or an unusable frame is lost alone");
 }
 
 /* Replies are only of use for a client that has finished sending. */
