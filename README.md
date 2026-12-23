@@ -54,6 +54,7 @@ Limits of the original that main keeps:
 
 - The screen places the credentials in a quoted configuration text without escaping. A username or password with an apostrophe does not work here or in a feature without server control.
 - Stop has an effect only after the engine has started. A Stop during startup can be lost. With more than one worker, which is the default, the engine then never ends, and the screen allows no other Start until the application is restarted.
+- The engine fills its class tables without a lock when the first connection arrives. If two workers receive the first two connections at the same moment, the whole process can end. Server control fills the tables before the workers start.
 - UDP over iOS sockets has the limits that UDP compatibility corrects, among them connected sockets with destination port 0 and datagrams above 1,500 bytes.
 - The engine keeps running only while iOS lets the application run. Background keep-alive belongs to its own feature.
 
