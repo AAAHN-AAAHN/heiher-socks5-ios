@@ -247,7 +247,8 @@ def main():
         engine(folder / 'build', folder / 'engine')
         packages(folder / 'build', folder / 'packages')
         stages(folder / 'build')
-        upstream(folder / 'build', folder / 'suite')
+        if sys.platform == 'linux':     # Upstream's tests, and so the tool that runs them, support only Linux.
+            upstream(folder / 'build', folder / 'suite')
         build(folder / 'build')
 
 
