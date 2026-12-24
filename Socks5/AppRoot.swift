@@ -2,9 +2,9 @@ import SwiftUI
 
 @MainActor
 struct AppRoot: View {
+    let keepAlive: BackgroundKeepAlive
+    let udpEcho: PeriodicUDPEchoModel
     @State private var selectedTab = "server"
-    @StateObject private var keepAlive = BackgroundKeepAlive()
-    @StateObject private var udpEcho = PeriodicUDPEchoModel()
     @AppStorage("background.continuousLocation") private var locationEnabled = false
     @AppStorage("background.silentAudio") private var audioEnabled = false
 
@@ -13,7 +13,7 @@ struct AppRoot: View {
             ScrollView {
                 ContentView { id, credentials, preferIPv4 in
                     guard let id else {
-                        udpEcho.setServer(nil, runID: nil)
+                        udpEcho.setServer(resolve: nil, runID: nil)
                         return
                     }
                     udpEcho.setServer(resolve: {

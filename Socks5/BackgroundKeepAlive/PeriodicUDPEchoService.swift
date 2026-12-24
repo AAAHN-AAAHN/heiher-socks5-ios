@@ -34,32 +34,37 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
     private struct Request {
         let settings: PeriodicUDPEchoSettings
         let resolver: ServerResolver?
-        let runID: UUID?
         let generation: UInt64
-        let episode: UUID
+        let edit: UInt64            // The generation these settings came with.
+        let episode: UInt64         // The one of the last change from Off to On.
     }
 
+    /// One address family: its association and its rounds.
     private final class Slot {
         var client: Socks5UDPClient?
-        var identity = UUID()
-        var cursor: Int?
-        var blocked = false
+        var usedAt: UInt64?         // Last use of a ready association.
+        var idleEnd: UInt64 = 0     // How long the last association was unused when it ended.
         var retries = 0
-        var retryAt: UInt64?
-        var nextRound: UInt64?
+        var retryAt: UInt64?        // Without a client, when to connect again.
+        var nextRound: UInt64?      // Rounds stay on the grid of the first one.
+        var cursor: Int?            // Next target of the round in progress.
+        var batchAt: UInt64 = 0
+        var blocked = false
         var sent = false
         var roundFailed = false
         var error: String?
+        /// Connected, or at rest until shortly before the next round.
+        var isPrepared: Bool { client.map(\.isReady) ?? (retryAt != nil && error == nil) }
     }
 
     private let queue = DispatchQueue(label: "background.udp-echo.network", qos: .utility)
     private let admission = Socks5UDPClient.Admission()
     private let ingress = NSLock()
     private var latest = PeriodicUDPEchoSettings()
-    private var episode = UUID()
+    private var edit: UInt64 = 0
+    private var episode: UInt64 = 0
     private var resolver: ServerResolver?
     private var runID: UUID?
-    private var constantServer: Socks5UDPClient.Configuration?
     private var pending: Request?
     private var queued = false
     private var closed = false
@@ -77,11 +82,16 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
     private var sentCount: UInt64 = 0
     private var publishAfter: UInt64 = 0
     private var countPublicationAt: UInt64?
-    private var pumpQueued = false
     private var driving = false
-    private var nextSlot = 0
+    private var idleLimit = PeriodicUDPEchoService.serverIdleLimit
     private static let payload: [UInt8] = [0]
     private static let second: UInt64 = 1_000_000_000
+    /// The app's server ends an association that was unused for this long. One
+    /// that pauses for almost as long is replaced in time for its next round.
+    private static let serverIdleLimit = 60 * second
+    /// Datagrams handed to a relay at once. Its receive buffer holds this many
+    /// unread ones; a larger round would overflow it before the server reads.
+    private static let batchLimit = 512
 
     init(prepareObserver: (@Sendable () -> IOObserver?)? = nil,
          onState: @escaping @Sendable (State) -> Void) {
@@ -105,31 +115,21 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
     /// The admission generation changes synchronously, before any queued parsing.
     func update(_ settings: PeriodicUDPEchoSettings) {
         enqueue {
-            if settings.enabled && !latest.enabled { episode = UUID() }
+            // New destinations or a new period use the same associations.
+            edit = admission.begin(enabled: settings.enabled,
+                                   keepsConnections: settings.enabled && latest.enabled)
+            if settings.enabled && !latest.enabled { episode = edit }
             latest = settings
-            return true
-        }
-    }
-
-    func setServer(_ configuration: Socks5UDPClient.Configuration?, runID: UUID?) {
-        enqueue {
-            guard self.runID != runID || constantServer != configuration ||
-                (resolver == nil) != (configuration == nil) else { return false }
-            constantServer = configuration
-            self.runID = configuration == nil ? nil : runID
-            if let configuration { resolver = { configuration } }
-            else { resolver = nil }
-            return true
+            return edit
         }
     }
 
     func setServer(resolve: ServerResolver?, runID: UUID?) {
         enqueue {
-            guard self.runID != runID || (resolver == nil) != (resolve == nil) else { return false }
-            constantServer = nil
+            guard self.runID != runID || (resolver == nil) != (resolve == nil) else { return nil }
             self.runID = resolve == nil ? nil : runID
             resolver = resolve
-            return true
+            return admission.begin(enabled: latest.enabled)
         }
     }
 
@@ -142,20 +142,18 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
         ingress.unlock()
         queue.async {
             self.timer.cancel()
-            self.closeClients()
+            self.slots.forEach(self.close)
             self.current = nil
             self.plan = nil
             self.observer = nil
         }
     }
 
-    private func enqueue(_ change: () -> Bool) {
+    private func enqueue(_ change: () -> UInt64?) {
         ingress.lock()
-        guard !closed else { ingress.unlock(); return }
-        guard change() else { ingress.unlock(); return }
-        let generation = admission.begin(enabled: latest.enabled)
-        pending = Request(settings: latest, resolver: resolver, runID: runID,
-                          generation: generation, episode: episode)
+        guard !closed, let generation = change() else { ingress.unlock(); return }
+        pending = Request(settings: latest, resolver: resolver, generation: generation,
+                          edit: edit, episode: episode)
         let start = !queued
         queued = true
         ingress.unlock()
@@ -169,30 +167,41 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
         queued = false
         ingress.unlock()
         guard let request, admission.isCurrent(request.generation) else { return }
-        let changed = current?.settings != request.settings
+        let edited = current?.edit != request.edit
+        let reconnects = current.map { !admission.keepsConnection($0.generation) } ?? true
         if current?.episode != request.episode { sentCount = 0 }
         current = request
-        closeClients()
-        server = nil
+        // Not even a cancelled parse may leave the plan of older settings.
+        if edited { plan = nil }
         prepareAt = nil
-        if changed {
-            slots.forEach { $0.nextRound = nil }
+        if reconnects {
+            server = nil
+            idleLimit = Self.serverIdleLimit
+        }
+        for slot in slots {
+            if edited { slot.nextRound = nil }
+            if reconnects {
+                close(slot)
+                slot.idleEnd = 0
+                slot.retries = 0
+            }
+            slot.cursor = nil
+            slot.retryAt = nil
+            slot.sent = false
+            slot.error = nil
         }
         guard request.settings.enabled else {
-            plan = nil
-            slots.forEach { $0.nextRound = nil }
             show("Off")
             armTimer()
             return
         }
         do {
-            if changed || plan == nil {
+            if plan == nil {
                 plan = try Self.parse(request.settings) { self.admission.isCurrent(request.generation) }
             }
         } catch InputError.cancelled {
             return
         } catch {
-            plan = nil
             show(error.localizedDescription)
             armTimer()
             return
@@ -263,20 +272,12 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
         return Plan(targets: targets, interval: milliseconds * 1_000_000)
     }
 
-    private func closeClients() {
-        for slot in slots {
-            slot.identity = UUID()
-            let client = slot.client
-            slot.client = nil
-            slot.cursor = nil
-            slot.blocked = false
-            slot.retries = 0
-            slot.retryAt = nil
-            slot.sent = false
-            slot.roundFailed = false
-            slot.error = nil
-            client?.stop()
-        }
+    private func close(_ slot: Slot) {
+        slot.client?.stop()
+        slot.client = nil
+        slot.usedAt = nil
+        slot.cursor = nil
+        slot.blocked = false
     }
 
     private func drive() {
@@ -286,7 +287,7 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
         guard let current, admission.permits(current.generation), let plan else { return }
         let now = DispatchTime.now().uptimeNanoseconds
         if server == nil {
-            guard current.runID != nil, let resolve = current.resolver else {
+            guard let resolve = current.resolver else {
                 show("Waiting for SOCKS5 server")
                 return
             }
@@ -314,129 +315,129 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
         }
         prepareAt = nil
         guard admission.permits(current.generation), let server, let observer else { return }
-        for index in slots.indices where !plan.targets[index].isEmpty {
+        for (index, targets) in plan.targets.enumerated() {
             let slot = slots[index]
+            guard !targets.isEmpty else { close(slot); continue }
+            if let renewal = renewal(of: slot, now: now), now >= renewal { close(slot) }
             if let client = slot.client {
                 client.advance(now: now)
-            } else if slot.retryAt == nil || now >= slot.retryAt! {
-                let identity = UUID()
-                slot.identity = identity
+            } else if slot.retryAt.map({ now >= $0 }) ?? true {
                 slot.retryAt = nil
                 let client = Socks5UDPClient(queue: queue, admission: admission,
                                             generation: current.generation, onEvent: { [weak self] event in
-                    self?.event(event, index: index, identity: identity, generation: current.generation)
+                    self?.event(event, index: index)
                 }, observe: observer)
                 slot.client = client
                 client.start(configuration: server, now: now)
             }
-        }
-        for slot in slots where slot.client?.isReady == true && slot.cursor == nil {
-            if let deadline = slot.nextRound, now >= deadline {
-                slot.cursor = 0
-                slot.roundFailed = false
-                requestPump()
-            }
+            sendBatch(slot, to: targets, every: plan.interval, generation: current.generation)
         }
         showProgress()
     }
 
-    private func event(_ event: Socks5UDPClient.Event, index: Int, identity: UUID, generation: UInt64) {
-        guard admission.permits(generation), slots[index].identity == identity else { return }
+    /// How long before a round its connection is replaced.
+    private var renewalLead: UInt64 { min(Socks5UDPClient.setupLimit, idleLimit / 2) }
+
+    /// When to replace an association that will have paused for too long at its
+    /// next round. Nil while that round can use it, even if its timer is late.
+    private func renewal(of slot: Slot, now: UInt64) -> UInt64? {
+        guard slot.cursor == nil, let usedAt = slot.usedAt else { return nil }
+        let round = slot.nextRound ?? now
+        if round - usedAt > idleLimit - renewalLead { return round - renewalLead }
+        // After a suspension the server may have ended it already.
+        return now - usedAt > idleLimit ? now : nil
+    }
+
+    private func event(_ event: Socks5UDPClient.Event, index: Int) {
         let slot = slots[index]
+        let now = DispatchTime.now().uptimeNanoseconds
         switch event {
         case .ready:
+            slot.usedAt = now
             slot.retries = 0
             slot.error = nil
-            if slot.nextRound == nil {
-                slot.cursor = 0
-                slot.roundFailed = false
+            // Rounds that passed without a connection are skipped, not sent late.
+            if let plan, let round = slot.nextRound {
+                slot.nextRound = Self.next(round, every: plan.interval, after: now)
             }
-            requestPump()
         case .writable:
             slot.blocked = false
-            requestPump()
         case .failed(let message):
-            let client = slot.client
-            slot.client = nil
-            slot.identity = UUID()
-            slot.cursor = nil
-            slot.blocked = false
-            slot.sent = false
-            slot.error = message
-            let seconds = min(30, 1 << min(slot.retries, 5))
-            slot.retries = min(slot.retries + 1, 5)
-            slot.retryAt = Self.after(DispatchTime.now().uptimeNanoseconds, UInt64(seconds) * Self.second)
-            client?.stop()
+            let pause = slot.cursor == nil ? slot.usedAt.map { now - $0 } ?? 0 : 0
+            let before = slot.idleEnd
+            slot.idleEnd = pause
+            close(slot)
+            if let round = slot.nextRound, pause >= Self.second {
+                // One unused association can end for any reason. A second end in a
+                // row after a similar pause shows the limit of the server.
+                if max(before, pause) - min(before, pause) <= pause / 8 { idleLimit = min(idleLimit, before, pause) }
+                // Connect again in time for the next round, or now if that is near.
+                slot.retryAt = max(now + renewalLead, round) - renewalLead
+            } else {
+                slot.sent = false
+                slot.error = message
+                slot.retryAt = Self.after(now, UInt64(min(30, 1 << slot.retries)) * Self.second)
+                slot.retries = min(slot.retries + 1, 5)
+            }
         }
-        showProgress()
-        armTimer()
+        drive()
     }
 
-    private func requestPump() {
-        guard !pumpQueued else { return }
-        pumpQueued = true
-        queue.async {
-            self.pumpQueued = false
-            self.pump()
+    /// Sends the due batch. A round within the limit is one batch; the batches of
+    /// a larger one are spread over its period, at most one second apart so that
+    /// the association stays in use. After a late batch the next ones follow at up
+    /// to twice the pace instead of in one burst; the last tenth absorbs the rest.
+    private func sendBatch(_ slot: Slot, to targets: [Socks5UDPClient.Address], every interval: UInt64,
+                           generation: UInt64) {
+        guard let client = slot.client, client.isReady, !slot.blocked else { return }
+        let start = DispatchTime.now().uptimeNanoseconds
+        if slot.cursor == nil, slot.nextRound.map({ start >= $0 }) ?? true {
+            // This association has outlived the pause after which the last one ended.
+            if let usedAt = slot.usedAt, start - usedAt > slot.idleEnd { slot.idleEnd = 0 }
+            slot.cursor = 0
+            slot.batchAt = start
+            slot.roundFailed = false
+            slot.nextRound = Self.next(slot.nextRound ?? start, every: interval, after: start)
         }
-    }
-
-    private func pump() {
-        guard let current, admission.permits(current.generation), let plan else { return }
-        var remaining = 256
-        var idle = 0
-        while remaining > 0 && idle < slots.count {
-            let index = nextSlot
-            nextSlot = (nextSlot + 1) % slots.count
-            let slot = slots[index]
-            guard !slot.blocked, let cursor = slot.cursor, let client = slot.client, client.isReady else {
-                idle += 1
-                continue
-            }
-            guard cursor < plan.targets[index].count else {
-                slot.cursor = nil
-                if !slot.roundFailed { slot.error = nil }
-                let now = DispatchTime.now().uptimeNanoseconds
-                if let deadline = slot.nextRound, now >= deadline {
-                    slot.nextRound = Self.after(now, plan.interval)
-                }
-                idle += 1
-                continue
-            }
-            idle = 0
-            remaining -= 1
-            switch client.send(to: plan.targets[index][cursor], payload: Self.payload) {
+        guard var cursor = slot.cursor, start >= slot.batchAt else { return }
+        let end = min(targets.count, (cursor / Self.batchLimit + 1) * Self.batchLimit)
+        while cursor < end {
+            switch client.send(to: targets[cursor], payload: Self.payload, generation: generation) {
             case .sent:
                 if sentCount < .max { sentCount += 1 }
                 slot.sent = true
-                slot.cursor = cursor + 1
-                if cursor == 0 { slot.nextRound = Self.after(DispatchTime.now().uptimeNanoseconds, plan.interval) }
             case .dropped(let code):
                 slot.roundFailed = true
                 slot.error = "UDP send error \(code); continuing at the configured period"
-                slot.cursor = cursor + 1
-                if cursor == 0 { slot.nextRound = Self.after(DispatchTime.now().uptimeNanoseconds, plan.interval) }
             case .blocked:
                 slot.blocked = true
+                return
             case .closed:
-                slot.cursor = nil
+                return
             }
-            if !admission.permits(current.generation) { return }
+            cursor += 1
+            slot.cursor = cursor
         }
-        showProgress()
-        armTimer()
-        if slots.contains(where: { $0.cursor != nil && !$0.blocked && $0.client?.isReady == true }) {
-            requestPump()
+        let now = DispatchTime.now().uptimeNanoseconds
+        slot.usedAt = now
+        if cursor < targets.count {
+            let batches = UInt64((targets.count - 1) / Self.batchLimit + 1)
+            let pause = min(Self.second, interval / 10 * 9 / batches)
+            slot.batchAt = max(Self.after(slot.batchAt, pause), Self.after(start, pause / 2))
+        } else {
+            slot.cursor = nil
+            if !slot.roundFailed { slot.error = nil }
+            // A round that outlasted its period does not start the next one late.
+            slot.nextRound = Self.next(slot.nextRound ?? now, every: interval, after: now)
         }
     }
 
     private func showProgress() {
-        guard server != nil, observer != nil else { return }
         if let error = slots.compactMap(\.error).first {
             show(error)
-        } else if slots.contains(where: { $0.sent && $0.client?.isReady == true }) {
+        } else if slots.contains(where: \.sent) {
             show("Sending UDP Echo")
-        } else if slots.contains(where: { $0.client?.isReady == true }) {
+        } else if slots.contains(where: \.isPrepared) {
             show("UDP Echo ready")
         } else {
             show("Connecting to SOCKS5 server")
@@ -470,18 +471,25 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
             if let value { deadline = min(deadline ?? value, value) }
         }
         include(countPublicationAt)
-        // A blocked/in-progress round is driven by readiness or one continuation,
-        // not by repeatedly waking at the user's period while no new round can run.
+        // A blocked round is driven by readiness, not by repeated wakeups.
+        let now = DispatchTime.now().uptimeNanoseconds
         for slot in slots {
-            if slot.client?.isReady == true && slot.cursor == nil { include(slot.nextRound) }
             include(slot.retryAt)
             include(slot.client?.setupDeadline)
+            include(renewal(of: slot, now: now))
+            guard slot.client?.isReady == true, !slot.blocked else { continue }
+            include(slot.cursor == nil ? slot.nextRound : slot.batchAt)
         }
         if let deadline {
             timer.schedule(deadline: DispatchTime(uptimeNanoseconds: deadline), leeway: .milliseconds(1))
         } else {
             timer.schedule(deadline: .distantFuture)
         }
+    }
+
+    /// The first time after `now` on the grid that `round` and the period define.
+    private static func next(_ round: UInt64, every interval: UInt64, after now: UInt64) -> UInt64 {
+        round > now ? round : after(round, ((now - round) / interval + 1) * interval)
     }
 
     private static func after(_ now: UInt64, _ duration: UInt64) -> UInt64 {

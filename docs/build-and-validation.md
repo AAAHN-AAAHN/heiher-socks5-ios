@@ -1,67 +1,85 @@
-# Build and verification infrastructure
+# Build and verification
 
 ## Purpose and scope
 
-The build system creates a product from an explicit feature composition and records evidence for the implementation actually exercised. It must not substitute a source review for a runtime test, a compiled SDK interface for an installed application, or a feature-owner result for the integrated release's execution.
-
-This guide describes the common responsibilities shared by the branches. Each branch's root README specifies its applicable feature tests and commands. The workflow and `Build/features.json` are authoritative about which stages are enabled for that checkout; a feature-only workflow is not automatically an IPA-producing workflow.
+One set of tools builds and verifies every branch. The tools contain no feature logic: a branch describes its composition as data, and each feature brings its own tests. This document explains the stages, how a branch declares its tests, and what a passed stage proves.
 
 ## Functional behavior
 
-The build validates input identity before native patching, applies each declared patch at its declared repository root, tests the resulting native engine, checks source formatting and reverses the patches to prove exact restoration. A rejected input or failed operation must not publish an earlier attempt's success as a current verdict. Each attempt validates its output name and rejects linked build/output paths before writing results and removes previous products and provenance, while retaining diagnostic logs. Before this preparation succeeds, no artifact upload path is published. CI uploads only the current step's prepared composition directory, including diagnostics after later failures, never the entire retained artifacts tree.
+`Build/build.sh` runs the named stages. Without an argument it runs `checks`, and on macOS also `product`.
 
-On Linux, the applicable paths execute native networking, C fixtures and platform-independent Swift models. Statistics-enabled compositions exercise buffered and splice paths. Apple execution adds Darwin networking, the actual iPhoneOS SDK, resource compilation and the product or Simulator stages selected by the branch. Expected platform-specific skips remain skips, not successful executions.
+| Stage | Host | Work |
+| --- | --- | --- |
+| `checks` | macOS or Linux | Source, inheritance and documents; patches applied to the pinned engine; C format; upstream's own tests on Linux; engine tests; host tests; patches removed again |
+| `product` | macOS | Patched `HevSocks5Server.xcframework`, SDK tests, iOS archive with version 3.0.0 build 1 and its content |
+| `ipa` | macOS | Unsigned IPA, symbols, framework, source, history, build information and SHA-256 list from that archive |
 
-The integrated release validates a freshly generated patched framework, the declared production Swift sources, an ARM64 archive and an unsigned IPA. It also exercises seeded original/remapped Simulator installations and the actual integrated, background-audio and traffic-statistics UI tests. These are separate gates, not a single interchangeable success flag.
+An IPA is built only when `ipa` is named. `Build/ui_tests.py NAME` runs one UI test file against the application and the framework of the `product` stage on a new Simulator.
 
-Each result applies to its recorded source, toolchain and executed stage. The retained runtime evidence covers native host execution, the iPhoneOS SDK, archive/unsigned IPA and Simulator behavior. It does not establish SideStore installation, LiveContainer guest execution or physical background survival. A documentation-only revision preserves the runtime inputs but is not a new execution of those layers.
+The workflow `.github/workflows/verify-build.yml` runs `checks` on Ubuntu and macOS, `product` once, and every UI test as its own job, for each push to a branch of the structure. A manual run with the option `ipa` packages the IPA after all other jobs of the same commit have passed.
 
 ## Implementation and ownership
 
-`Build/features.json` supplies the composition name, features, native source revisions and ordered patch list. `Build/upstream.json` and `Build/baseline-framework.json` bind the common native inputs and committed unpatched framework. Build code selects behavior from declared features rather than a branch-name substring. Default CI checkout uses the event commit SHA; a reusable workflow may explicitly select a ref. The tested-commit record identifies the actual resolved source.
+`Build/features.json` is the only build file that differs between branches:
 
-`Build/check.py` owns baseline, patch-application, formatting, reversal, composition and resource checks. The declared native HEAD and whole tracked working-tree and index equality, including executable modes, are required at native input and restoration boundaries. Raw native bytes and Git modes are compared directly with the pinned tree, independent of index masks and filters; ignored inputs outside known generated output roots are rejected. The build retains one application commit and checks the application worktree's raw bytes, Git modes and index at entry and before success. Source ZIP inventory, raw contents and modes must match that commit; the verified ZIP is reused for the product copy and the published source copy rather than exporting the source again. The source checkout is not overwritten by generated frameworks. The product is built from a unique disposable source copy with the exact declared generated framework substituted into that copy; completion and failure both remove that temporary copy.
+| Key | Meaning |
+| --- | --- |
+| `name` | Name of the composition and of its result folder |
+| `patches` | Native patches in application order, each with its engine repository and the upstream tests it `replaces` |
+| `owns` | Path prefixes that the branch adds to or changes from its parents |
+| `checks` | Test commands with a name and a stage |
+| `ui` | UI test files with an optional host fixture, final check and bundle identifier |
 
-Source-composition checks compare feature-owned paths, contents and executable modes with their immutable owners. Documentation has its own current-parent contract in `docs/documentation.json`; it does not change executable source locks. Where a standalone feature's source predicate is inapplicable to the combined application, the original predicate runs in that feature's exact worktree. File equality and separate integrated checks connect the owned implementation to release.
+Checks belong to one of five stages: `source` (patched engine source), `native` (built engine, once with buffered and on Linux also with splice transfers), `host` (host compilers and the buffered engine), `apple` (macOS with the patched framework) and `package` (the archived application). A command receives the paths it needs through the placeholders `{core}`, `{mode}`, `{out}`, `{framework}` and `{app}`.
 
-In the release, `Build/release_source.py` verifies the generated framework inventory, source identity, completion prerequisites and copied non-framework files. `Build/verify_release.py` checks the actual device product. The IPA comparison requires the complete regular-file inventory and bytes, Unix file types and permissions, valid CRCs, unique entries and only expected usable directories. Directory records may be omitted without changing the actual payload contract. Source symlinks and unexpected package file types are not accepted as ordinary resources.
+`Build/check.py` verifies the source. Its inheritance check reads the real parent commits and determines for every file which branch provides it. A file that differs from its owner's version must be covered by `owns`, two parents that changed the same file require a declared merge, and the patches, checks and UI tests of a parent must all be present in their order. No branch-specific hash or source text is stored in a tool.
 
-Resource verification checks the original silent WAV, permissions and scene declarations, the compiled AppIcon catalog and fallback images, actual ARM64/iPhoneOS/minimum-OS metadata, required native definitions and the executable/dSYM UUID correspondence. Actual product hashes identify bytes; source identities identify the code. An unsigned CI product and a subsequently signed installation are different byte-level objects.
+`Tests/upstream_tests.py` runs the functional tests that the engine's authors ship with the pinned source on the patched engine. A patch that changes upstream behavior on purpose names the affected tests, and exactly those must fail. Any other difference from the original is therefore reported.
+
+`Build/ui_tests.py` creates a new Simulator for a UI test file and compiles the file together with `Build/UITestSupport.swift`, which replaces the text of a field and requires the new one. The tests start when the machine has settled after the boot of the device.
+
+The engine is cloned at the pinned commit into a separate folder and must match it exactly before patches are applied and after they are removed. The application is built from a copy of the commit in which only the framework is replaced, so tracked files never change.
 
 ## Design rationale and resource cost
 
-Explicit composition keeps independent features separable and prevents a test from silently exercising an unintended engine. Clean source and generated-product boundaries make artifacts traceable without replacing source files in place. Exact patch reversal detects changes outside the intended native edits. Package type and permission checks matter because identical file contents are not sufficient to make a valid executable or ordinary resource.
+A single copy of the tools prevents branches from verifying different things under the same name. Tests stay with the feature they verify and run again in every branch that inherits the feature, because the combination is new even when the test is not.
 
-Verification scripts and temporary XCTest code are outside the application target. Their subprocesses, hashing, temporary worktrees and package scans are build-time costs. They add no runtime payload copy, audio timer, registry lock or networking dependency. Feature runtime costs remain described by their owners; a successful build does not establish minimum CPU, RAM, latency or battery use.
+UI tests are separate jobs so that each has a fresh device and its own time limit. A failing step prints the end of its log, and all logs are kept as artifacts. Verification runs only on build machines; nothing of it is part of the application.
 
 ## Verification contract
 
-| Layer | What is checked | What the result does not prove |
+| Evidence | Proves | Does not prove |
 | --- | --- | --- |
-| Documentation and source | Current-parent copies, structure, links, frozen code, declared ownership, source locks and worktree/index state | Behavior of every possible input or device state |
-| Model and controlled-boundary tests | Actual model/controller or C implementation with specified return values, failures and orderings | Unscripted operating-system or physical-network behavior |
-| Native networking | Actual sockets, complete payloads, address/peer rules, cancellation and cumulative accounting | Phone radio, hotspot, VPN or installer behavior |
-| Sanitizer and optimized builds | Required fixture memory/undefined-behavior checks and optimized-path invariants | Instrumentation of every library path or absence of every possible defect |
-| SDK and archive | Real target compilation, linked implementation and complete unsigned product structure | Signed-device installation or prolonged background survival |
-| Simulator | Real application/UI execution, saved state and selected original/remapped identities | SideStore or LiveContainer physical execution |
-| Physical deployment | Only a separately recorded device installation and execution qualifies | Any unexecuted permission, interruption, resource or survival scenario |
+| Source checks | The branch is what it declares and contains its parents | Any behavior |
+| Engine and host tests | Behavior of the real engine or model with real sockets or controlled inputs | Behavior of iOS |
+| Framework and archive | The code compiles and links for every target with warnings as errors | That it runs |
+| Package check | Version, minimum system, permissions, resources and matching symbols of the archive | Installation |
+| Simulator | The real application and its screens on an iPhone 16 with the newest iOS 27 of the build machine, iOS 27.2 with Xcode 27.1 | Signing, SideStore, LiveContainer, hotspot, suspension, power use |
+| Device | Only a recorded run on that device counts | Other installation methods or situations |
 
-The baseline/input/package regression fixtures retain their valid inputs and deliberate invalid controls. Checks do not relax assertion policy, warning thresholds, formatting requirements, subprocess limits or cleanup failures to obtain success. Source and product manifests retain exact identities even when a later stage fails. Machine-readable evidence is not rewritten into a narrative claim that an unexecuted stage passed.
+`Tests/build_contract.py` and `Tests/documentation_contract.py` feed the tools damaged repositories, patches, test results, documents and packages and require the intended rejection for each. `Tests/tcp_smoke.py` opens a real connection through the built engine, and `Tests/tcp_smoke_contract.py` shows that it notices wrong replies.
 
-Verification is organized by the invariant under test: input identity before patching, exact restored source after patch reversal, service and payload behavior during execution, and complete source-to-product correspondence at packaging. Deliberately invalid controls must be rejected for the intended reason; their rejection is not an application failure. An observational profile documenting a known limitation remains distinct from a required supported-profile test.
+No result replaces another. Runs on a device with SideStore or LiveContainer have not been executed by these tools.
 
 ## Operation and limitations
 
-Product archives and integrated Simulator build commands use version `3.0.0`, build `1`. Standalone feature XCTest fixtures retain the upstream project version unless their runner explicitly overrides it. The upstream Xcode project remains unchanged; explicit build settings supply the release version.
+Use a clean clone with complete history. Python 3.12, a C compiler, Swift 6 and clang-format 18 are required. On Linux, upstream's tests also need root or sudo, iproute2, nftables and a kernel with IPv6. `product` needs Xcode 27. Results and logs are in the artifacts folder of the repository, intermediate files in its .build folder; both are ignored by Git.
 
-Use a full-history checkout and a clean workspace. For the baseline, start with `python3 Build/check.py baseline`, `python3 Build/check.py composition` and `bash Build/build.sh`. Feature READMEs specify their dedicated audit entry points. The integrated path uses `bash Build/build.sh`, `bash Build/check_swift_sdk.sh`, `python3 Build/verify_release.py`, `python3 Build/simulator_review.py`, `python3 Build/ui_review.py` and `python3 Build/record_evidence.py` on the applicable platform.
+```bash
+bash Build/build.sh checks
+bash Build/build.sh product
+python3 Build/ui_tests.py NAME
+bash Build/build.sh ipa
+```
 
-On an Apple host the release build defaults `BUILD_IPA` to `1`; `BUILD_IPA=1 bash Build/build.sh` makes that archive-producing choice explicit, while `BUILD_IPA=0` skips it. The release workflow explicitly supplies `1`. Run the SDK/product/Simulator commands on an Apple host only after their required source/native/archive stages succeed. A source archive without the recorded Git history cannot satisfy ancestry or exact-owner checks merely by being unpacked and initialized as a new repository.
+To update an original project, change the commits in `Build/upstream.json` on main, build the framework there with the `product` stage, commit it with its record, and then merge from parent to child in the order of the branch structure. A native patch may be dropped only when the original provides the same behavior.
 
-Run `python3 Build/check_documentation.py` for reproducible document and frozen-input validation. The optional `--live-parents` mode additionally compares recorded parent revisions with current remote refs. `python3 Tests/documentation_contract.py` exercises document-contract rejection cases without modifying application branches or products.
+A push run also requires that the recorded parents are the current heads of the parent branches, so push a parent before or together with its children. Test limits are not raised to make a slow run pass; repeat the affected job instead.
 
-Configured minimum iOS 17.2, the physical iOS 27 target and the actual SDK used by an artifact are different properties. SideStore standalone and LiveContainer guest installation require their own signing, container and runtime evidence. Physical permissions, external providers, audio interruptions, lock/suspension, prolonged background execution and device resource measurements cannot be inferred from host or Simulator success.
+The unsigned IPA is signed during installation. Its hash identifies the build output, not the installed application.
 
 ## Related documents
 
-The [shared baseline](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/main-baseline.md) defines common inputs. The [documentation contract](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/documentation.md) separates prose inheritance from executable source identity. Each checkout's root README and `docs/features` directory describe its current functional and verification composition.
+- [Shared baseline](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/main-baseline.md)
+- [Documentation rules](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/documentation.md)
+- [Governing principles](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/top-level-principles.md)

@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
 """Exercise the real smoke script against controlled local SOCKS replies."""
-import hashlib
-import json
 import os
 from pathlib import Path
 import socket
@@ -11,7 +9,6 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-PREVIOUS = 'd28fb652d0e4c6a9c96199908b21f5b1cc668a1f'
 PASS = 'PASS: actual native SOCKS5 TCP echo'
 
 
@@ -58,43 +55,28 @@ def server(config, case):
 
 
 def main():
-    previous = subprocess.check_output(['git', '-C', str(ROOT), 'show', PREVIOUS + ':Tests/tcp_smoke.py'])
-    current = (ROOT / 'Tests/tcp_smoke.py').read_bytes()
-    rows = []
-    for label, source in (('previous', previous), ('current', current)):
-        for case in ('ipv4', 'ipv6', 'domain', 'invalid', 'worker-eof', 'wrong-payload', 'empty-domain'):
-            with tempfile.TemporaryDirectory(prefix='tcp-smoke-contract-') as directory:
-                root = Path(directory)
-                (root / 'smoke.py').write_bytes(source)
-                executable = root / 'server'
-                executable.write_text('#!' + sys.executable + '\n' + Path(__file__).read_text())
-                executable.chmod(0o755)
-                result = subprocess.run([sys.executable, str(root / 'smoke.py'), str(executable)],
-                                        cwd=root, env=dict(os.environ, SOCKS_SMOKE_CASE=case),
-                                        capture_output=True, text=True, timeout=20)
-                expected = case in (('ipv4', 'ipv6', 'invalid', 'worker-eof') if label == 'previous'
-                                    else ('ipv4', 'ipv6', 'domain'))
-                if (result.returncode == 0) != expected or (PASS in result.stdout) != expected:
-                    raise RuntimeError((label, case, result.returncode, result.stdout, result.stderr))
-                if label == 'current' and not expected:
-                    reason = {'invalid': 'Invalid SOCKS reply address type',
-                              'worker-eof': 'Echo worker did not complete the round trip',
-                              'empty-domain': 'Empty SOCKS reply domain',
-                              'wrong-payload': 'AssertionError'}[case]
-                    if reason not in result.stderr:
-                        raise RuntimeError(('Wrong rejection', case, result.stderr))
-                pid = int((root / 'server.pid').read_text())
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    pass
-                else:
-                    raise RuntimeError('Smoke left its server alive')
-                rows.append({'source': label, 'source_sha256': hashlib.sha256(source).hexdigest(),
-                             'case': case, 'accepted': expected, 'returncode': result.returncode,
-                             'stdout': result.stdout, 'stderr': result.stderr, 'child_reaped': True})
-    print(json.dumps({'result': 'PASS', 'cases': rows,
-                      'scope': 'Controlled local sockets; not a native-engine or iOS execution'}, indent=2))
+    reasons = {'invalid': 'Invalid SOCKS reply address type', 'empty-domain': 'Empty SOCKS reply domain',
+               'worker-eof': 'Echo worker did not complete the round trip', 'wrong-payload': 'AssertionError'}
+    for case in ('ipv4', 'ipv6', 'domain', *reasons):
+        with tempfile.TemporaryDirectory(prefix='tcp-smoke-contract-') as directory:
+            root = Path(directory)
+            executable = root / 'server'
+            executable.write_text('#!' + sys.executable + '\n' + Path(__file__).read_text())
+            executable.chmod(0o755)
+            result = subprocess.run([sys.executable, str(ROOT / 'Tests/tcp_smoke.py'), str(executable)],
+                                    cwd=root, env=dict(os.environ, SOCKS_SMOKE_CASE=case),
+                                    capture_output=True, text=True, timeout=20)
+            accepted = case not in reasons
+            if (result.returncode == 0) != accepted or (PASS in result.stdout) != accepted or \
+                    reasons.get(case, '') not in result.stderr:
+                raise RuntimeError((case, result.returncode, result.stdout, result.stderr))
+            try:
+                os.kill(int((root / 'server.pid').read_text()), 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise RuntimeError('Smoke left its server alive')
+            print('PASS', case)
 
 
 if __name__ == '__main__':
