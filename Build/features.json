@@ -1,77 +1,57 @@
 {
-  "base_commit": "e30ded4906f98c2ef494fdfb5f3fd98759cc3818",
-  "features": [
-    "udp",
-    "statistics",
-    "background",
-    "server",
-    "settings",
-    "icon"
-  ],
   "name": "integrated",
   "patches": [
-    {
-      "file": "hev-udp-port-zero.patch",
-      "repository": "."
-    },
-    {
-      "file": "hev-udp-sockaddr.patch",
-      "repository": "src/core"
-    },
-    {
-      "file": "hev-udp-peer-filter.patch",
-      "repository": "src/core"
-    },
-    {
-      "file": "hev-udp-dynamic-buffer.patch",
-      "repository": "src/core"
-    },
-    {
-      "file": "hev-netaddr-result.patch",
-      "repository": "."
-    },
-    {
-      "file": "hev-udp-domain.patch",
-      "repository": "src/core"
-    },
-    {
-      "file": "hev-session-setup.patch",
-      "repository": "."
-    },
-    {
-      "file": "hev-server-lifecycle.patch",
-      "repository": "."
-    },
-    {
-      "file": "hev-socket-meter-task.patch",
-      "repository": "third-part/hev-task-system"
-    },
-    {
-      "file": "hev-socket-meter-core.patch",
-      "repository": "src/core"
-    },
-    {
-      "file": "hev-socket-meter-server.patch",
-      "repository": "."
-    },
-    {
-      "file": "hev-socket-meter-writer.patch",
-      "repository": "."
-    },
-    {
-      "file": "hev-server-startup-stop.patch",
-      "repository": "."
-    },
-    {
-      "file": "hev-socks5-listener-info.patch",
-      "repository": "."
-    }
+    {"file": "hev-udp-port-zero.patch", "repository": "src/core"},
+    {"file": "hev-udp-sockaddr.patch", "repository": "src/core"},
+    {"file": "hev-udp-peer-filter.patch", "repository": "src/core", "replaces": ["test_relay_drops_other_ip_before_client_dst"]},
+    {"file": "hev-udp-dynamic-buffer.patch", "repository": "src/core", "replaces": ["test_oversize_datagram_is_survivable"]},
+    {"file": "hev-udp-relay-errors.patch", "repository": "src/core"},
+    {"file": "hev-netaddr-result.patch", "repository": "."},
+    {"file": "hev-udp-domain.patch", "repository": "src/core"},
+    {"file": "hev-udp-fixed-port.patch", "repository": ".", "replaces": ["test_udp_port_fixed_dst_address", "test_udp_port_fixed_same_client"]},
+    {"file": "hev-udp-idle-timeout.patch", "repository": "."},
+    {"file": "hev-socket-meter-task.patch", "repository": "third-part/hev-task-system"},
+    {"file": "hev-socket-meter-core.patch", "repository": "src/core"},
+    {"file": "hev-socket-meter-server.patch", "repository": "."},
+    {"file": "hev-socket-meter-writer.patch", "repository": "."},
+    {"file": "hev-server-lifecycle.patch", "repository": "."},
+    {"file": "hev-server-startup-stop.patch", "repository": "."},
+    {"file": "hev-server-signals.patch", "repository": "."},
+    {"file": "hev-socks5-listener-info.patch", "repository": "."}
   ],
-  "sources": {
-    ".": "d23aaad702eb532ddb7c03be4598ed6f79cb79c1",
-    "src/core": "b43fa857fb39c854da01d13bc55eded66b4f4a3b",
-    "third-part/hev-task-system": "ded55c412b3951bc7decb5cb3b9135701e762998",
-    "third-part/yaml": "0c82efd10dc67b9e7f159d2c7f5d1dc3c1b5bc11"
-  },
-  "upstream_app": "180012e8b9dbaa2002a68ebd2c75bccebcfb789c"
+  "owns": [
+    "Socks5.xcodeproj/",
+    "Socks5/AppRoot.swift",
+    "Socks5/ContentView.swift",
+    "Socks5/Info.plist",
+    "Socks5/Socks5App.swift",
+    "Tests/Integration/"
+  ],
+  "checks": [
+    {"name": "tcp-smoke", "stage": "native", "command": ["python3", "Tests/tcp_smoke.py", "{core}/bin/hev-socks5-server"]},
+    {"name": "udp", "stage": "native", "command": ["python3", "Tests/udp_checks.py", "--core", "{core}", "--mode", "{mode}", "--out", "{out}"]},
+    {"name": "socket-io", "stage": "native", "command": ["python3", "Tests/SocketIO/run.py", "--core", "{core}", "--mode", "{mode}", "--out", "{out}"]},
+    {"name": "metering-cost", "stage": "native", "command": ["python3", "Tests/SocketIO/benchmark.py", "--core", "{core}", "--mode", "{mode}", "--out", "{out}"]},
+    {"name": "statistics", "stage": "host", "command": ["python3", "Tests/Statistics/run_checks.py", "--core", "{core}", "--out", "{out}"]},
+    {"name": "udp-echo", "stage": "native", "command": ["python3", "Tests/Background/check_udp_echo.py", "--core", "{core}", "--out", "{out}"]},
+    {"name": "audio", "stage": "host", "command": ["python3", "Tests/Background/check_audio.py", "--out", "{out}"]},
+    {"name": "audio-sdk", "stage": "apple", "command": ["bash", "Tests/Background/check_audio_sdk.sh"]},
+    {"name": "server-control", "stage": "host", "command": ["python3", "Tests/ServerControl/run_checks.py"]},
+    {"name": "server-control-engine", "stage": "native", "command": ["python3", "Tests/ServerControl/native_checks.py", "--core", "{core}", "--out", "{out}"]},
+    {"name": "settings", "stage": "host", "command": ["python3", "Tests/Settings/run_checks.py"]},
+    {"name": "settings-engine", "stage": "native", "command": ["python3", "Tests/Settings/native_checks.py", "--core", "{core}", "--out", "{out}"]},
+    {"name": "icon-source", "stage": "source", "command": ["python3", "Tests/AppIcon/check_icon.py"]},
+    {"name": "icon-package", "stage": "package", "command": ["python3", "Tests/AppIcon/check_package.py", "{app}", "{out}"]},
+    {"name": "integrated", "stage": "native", "command": ["python3", "Tests/Integration/check_app.py", "--core", "{core}", "--out", "{out}"]}
+  ],
+  "ui": [
+    {"name": "statistics", "tests": "Tests/Statistics/StatisticsUITests.swift"},
+    {"name": "audio", "tests": "Tests/Background/AsyncAudioUITests.swift", "verify": ["sh", "-c", "test -s \"$1\" && ! grep -F \"This method can lead to UI unresponsiveness\" \"$1\"", "-", "{out}/ui-test.log"]},
+    {"name": "udp-echo", "tests": "Tests/Background/PeriodicUDPEchoUITests.swift", "fixture": ["python3", "Tests/Background/udp_echo_receiver.py"]},
+    {"name": "server-control", "tests": "Tests/ServerControl/ServerControlUITests.swift"},
+    {"name": "settings", "tests": "Tests/Settings/SettingsPersistenceUITests.swift", "verify": ["python3", "Tests/Settings/verify_saved_file.py", "{container}"]},
+    {"name": "app-icon", "tests": "Tests/AppIcon/AppIconUITests.swift"},
+    {"name": "integrated", "tests": "Tests/Integration/IntegratedUITests.swift", "fixture": ["python3", "Tests/Background/udp_echo_receiver.py"]},
+    {"name": "integrated-resigned", "tests": "Tests/Integration/IntegratedUITests.swift", "fixture": ["python3", "Tests/Background/udp_echo_receiver.py"], "bundle_id": "hev.Socks5.ABCDE12345"}
+  ]
 }
