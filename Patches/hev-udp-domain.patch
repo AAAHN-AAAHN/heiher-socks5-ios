@@ -1,144 +1,56 @@
-diff --git a/src/hev-socks5-client-tcp.c b/src/hev-socks5-client-tcp.c
-index 167baeef6bb54b8a0785f586dd4e0789cd95501d..644cbc89afa35604942a9e927a6779ca9dc963fc 100644
---- a/src/hev-socks5-client-tcp.c
-+++ b/src/hev-socks5-client-tcp.c
-@@ -23,11 +23,14 @@ hev_socks5_client_tcp_new_name (const char *name, int port)
-     HevSocks5Addr addr;
-     int res;
- 
-+    res = hev_socks5_addr_from_name (&addr, name, port);
-+    if (res < 0)
-+        return NULL;
-+
-     self = hev_malloc0 (sizeof (HevSocks5ClientTCP));
-     if (!self)
-         return NULL;
- 
--    hev_socks5_addr_from_name (&addr, name, port);
-     res = hev_socks5_client_tcp_construct (self, &addr);
-     if (res < 0) {
-         hev_free (self);
-diff --git a/src/hev-socks5-misc-priv.h b/src/hev-socks5-misc-priv.h
-index 01877bdcee48b6a9527c6141130e44c0850de924..fc8af6fd4874ac54ef72437a3adf7359d4cbeaca 100644
---- a/src/hev-socks5-misc-priv.h
-+++ b/src/hev-socks5-misc-priv.h
-@@ -11,6 +11,7 @@
- #define __HEV_SOCKS5_MISC_PRIV_H__
- 
- #include <hev-sys.h>
-+#include <string.h>
- 
- #include <hev-task.h>
- #include <hev-task-io.h>
-@@ -22,6 +23,16 @@
- extern "C" {
- #endif
- 
-+/* Inspect only a complete address, after validating its declared byte length.
-+ * A name must be nonempty and retain its complete native string identity. */
-+static inline int
-+hev_socks5_addr_name_invalid (const HevSocks5Addr *addr)
-+{
-+    return addr->atype == HEV_SOCKS5_ADDR_TYPE_NAME &&
-+           (!addr->domain.len ||
-+            memchr (addr->domain.addr, 0, addr->domain.len) != NULL);
-+}
-+
- int hev_socks5_socket (int type);
- 
- const char *hev_socks5_addr_into_str (const HevSocks5Addr *addr, char *buf,
-diff --git a/src/hev-socks5-misc.c b/src/hev-socks5-misc.c
-index 23592ff37678e7687e3647691273a96e236f12f9..b3e667d05cc89c30d5b03ad6ef50e0321fd67188 100644
---- a/src/hev-socks5-misc.c
-+++ b/src/hev-socks5-misc.c
-@@ -137,9 +137,12 @@ int
- hev_socks5_addr_from_name (HevSocks5Addr *addr, const char *name, int _port)
- {
-     uint16_t port = _port;
-+    size_t len = strnlen (name, 256);
-+    if (!len || len == 256)
-+        return -1;
-     addr->atype = HEV_SOCKS5_ADDR_TYPE_NAME;
--    strncpy ((char *)addr->domain.addr, name, 256);
--    addr->domain.len = strlen ((char *)addr->domain.addr);
-+    memcpy (addr->domain.addr, name, len);
-+    addr->domain.len = len;
-     memcpy ((char *)addr->domain.addr + addr->domain.len, &port, 2);
-     return 4 + addr->domain.len;
- }
-@@ -217,6 +220,8 @@ hev_socks5_addr_into_sockaddr6 (const HevSocks5Addr *addr,
-     case HEV_SOCKS5_ADDR_TYPE_NAME: {
-         char name[256];
-         uint16_t port;
-+        if (hev_socks5_addr_name_invalid (addr))
-+            return -1;
-         memcpy (name, addr->domain.addr, addr->domain.len);
-         name[addr->domain.len] = '\0';
-         memcpy (&port, addr->domain.addr + addr->domain.len, 2);
 diff --git a/src/hev-socks5-udp.c b/src/hev-socks5-udp.c
-index 60d8b471190e2b734abfcde5d7d4b33b1a61372e..0900acd9c1e48ad6169302bd6459b35e88f9d407 100644
+index 418fb56eaab3d3c90ea5ce04b478e18dee51f01e..2bcc3504b2d9e1928dbf8abdb91132bbe66ca8fa 100644
 --- a/src/hev-socks5-udp.c
 +++ b/src/hev-socks5-udp.c
-@@ -605,8 +605,8 @@ hev_socks5_udp_sendmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
-         int addrlen;
- 
-         addrlen = hev_socks5_addr_len (msgv[i].addr);
--        if (addrlen <= 0 || addrlen > UINT8_MAX - 3 ||
--            msgv[i].len > UINT16_MAX ||
-+        if (addrlen <= 0 || hev_socks5_addr_name_invalid (msgv[i].addr) ||
-+            addrlen > UINT8_MAX - 3 || msgv[i].len > UINT16_MAX ||
-             expected > (size_t)SSIZE_MAX - (3 + addrlen + msgv[i].len)) {
-             LOG_D ("%p socks5 udp addr", self);
-             return -1;
-@@ -754,7 +754,8 @@ hev_socks5_udp_sendmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
-         int addrlen;
- 
-         addrlen = hev_socks5_addr_len (msgv[i].addr);
--        if (addrlen <= 0 || msgv[i].len > (size_t)SSIZE_MAX - (3 + addrlen)) {
-+        if (addrlen <= 0 || hev_socks5_addr_name_invalid (msgv[i].addr) ||
-+            msgv[i].len > (size_t)SSIZE_MAX - (3 + addrlen)) {
-             LOG_D ("%p socks5 udp addr", self);
-             return -1;
+@@ -666,12 +666,12 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+             return res;
          }
-@@ -850,6 +851,7 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
  
-     for (i = 0; i < num; i++) {
-         HevSocks5UDPHdr udp;
-+        HevSocks5Addr *addr;
-         struct iovec iov[2];
-         struct msghdr mh = { 0 };
-         int addrlen;
-@@ -920,14 +922,20 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
-             hev_socks5_set_timeout (HEV_SOCKS5 (self), 0);
-             return rlen ? rlen : -1;
+-        if (udp.hdrlen < 5) {
++        addrlen = hev_socks5_addr_len (&udp.addr);
++        if (addrlen <= 0 || udp.hdrlen != 3 + addrlen) {
+             LOG_D ("%p socks5 udp head len", self);
+             goto broken;
          }
-+        addr = msgv[i].buf;
-+        addr->atype = udp.addr.atype;
-+        addr->domain.len = udp.addr.domain.len;
-+        if (hev_socks5_addr_name_invalid (addr)) {
-+            errno = EINVAL;
-+            hev_socks5_set_timeout (HEV_SOCKS5 (self), 0);
-+            return rlen ? rlen : -1;
-+        }
-         if (buffers)
-             udp_buffer_used (&buffers[i], addrlen + udp.datlen);
  
--        msgv[i].addr = msgv[i].buf;
-+        msgv[i].addr = addr;
-         msgv[i].buf = iov[1].iov_base;
-         msgv[i].len = udp.datlen;
--        msgv[i].addr->atype = udp.addr.atype;
--        msgv[i].addr->domain.len = udp.addr.domain.len;
+-        addrlen = udp.hdrlen - 3;
+         udp.datlen = ntohs (udp.datlen);
+         size = addrlen + udp.datlen;
+         if (buffer && (size > UDP_BUF_SIZE)) {
+@@ -726,6 +726,17 @@ broken:
+     return rlen ? rlen : -1;
+ }
  
-         rlen++;
-     }
-@@ -999,7 +1007,8 @@ retry:
-         if (udp->addr.atype == HEV_SOCKS5_ADDR_TYPE_NAME && mvec[i].msg_len < 5)
-             continue;
-         addrlen = hev_socks5_addr_len (&udp->addr);
--        if (addrlen <= 0 || (size_t)(3 + addrlen) > mvec[i].msg_len)
-+        if (addrlen <= 0 || (size_t)(3 + addrlen) > mvec[i].msg_len ||
-+            hev_socks5_addr_name_invalid (&udp->addr))
-             continue;
-         doff = 3 + addrlen;
++/* Empty names, names with a NUL byte and address pairs are no destination. */
++static int
++udp_addr_valid (const HevSocks5Addr *addr)
++{
++    if (addr->atype == HEV_SOCKS5_ADDR_TYPE_NAME)
++        return addr->domain.len &&
++               !memchr (addr->domain.addr, 0, addr->domain.len);
++
++    return addr->atype <= HEV_SOCKS5_ADDR_TYPE_IPV6;
++}
++
+ /*
+  * The first valid sender at the address of the control connection becomes the
+  * peer. Datagrams that were queued before connect can still come from others.
+@@ -833,7 +844,8 @@ hev_socks5_udp_recvmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+         }
  
+         if (!HEV_SOCKS5 (self)->udp_associated &&
+-            (hev_socks5_udp_check_peer (self, fd, &taddr[i]) < 0)) {
++            (!udp_addr_valid (&udp->addr) ||
++             (hev_socks5_udp_check_peer (self, fd, &taddr[i]) < 0))) {
+             LOG_D ("%p socks5 udp peer", self);
+             msgv[i].addr = NULL;
+             msgv[i].len = 0;
+@@ -892,7 +904,7 @@ hev_socks5_udp_fwd_f (HevSocks5UDP *self, int fd, void *buf, unsigned int num,
+         for (i = 0, n = 0; i < res; i++) {
+             int family;
+ 
+-            if (!svec[i].addr) {
++            if (!svec[i].addr || !udp_addr_valid (svec[i].addr)) {
+                 LOG_D ("%p socks5 udp invalid", self);
+                 continue;
+             }

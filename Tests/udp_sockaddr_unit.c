@@ -1,554 +1,487 @@
-/* Exercise the actual patched translation unit; replace only OS I/O boundaries. */
-#define recv audit_control_recv
-#define hev_socks5_task_io_yielder audit_yield
-#define hev_task_io_socket_connect audit_connect
-#define hev_task_io_socket_getpeername audit_getpeername
-#define hev_task_io_socket_recvmmsg audit_recv
-#define hev_task_io_socket_sendmmsg audit_send
-#if defined(__APPLE__)
-#define getsockopt audit_getsockopt
-#endif
-#include "hev-socks5-udp.c"
-#undef recv
-#undef hev_socks5_task_io_yielder
-#undef hev_task_io_socket_connect
-#undef hev_task_io_socket_getpeername
-#undef hev_task_io_socket_recvmmsg
-#undef hev_task_io_socket_sendmmsg
-#if defined(__APPLE__)
-#undef getsockopt
-#endif
-
+/*
+ * Addresses, headers and the choice of the client peer. The real relay loop runs
+ * on a scripted queue of datagrams, so that a system that reports IPv4 senders
+ * as AF_INET is tested everywhere.
+ */
+#define _GNU_SOURCE
 #include <assert.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
-static int foreign_batches;
-static int retry_yields;
-static int empty_after_foreign;
-static int cancel_yield;
-static unsigned char header_prefix[3];
-static int header_batches;
-static int empty_after_header;
-static const unsigned char *header_packet;
-static size_t header_packet_length;
+#include <hev-task.h>
+#include <hev-task-io.h>
+#include <hev-task-io-socket.h>
 
-static int family = AF_INET;
-static int receive_error;
-static int connect_error;
-static int connect_calls;
-static int send_calls;
-static int backward_consumed;
-static struct sockaddr_in6 peer;
+#include "hev-socks5-misc.h"
+
+enum
+{
+    FRONT = 19,
+    BACK = 23,
+};
+
+typedef struct
+{
+    const char *ip;
+    int port;
+    int scope;
+    unsigned char data[300];
+    size_t len;
+    int cut;
+} Datagram;
+
+static Datagram queue[64];
+static int queue_fd, head, tail;
+static int sent_front, sent_back, connects, connect_error, named, darwin;
+static Datagram out[64];
+static struct sockaddr_in6 connected;
+
+static ssize_t
+test_recv (int fd, void *buf, size_t len, int flags, HevTaskIOYielder yielder,
+           void *data)
+{
+    if (fd == queue_fd && (flags & MSG_PEEK) && head < tail) {
+        if (!(flags & MSG_TRUNC) && queue[head].len > len)
+            return len;
+        return queue[head].len;
+    }
+    errno = EAGAIN;
+    return -1;
+}
+
+static void
+sender (const Datagram *datagram, struct sockaddr_storage *addr, socklen_t *len)
+{
+    struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)addr;
+    struct sockaddr_in *in = (struct sockaddr_in *)addr;
+
+    memset (addr, 0, sizeof (*addr));
+    if (strchr (datagram->ip, ':')) {
+        in6->sin6_family = AF_INET6;
+        in6->sin6_port = htons (datagram->port);
+        in6->sin6_scope_id = datagram->scope;
+        assert (inet_pton (AF_INET6, datagram->ip, &in6->sin6_addr) == 1);
+        *len = sizeof (*in6);
+    } else if (darwin) {
+        in->sin_family = AF_INET;
+        in->sin_port = htons (datagram->port);
+        assert (inet_pton (AF_INET, datagram->ip, &in->sin_addr) == 1);
+        *len = sizeof (*in);
+    } else {
+        in6->sin6_family = AF_INET6;
+        in6->sin6_port = htons (datagram->port);
+        in6->sin6_addr.s6_addr[10] = in6->sin6_addr.s6_addr[11] = 0xff;
+        assert (inet_pton (AF_INET, datagram->ip,
+                           &in6->sin6_addr.s6_addr[12]) == 1);
+        *len = sizeof (*in6);
+    }
+}
+
+static ssize_t
+test_recvmsg (int fd, struct msghdr *mh, int flags, HevTaskIOYielder yielder,
+              void *data)
+{
+    struct sockaddr_storage addr;
+    Datagram *datagram;
+    size_t len;
+
+    if (fd != queue_fd || head == tail) {
+        errno = EAGAIN;
+        return -1;
+    }
+
+    datagram = &queue[head++];
+    len = datagram->len;
+    if (len > mh->msg_iov->iov_len)
+        len = mh->msg_iov->iov_len;
+    memcpy (mh->msg_iov->iov_base, datagram->data, len);
+    mh->msg_flags = (datagram->cut || len < datagram->len) ? MSG_TRUNC : 0;
+    if (mh->msg_name) {
+        socklen_t alen;
+
+        /* The length of an earlier, shorter address must not stay behind. */
+        assert (mh->msg_namelen == sizeof (struct sockaddr_in6));
+        sender (datagram, &addr, &alen);
+        memcpy (mh->msg_name, &addr, alen);
+        mh->msg_namelen = alen;
+        named++;
+    }
+
+    return len;
+}
+
+static int
+test_connect (int fd, const struct sockaddr *addr, socklen_t len,
+              HevTaskIOYielder yielder, void *data)
+{
+    assert (fd == FRONT && len == sizeof (connected));
+    if (connect_error) {
+        connect_error--;
+        errno = EACCES;
+        return -1;
+    }
+    memcpy (&connected, addr, len);
+    assert (connected.sin6_family == AF_INET6);
+    connects++;
+
+    return 0;
+}
+
+static int
+test_sendmmsg (int fd, void *vec, unsigned int num, int flags,
+               HevTaskIOYielder yielder, void *data)
+{
+    struct msghdr *mh = &((struct mmsghdr *)vec)->msg_hdr;
+    Datagram *datagram = &out[sent_front + sent_back];
+    size_t i;
+
+    assert (num && sent_front + sent_back < 64);
+    datagram->len = 0;
+    for (i = 0; i < mh->msg_iovlen; i++) {
+        memcpy (datagram->data + datagram->len, mh->msg_iov[i].iov_base,
+                mh->msg_iov[i].iov_len);
+        datagram->len += mh->msg_iov[i].iov_len;
+    }
+    if (fd == FRONT)
+        sent_front++;
+    else
+        sent_back++;
+
+    return 1;
+}
+
+static int
+test_yielder (HevTaskYieldType type, void *data)
+{
+    assert (type == HEV_TASK_YIELD);
+    return 0;
+}
+
+#define hev_task_io_socket_recv test_recv
+#define hev_task_io_socket_recvmsg test_recvmsg
+#define hev_task_io_socket_connect test_connect
+#define hev_task_io_socket_sendmmsg test_sendmmsg
+#define hev_socks5_task_io_yielder test_yielder
+#include "hev-socks5-udp.c"
 
 static int
 get_fd (HevSocks5UDP *self)
 {
-    (void)self;
-    return 10;
+    return FRONT;
 }
 
 static void *
 get_iface (HevObject *self, void *type)
 {
     static HevSocks5UDPIface iface = { .get_fd = get_fd };
-    (void)self;
-    (void)type;
+
     return &iface;
 }
 
-ssize_t
-audit_control_recv (int fd, void *buf, size_t length, int flags)
+static int
+bind_any (HevSocks5 *self, int fd, const struct sockaddr *dest)
 {
-    (void)buf;
-    (void)length;
-    if (fd == 11 && (flags & MSG_PEEK) && !receive_error && !backward_consumed)
-        return 11;
-    errno = EAGAIN;
-    return -1;
-}
-
-#if defined(__APPLE__)
-int
-audit_getsockopt (int fd, int level, int option, void *value, socklen_t *length)
-{
-    assert (fd == 11 && level == SOL_SOCKET && option == SO_NREAD);
-    assert (*length == sizeof (int));
-    *(int *)value = receive_error || backward_consumed ? 0 : 11;
-    return 0;
-}
-#endif
-
-int
-audit_yield (HevTaskYieldType type, void *data)
-{
-    (void)data;
-    assert (type == HEV_TASK_YIELD);
-    retry_yields++;
-    if (cancel_yield) {
-        errno = ECANCELED;
-        return -1;
-    }
     return 0;
 }
 
-int
-audit_getpeername (int fd, struct sockaddr *addr, socklen_t *length)
+static HevSocks5Class klass = { .base.iface = get_iface, .binder = bind_any };
+static HevSocks5 self;
+
+/* A UDP association of a client that did not name its port. */
+static void
+associate (const char *ip, int scope)
 {
-    struct sockaddr_in6 expected = { 0 };
-    assert (fd == 0 || fd == 10);
-    assert (*length >= sizeof (expected));
-    expected.sin6_family = AF_INET6;
-    expected.sin6_port = htons (fd == 10 ? 5300 : 33000);
-#if defined(__APPLE__)
-    expected.sin6_len = sizeof (expected);
-#endif
-    if (family == AF_INET) {
-        expected.sin6_addr.s6_addr[10] = 0xff;
-        expected.sin6_addr.s6_addr[11] = 0xff;
-        expected.sin6_addr.s6_addr[12] = 127;
-    }
-    expected.sin6_addr.s6_addr[15] = 1;
-    memcpy (addr, &expected, sizeof (expected));
-    *length = sizeof (expected);
-    return 0;
+    struct sockaddr_storage addr;
+    socklen_t len;
+    int saved = darwin;
+
+    memset (&self, 0, sizeof (self));
+    HEV_OBJECT (&self)->klass = &klass.base;
+    self.type = HEV_SOCKS5_TYPE_UDP_IN_UDP;
+    self.timeout = 1000;
+    darwin = 0;
+    sender (&(Datagram){ .ip = ip, .scope = scope }, &addr, &len);
+    darwin = saved;
+    memcpy (&self.udp_peer, &addr, sizeof (self.udp_peer));
+    head = tail = connects = sent_front = sent_back = named = 0;
 }
 
-int
-audit_connect (int fd, const struct sockaddr *addr, socklen_t length,
-               HevTaskIOYielder yielder, void *data)
+/* header is RSV, FRAG and address, the payload tells the datagrams apart. */
+static Datagram *
+put (const char *ip, int port, const char *header, size_t len, char payload)
 {
-    assert (yielder && data);
-    assert (fd == 10 && length == sizeof (peer));
-    memcpy (&peer, addr, sizeof (peer));
-    assert (peer.sin6_family == AF_INET6);
-    connect_calls++;
-    if (connect_error) {
-        errno = EACCES;
-        return -1;
-    }
-    return 0;
-}
+    Datagram *datagram = &queue[tail++];
 
-int
-audit_recv (int fd, void *messages, unsigned int num, int flags,
-            HevTaskIOYielder yielder, void *data)
-{
-    struct mmsghdr *vec = messages;
-    struct sockaddr_in v4 = { 0 };
-    struct sockaddr_in6 v6 = { 0 };
-    unsigned int i;
-    const unsigned char packet[] = { 0, 0, 0, 1, 127, 0, 0, 1, 0, 53, 42 };
-    const unsigned char *packet_data = packet;
-    size_t packet_length = sizeof (packet);
+    assert (tail <= 64 && len < sizeof (datagram->data));
+    *datagram = (Datagram){ .ip = ip, .port = port, .len = len + 1 };
+    memcpy (datagram->data, header, len);
+    datagram->data[len] = payload;
 
-    (void)flags;
-    (void)yielder;
-    (void)data;
-    assert (num > 0);
-    v4.sin_family = AF_INET;
-    v4.sin_port = htons (5300);
-    v4.sin_addr.s_addr = htonl (0x7f000001);
-    v6.sin6_family = AF_INET6;
-    v6.sin6_port = htons (5300);
-    v6.sin6_addr.s6_addr[15] = 1;
-#if defined(__APPLE__)
-    v4.sin_len = sizeof (v4);
-    v6.sin6_len = sizeof (v6);
-#endif
-    for (i = 0; i < num; i++) {
-        if (fd == 11)
-            assert (vec[i].msg_hdr.msg_namelen == sizeof (v6));
-    }
-    if (receive_error || (empty_after_foreign && !foreign_batches) ||
-        (empty_after_header && !header_batches)) {
-        errno = EAGAIN;
-        return -1;
-    }
-    if (foreign_batches) {
-        foreign_batches--;
-        v4.sin_addr.s_addr = htonl (0x7f000002);
-        v6.sin6_addr.s6_addr[15] = 2;
-    }
-    if (vec[0].msg_hdr.msg_name) {
-        assert (vec[0].msg_hdr.msg_namelen == sizeof (v6));
-        if (family == AF_INET) {
-            memcpy (vec[0].msg_hdr.msg_name, &v4, sizeof (v4));
-            vec[0].msg_hdr.msg_namelen = sizeof (v4);
-        } else {
-            memcpy (vec[0].msg_hdr.msg_name, &v6, sizeof (v6));
-            vec[0].msg_hdr.msg_namelen = sizeof (v6);
-        }
-    }
-    if (header_batches && header_packet) {
-        packet_data = header_packet;
-        packet_length = header_packet_length;
-    }
-    assert (vec[0].msg_hdr.msg_iov[0].iov_len >= packet_length);
-    memcpy (vec[0].msg_hdr.msg_iov[0].iov_base, packet_data, packet_length);
-    vec[0].msg_len = packet_length;
-    if (header_batches) {
-        header_batches--;
-        if (!header_packet)
-            memcpy (vec[0].msg_hdr.msg_iov[0].iov_base, header_prefix,
-                    sizeof (header_prefix));
-    }
-    if (fd == 11)
-        backward_consumed++;
-    return 1;
-}
-
-int
-audit_send (int fd, void *messages, unsigned int num, int flags,
-            HevTaskIOYielder yielder, void *data)
-{
-    struct mmsghdr *vec = messages;
-    HevSocks5Addr *addr = vec[0].msg_hdr.msg_iov[1].iov_base;
-    const unsigned char ipv4[] = { 127, 0, 0, 1 };
-    const unsigned char zero[3] = { 0 };
-
-    (void)flags;
-    (void)yielder;
-    (void)data;
-    assert (fd == 10 && num == 1);
-    assert (!memcmp (vec[0].msg_hdr.msg_iov[0].iov_base, zero, 3));
-    assert (vec[0].msg_hdr.msg_iov[2].iov_len == 11);
-    if (family == AF_INET) {
-        assert (addr->atype == HEV_SOCKS5_ADDR_TYPE_IPV4);
-        assert (addr->ipv4.port == htons (5300));
-        assert (!memcmp (addr->ipv4.addr, ipv4, sizeof (ipv4)));
-    } else {
-        const unsigned char ipv6[16] = { [15] = 1 };
-        assert (addr->atype == HEV_SOCKS5_ADDR_TYPE_IPV6);
-        assert (addr->ipv6.port == htons (5300));
-        assert (!memcmp (addr->ipv6.addr, ipv6, sizeof (ipv6)));
-    }
-    send_calls++;
-    return num;
+    return datagram;
 }
 
 static void
-addresses (void)
+relay (int fd, int count)
+{
+    HevSocks5UDPBuffer buffer = { 0 };
+    HevSocks5UDPStage stage;
+    int res_f = 1, res_b = 1;
+    int bind = 1;
+
+    queue_fd = fd;
+    hev_socks5_set_udp_copy_buffer_nums (count);
+    hev_socks5_udp_stage_init ((HevSocks5UDP *)&self, &stage);
+    assert (!udp_splice_active ((HevSocks5UDP *)&self, BACK, &res_f, &res_b,
+                                &bind, &stage, &buffer));
+    assert (head == tail && !buffer.steps);
+}
+
+#define VALID "\0\0\0\1\x7f\0\0\1\0\x35"
+
+static void
+normalization (void)
 {
     struct
     {
         uint64_t before;
         struct sockaddr_in6 addr;
         uint64_t after;
-    } guarded;
-    struct sockaddr_in6 expected;
-    struct sockaddr_in v4;
-    uint32_t i;
+    } guard;
+    int port;
 
-    for (i = 0; i <= UINT16_MAX; i++) {
-        memset (&guarded, 0xa5, sizeof (guarded));
-        memset (&v4, 0, sizeof (v4));
-        v4.sin_family = AF_INET;
-        v4.sin_port = htons (i);
-        v4.sin_addr.s_addr = htonl (0xc0000000U | i);
-#if defined(__APPLE__)
-        v4.sin_len = sizeof (v4);
-#endif
-        memcpy (&guarded.addr, &v4, sizeof (v4));
-        hev_socks5_udp_addr_normalize (&guarded.addr);
-        assert (guarded.before == UINT64_C (0xa5a5a5a5a5a5a5a5));
-        assert (guarded.after == UINT64_C (0xa5a5a5a5a5a5a5a5));
-        assert (guarded.addr.sin6_family == AF_INET6);
-        assert (guarded.addr.sin6_port == v4.sin_port);
-        assert (IN6_IS_ADDR_V4MAPPED (&guarded.addr.sin6_addr));
-        assert (!memcmp (&guarded.addr.sin6_addr.s6_addr[12], &v4.sin_addr, 4));
-        assert (!guarded.addr.sin6_flowinfo && !guarded.addr.sin6_scope_id);
-#if defined(__APPLE__)
-        assert (guarded.addr.sin6_len == sizeof (guarded.addr));
-#endif
-        expected = guarded.addr;
-        hev_socks5_udp_addr_normalize (&guarded.addr);
-        assert (!memcmp (&expected, &guarded.addr, sizeof (expected)));
-        guarded.addr.sin6_addr.s6_addr[0] = 0xfe;
-        guarded.addr.sin6_addr.s6_addr[1] = 0x80;
-        guarded.addr.sin6_flowinfo = i;
-        guarded.addr.sin6_scope_id = i;
-        expected = guarded.addr;
-        hev_socks5_udp_addr_normalize (&guarded.addr);
-        assert (!memcmp (&expected, &guarded.addr, sizeof (expected)));
+    for (port = 0; port <= UINT16_MAX; port++) {
+        struct sockaddr_in in = { .sin_family = AF_INET };
+        struct sockaddr_in6 same;
+
+        in.sin_port = htons (port);
+        in.sin_addr.s_addr = htonl (0xc0000000u | port);
+        memset (&guard, 0xa5, sizeof (guard));
+        memcpy (&guard.addr, &in, sizeof (in));
+        udp_addr_normalize (&guard.addr);
+        assert (guard.before == UINT64_C (0xa5a5a5a5a5a5a5a5));
+        assert (guard.after == UINT64_C (0xa5a5a5a5a5a5a5a5));
+        assert (guard.addr.sin6_family == AF_INET6);
+        assert (guard.addr.sin6_port == in.sin_port);
+        assert (IN6_IS_ADDR_V4MAPPED (&guard.addr.sin6_addr));
+        assert (!memcmp (&guard.addr.sin6_addr.s6_addr[12], &in.sin_addr, 4));
+        assert (!guard.addr.sin6_flowinfo && !guard.addr.sin6_scope_id);
+
+        guard.addr.sin6_scope_id = guard.addr.sin6_flowinfo = port;
+        same = guard.addr;
+        udp_addr_normalize (&guard.addr);
+        assert (!memcmp (&same, &guard.addr, sizeof (same)));
     }
-    puts (
-        "PASS: 65536 port values; mapping, canaries, idempotence and IPv6 preservation");
+    puts ("PASS: address and port of 65536 IPv4 senders, IPv6 is untouched");
 }
 
-/* Every nonzero byte value is rejected before first-peer binding. The real
- * receiver also has to drain rejected batches and preserve cancellation. */
+static void
+first_peer (const char *ip, const char *foreign, int count)
+{
+    static const struct
+    {
+        const char *header;
+        size_t len;
+    } invalid[] = {
+        { "\1\0\0\1\x7f\0\0\1\0\x35", 10 },
+        { "\0\1\0\1\x7f\0\0\1\0\x35", 10 },
+        { "\0\0\1\1\x7f\0\0\1\0\x35", 10 },
+        { "\0\0", 2 },
+        { VALID, 8 },
+        { VALID, 6 },
+        { "\0\0\0\2\x7f\0\0\1\0\x35", 10 },
+        { "\0\0\0\x11\x7f\0\0\1\0\x35\x7f\0\0\1\0\x35", 16 },
+        { "\0\0\0\3\0\0\x35", 7 },
+        { "\0\0\0\3\3a\0b\0\x35", 10 },
+        { "\0\0\0\3\4abc\0\x35", 9 },
+    };
+    struct sockaddr_storage addr;
+    socklen_t len;
+    size_t i;
+    int saved;
+
+    /* Nothing but invalid datagrams: the client is still unknown. */
+    associate (ip, 0);
+    for (i = 0; i < sizeof (invalid) / sizeof (invalid[0]); i++)
+        put (ip, 1000, invalid[i].header, invalid[i].len, 'x');
+    put (ip, 1000, VALID, 10, 'x')->cut = 1;
+    put (foreign, 1000, VALID, 10, 'x');
+    relay (FRONT, count);
+    assert (!connects && !sent_back);
+    assert (!self.udp_associated && !self.udp_peer.sin6_port);
+
+    /* The first valid one of the client decides, foreign ones go alone. */
+    put (foreign, 2000, VALID, 10, 'x');
+    put (ip, 1000, "\0\0\x80\1\x7f\0\0\1\0\x35", 10, 'x');
+    put (ip, 2000, VALID, 10, 'a');
+    for (i = 0; i < 12; i++) {
+        put (foreign, 2000, VALID, 10, 'x');
+        put (ip, 3000, VALID, 10, 'x');
+        put (ip, 2000, "\0\0\1\1\x7f\0\0\1\0\x35", 10, 'x');
+    }
+    put (ip, 2000, VALID, 10, 'b');
+    relay (FRONT, count);
+    assert (connects == 1 && sent_back == 2);
+    assert (out[0].data[0] == 'a' && out[1].data[0] == 'b');
+    assert (out[0].len == 1 && out[1].len == 1);
+    saved = darwin;
+    darwin = 0;
+    sender (&(Datagram){ .ip = ip, .port = 2000 }, &addr, &len);
+    darwin = saved;
+    assert (!memcmp (&connected, &addr, len));
+
+    /* The empty queue proves that connect() now filters: no more addresses. */
+    assert (self.udp_associated);
+    named = 0;
+    put (ip, 2000, VALID, 10, 'c');
+    relay (FRONT, count);
+    assert (!named && sent_back == 3 && connects == 1);
+
+    /* A failed connect() drops its datagram, the client can try again. */
+    associate (ip, 0);
+    connect_error = 1;
+    put (ip, 4000, VALID, 10, 'x');
+    put (ip, 5000, VALID, 10, 'a');
+    relay (FRONT, count);
+    assert (connects == 1 && sent_back == 1 && out[0].data[0] == 'a');
+    assert (connected.sin6_port == htons (5000));
+}
+
+static void
+scopes (void)
+{
+    associate ("fe80::1", 2);
+    put ("fe80::1", 2000, VALID, 10, 'x')->scope = 3;
+    put ("fe80::1", 2000, VALID, 10, 'a')->scope = 2;
+    relay (FRONT, 10);
+    assert (connects == 1 && sent_back == 1 && out[0].data[0] == 'a');
+    assert (connected.sin6_scope_id == 2);
+    puts ("PASS: link-local clients are told apart by their scope");
+}
+
+/* Every value of every reserved byte, before and after the peer is known. */
 static void
 headers (void)
 {
-    HevObjectClass klass = { .iface = get_iface };
-    HevSocks5 self = { .base.klass = &klass,
-                       .type = HEV_SOCKS5_TYPE_UDP_IN_UDP };
-    unsigned char buffer[64];
-    HevSocks5UDPMsg msg;
-    UDPWorkspace workspace;
-    void *allocation = udp_workspace_new (&workspace, 1, NULL);
-    unsigned int cases = 0;
-    int pass, associated, field, value, mode;
+    char header[] = VALID;
+    int known, field, value;
 
-    assert (allocation);
-    for (pass = 0; pass < 2; pass++) {
-        family = pass ? AF_INET6 : AF_INET;
-        for (associated = 0; associated < 2; associated++) {
-            for (field = 0; field < 3; field++) {
-                for (value = 1; value <= 255; value++) {
-                    int before = connect_calls;
-                    memset (header_prefix, 0, sizeof (header_prefix));
-                    header_prefix[field] = value;
-                    header_batches = 1;
-                    retry_yields = 0;
-                    self.udp_associated = associated;
-                    self.timeout = 60000;
-                    msg.buf = buffer;
-                    msg.len = sizeof (buffer);
-                    assert (hev_socks5_udp_recvmmsg_udp (
-                                &self, &msg, 1, 1, NULL, &workspace) == 1);
-                    assert (!header_batches && retry_yields == 1);
-                    assert (connect_calls == before + !associated);
-                    assert (self.udp_associated && msg.len == 1);
-                    assert (*(unsigned char *)msg.buf == 42);
-                    cases++;
-                }
+    for (known = 0; known < 2; known++) {
+        for (field = 0; field < 3; field++) {
+            for (value = 1; value <= UINT8_MAX; value++) {
+                associate ("192.0.2.1", 0);
+                if (known)
+                    put ("192.0.2.1", 1000, VALID, 10, 'a');
+                header[field] = value;
+                put ("192.0.2.1", 1000, header, 10, 'x');
+                header[field] = 0;
+                relay (FRONT, 1);
+                assert (connects == known && sent_back == known);
             }
-        }
-        for (mode = 0; mode < 3; mode++) {
-            int before = connect_calls;
-            int result;
-            memset (header_prefix, 0xff, sizeof (header_prefix));
-            header_batches = 12;
-            empty_after_header = mode == 1;
-            cancel_yield = mode == 2;
-            retry_yields = 0;
-            self.udp_associated = 0;
-            self.timeout = 60000;
-            msg.buf = buffer;
-            msg.len = sizeof (buffer);
-            result = hev_socks5_udp_recvmmsg_udp (&self, &msg, 1, 1, NULL,
-                                                  &workspace);
-            if (mode == 0) {
-                assert (result == 1 && retry_yields == 12);
-                assert (connect_calls == before + 1 && msg.len == 1);
-            } else {
-                assert (result == -1 && !self.udp_associated);
-                assert (connect_calls == before);
-                assert (errno == (mode == 1 ? EAGAIN : ECANCELED));
-                assert (retry_yields == (mode == 1 ? 12 : 1));
-            }
-            assert (self.timeout == (cancel_yield ? 0 : 60000));
-            header_batches = empty_after_header = cancel_yield = 0;
         }
     }
-    printf (
-        "PASS: %u RSV/FRAG byte/family/association cases; rejected queues and cancellation\n",
-        cases);
-    hev_free (allocation);
+    puts ("PASS: 1530 datagrams with a reserved or fragment byte are dropped");
 }
 
+/* A name inside a buffer that ends with the datagram. */
 static void
-domains (void)
+names (void)
 {
-    const struct
+    static const struct
     {
-        size_t length;
-        int nul, valid, empty;
-    } checks[] = { { 17, -1, 1, 0 }, { 16, -1, 1, 0 }, { 17, 0, 0, 0 },
-                   { 17, 4, 0, 0 },  { 17, 8, 0, 0 },  { 4, -1, 0, 0 },
-                   { 5, -1, 0, 0 },  { 15, -1, 0, 0 }, { 7, -1, 0, 1 },
-                   { 8, -1, 0, 1 } };
-    HevObjectClass klass = { .iface = get_iface };
-    UDPWorkspace workspace;
-    void *allocation = udp_workspace_new (&workspace, 1, NULL);
-    unsigned char packet[] = { 0,   0,   0,   3,   9,   '1', '2', '7', '.',
-                               '0', '.', '0', '.', '1', 0,   53,  42 };
+        const char *name;
+        int len;
+        int cut;
+        int valid;
+    } cases[] = {
+        { "127.0.0.1", 9, 0, 1 },
+        { "127.0.0.1", 9, 1, 0 },
+        { "127.0.0.1", 9, 3, 0 },
+        { "", 0, 0, 0 },
+        { "\0", 1, 0, 0 },
+        { "127.0.0.1\0", 10, 0, 0 },
+        { "127.0.0.1\0x", 11, 0, 0 },
+    };
+    size_t i;
 
-    assert (allocation);
-    for (int pass = 0; pass < 2; pass++) {
-        family = pass ? AF_INET6 : AF_INET;
-        for (int associated = 0; associated < 2; associated++) {
-            for (unsigned i = 0; i < sizeof (checks) / sizeof (*checks); i++) {
-                HevSocks5 self = { .base.klass = &klass,
-                                   .type = HEV_SOCKS5_TYPE_UDP_IN_UDP,
-                                   .timeout = 60000,
-                                   .udp_associated = associated };
-                /* Exact allocation catches inspecting a NAME before its
-                 * declared bytes have actually arrived. */
-                unsigned char *buffer = malloc (checks[i].length);
-                HevSocks5UDPMsg msg = { .buf = buffer,
-                                        .len = checks[i].length };
-                int before = connect_calls;
-                assert (buffer);
-                packet[4] = checks[i].empty ? 0 : 9;
-                memcpy (packet + 5, "127.0.0.1", 9);
-                if (checks[i].nul >= 0)
-                    packet[5 + checks[i].nul] = 0;
-                header_packet = packet;
-                header_packet_length = checks[i].length;
-                header_batches = empty_after_header = 1;
-                retry_yields = 0;
-                int result = hev_socks5_udp_recvmmsg_udp (&self, &msg, 1, 1,
-                                                          NULL, &workspace);
-                assert (result == (checks[i].valid ? 1 : -1));
-                assert (connect_calls ==
-                        before + (!associated && checks[i].valid));
-                assert (self.udp_associated == (associated || checks[i].valid));
-                assert (self.timeout == 60000);
-                assert (retry_yields == !checks[i].valid);
-                if (checks[i].valid) {
-                    assert (msg.len == checks[i].length - 16);
-                    assert (!memcmp (msg.addr, packet + 3, 13));
-                } else {
-                    assert (errno == EAGAIN && !msg.addr);
-                    assert (msg.buf == buffer && msg.len == checks[i].length);
-                }
-                free (buffer);
-            }
-        }
-    }
-    header_packet = NULL;
-    header_batches = empty_after_header = 0;
+    for (i = 0; i < sizeof (cases) / sizeof (cases[0]); i++) {
+        size_t size = 7 + cases[i].len - cases[i].cut;
+        HevSocks5UDPMsg msg = { .len = size };
+        Datagram *datagram;
 
-    /* The shared converter must reject the same lossy conversion even when
-     * called directly. Port bytes outside the name may still contain NUL. */
-    const int positions[] = { -1, 9, 0, 12 };
-    unsigned char address[] = { 3,   13,  '1', '2', '7', '.', '0', '.', '0',
-                                '.', '1', 't', 'a', 'i', 'l', 0,   53 };
-    for (unsigned i = 0; i < sizeof (positions) / sizeof (*positions); i++) {
-        struct sockaddr_in6 target = { 0 }, previous = target;
-        int family = AF_UNSPEC;
-        memcpy (address + 2, "127.0.0.1tail", 13);
-        address[1] = positions[i] < 0 ? 9 : 13;
-        if (positions[i] >= 0)
-            address[2 + positions[i]] = 0;
-        else {
-            address[11] = 0;
-            address[12] = 53;
-        }
-        int result =
-            hev_socks5_addr_into_sockaddr6 ((void *)address, &target, &family);
-        if (positions[i] < 0) {
-            assert (!result && family == AF_INET);
-            assert (target.sin6_port == htons (53));
-            assert (IN6_IS_ADDR_V4MAPPED (&target.sin6_addr));
-            assert (target.sin6_addr.s6_addr[12] == 127 &&
-                    target.sin6_addr.s6_addr[15] == 1);
-        } else {
-            assert (result == -1 && family == AF_UNSPEC);
-            assert (!memcmp (&target, &previous, sizeof (target)));
-        }
+        associate ("192.0.2.1", 0);
+        datagram = &queue[tail++];
+        *datagram = (Datagram){ .ip = "192.0.2.1", .port = 1000, .len = size };
+        datagram->data[3] = HEV_SOCKS5_ADDR_TYPE_NAME;
+        datagram->data[4] = cases[i].len;
+        memcpy (datagram->data + 5, cases[i].name, cases[i].len);
+        datagram->data[6 + cases[i].len] = 53;
+        queue_fd = FRONT;
+        msg.buf = malloc (size);
+        assert (msg.buf);
+        datagram->data[0] = 0;
+        assert (hev_socks5_udp_recvmmsg_buf ((HevSocks5UDP *)&self, &msg, 1, 1,
+                                             &(HevSocks5UDPBuffer){ 0 }) == 1);
+        assert (!!msg.addr == cases[i].valid && connects == cases[i].valid);
+        free (cases[i].valid ? (char *)msg.addr - 3 : msg.buf);
     }
-    puts (
-        "PASS: bounded nonempty NAME, NUL rejection before peer learning, empty payload and lossless shared conversion");
-    hev_free (allocation);
+    puts ("PASS: names that are cut, empty or contain NUL choose no peer");
+}
+
+/* Replies name the real sender, with IPv4 and IPv6 in the same vector. */
+static void
+replies (int count)
+{
+    int i;
+
+    associate ("192.0.2.1", 0);
+    self.udp_associated = 1;
+    for (i = 0; i < 40; i++)
+        put (i % 3 ? "198.51.100.7" : "2001:db8::7", 5300 + i, "", 0, i);
+    relay (BACK, count);
+    assert (sent_front == 40);
+    for (i = 0; i < 40; i++) {
+        static const unsigned char v4[] = { 0, 0, 0, 1, 198, 51, 100, 7 };
+        static const unsigned char v6[] = { 0, 0, 0, 4, 0x20, 1, 0xd, 0xb8 };
+        const unsigned char *tail = out[i].data + (i % 3 ? 8 : 20);
+
+        assert (out[i].len == (i % 3 ? 11 : 23));
+        assert (!memcmp (out[i].data, i % 3 ? v4 : v6, 8));
+        assert (tail[0] * 256 + tail[1] == 5300 + i && tail[2] == i);
+    }
 }
 
 int
 main (void)
 {
-    HevObjectClass klass = { .iface = get_iface };
-    HevSocks5 self = { .base.klass = &klass,
-                       .type = HEV_SOCKS5_TYPE_UDP_IN_UDP,
-                       .timeout = 60000 };
-    unsigned char buffers[10][64];
-    unsigned char backward_buffers[10][UDP_BUF_SIZE];
-    HevSocks5UDPMsg msgs[10];
-    UDPBuffer slots[10] = { 0 };
-    UDPBuffers owner = { .slots = slots, .count = 10 };
-    UDPWorkspace workspace;
-    void *allocation = udp_workspace_new (&workspace, 10, NULL);
-    int i, pass;
+#if defined(__linux__) && defined(UDP_SEGMENT)
+    /* Every reply on its own, udp_gso.c tests the groups. */
+    udp_gso_max_size = 0;
+#endif
 
-    assert (allocation);
-    addresses ();
-    for (pass = 0; pass < 2; pass++) {
-        self.udp_associated = 0;
-        self.timeout = 60000;
-        family = pass ? AF_INET6 : AF_INET;
-        for (i = 0; i < 10; i++) {
-            msgs[i].buf = buffers[i];
-            msgs[i].len = sizeof (buffers[i]);
-        }
-        receive_error = 1;
-        assert (hev_socks5_udp_recvmmsg_udp (&self, msgs, 10, 1, NULL,
-                                             &workspace) == -1);
-        assert (!self.udp_associated && connect_calls == pass * 2);
-        receive_error = 0;
-        connect_error = 1;
-        assert (hev_socks5_udp_recvmmsg_udp (&self, msgs, 10, 1, NULL,
-                                             &workspace) == -1);
-        assert (!self.udp_associated && errno == EACCES);
-        connect_error = 0;
-        assert (hev_socks5_udp_recvmmsg_udp (&self, msgs, 10, 1, NULL,
-                                             &workspace) == 1);
-        assert (self.udp_associated && msgs[0].len == 1);
-        assert (peer.sin6_port == htons (5300));
-        assert (!!IN6_IS_ADDR_V4MAPPED (&peer.sin6_addr) == !pass);
-    }
-    puts (
-        "PASS: actual first-peer receive path; EAGAIN/connect failure preserve state");
-    for (pass = 0; pass < 2; pass++) {
-        family = pass ? AF_INET6 : AF_INET;
-        for (i = 0; i < 3; i++) {
-            int before = connect_calls;
-            int result;
+    normalization ();
+    for (darwin = 0; darwin < 2; darwin++) {
+        int count;
 
-            self.udp_associated = 0;
-            self.timeout = 60000;
-            msgs[0].buf = buffers[0];
-            msgs[0].len = sizeof (buffers[0]);
-            foreign_batches = 2;
-            retry_yields = 0;
-            empty_after_foreign = i == 1;
-            cancel_yield = i == 2;
-            result = hev_socks5_udp_recvmmsg_udp (&self, msgs, 1, 1, NULL,
-                                                  &workspace);
-            if (i == 0) {
-                assert (result == 1 && retry_yields == 2);
-                assert (connect_calls == before + 1 && msgs[0].len == 1);
-            } else if (i == 1) {
-                assert (result == -1 && errno == EAGAIN && retry_yields == 2);
-                assert (connect_calls == before && !self.udp_associated);
-            } else {
-                assert (result == -1 && errno == ECANCELED &&
-                        retry_yields == 1);
-                assert (connect_calls == before && !self.udp_associated);
-            }
-            assert (self.timeout == (cancel_yield ? 0 : 60000));
+        for (count = 1; count <= 10; count += 3) {
+            first_peer ("192.0.2.1", "192.0.2.2", count);
+            first_peer ("192.0.2.1", "2001:db8::1", count);
+            first_peer ("2001:db8::1", "192.0.2.1", count);
+            first_peer ("2001:db8::1", "2001:db8::2", count);
+            replies (count);
         }
     }
-    foreign_batches = empty_after_foreign = cancel_yield = 0;
-    puts (
-        "PASS: rejected batches yield and drain; only real empty queues return EAGAIN; cancellation wins");
-    for (i = 0; i < 10; i++) {
-        slots[i] = (UDPBuffer){ .base = backward_buffers[i],
-                                .capacity = UDP_BUF_SIZE,
-                                .owner = &owner };
-    }
-    for (pass = 0; pass < 20; pass++) {
-        self.timeout = 60000;
-        family = pass % 2 ? AF_INET6 : AF_INET;
-        for (i = 0; i < 10; i++)
-            workspace.messages[i].msg_hdr.msg_namelen =
-                sizeof (struct sockaddr_in);
-        backward_consumed = 0;
-        receive_error = 1;
-        assert (hev_socks5_udp_fwd_b (&self, 11, 10, slots, &workspace) == 0);
-        for (i = 0; i < 10; i++)
-            assert (workspace.messages[i].msg_hdr.msg_namelen ==
-                    sizeof (struct sockaddr_in6));
-        receive_error = 0;
-        assert (hev_socks5_udp_fwd_b (&self, 11, 10, slots, &workspace) == 1);
-        assert (backward_consumed == 1);
-    }
-    assert (send_calls == 20);
-    puts (
-        "PASS: actual reply path; all 10 capacities reset, mixed families serialized correctly");
+    puts ("PASS: only the first valid datagram of the client fixes the peer");
+    puts ("PASS: replies of mixed families carry their sender");
+    scopes ();
     headers ();
-    domains ();
-    hev_free (allocation);
+    names ();
+
     return 0;
 }

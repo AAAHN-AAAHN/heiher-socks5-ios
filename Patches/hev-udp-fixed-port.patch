@@ -1,0 +1,83 @@
+diff --git a/README.md b/README.md
+index fbd26f6075782cbbfb42f405939769e62267f1e3..28ddbe9e65435f6bf3dc070a9a35b734b71f242f 100644
+--- a/README.md
++++ b/README.md
+@@ -104,7 +104,7 @@ main:
+   listen-address: '::'
+   # UDP listen port (0: random, a-b: range)
+   # A port serves one UDP ASSOCIATE with DST port 0 per client IP at a time,
+-  # so a fixed port allows one and a range of N ports allows N. Others are
++  # so a range of N ports allows N, while a fixed port is shared. Others are
+   # rejected. On Windows a port serves one UDP ASSOCIATE at a time, whatever
+   # the client IP and DST port.
+ # udp-port: 0
+diff --git a/conf/main.yml b/conf/main.yml
+index fbd8179baf765c8e10b6304a08972717c0f01938..9440a1fa631cd7cc733d096706df2a13b610066e 100644
+--- a/conf/main.yml
++++ b/conf/main.yml
+@@ -9,7 +9,7 @@ main:
+   listen-address: '::'
+   # UDP listen port (0: random, a-b: range)
+   # A port serves one UDP ASSOCIATE with DST port 0 per client IP at a time,
+-  # so a fixed port allows one and a range of N ports allows N. Others are
++  # so a range of N ports allows N, while a fixed port is shared. Others are
+   # rejected. On Windows a port serves one UDP ASSOCIATE at a time, whatever
+   # the client IP and DST port.
+ # udp-port: 0
+diff --git a/src/hev-socks5-session.c b/src/hev-socks5-session.c
+index 33d16fa6ff05aaac6a69fbf9f9a5727532901b97..5427d9620c8efb530ff20b3ee1260faaa92a325e 100644
+--- a/src/hev-socks5-session.c
++++ b/src/hev-socks5-session.c
+@@ -78,7 +78,8 @@ udp_port_alloc (HevSocks5Session *self, const struct sockaddr_in6 *dst)
+         return 0;
+ 
+ #ifdef HEV_UDP_CONNECT_DEMUX
+-    if (dst->sin6_port)
++    /* A fixed port is shared, only a range has other ports to offer. */
++    if (dst->sin6_port || num == 1)
+         return beg + off;
+ #endif
+ 
+@@ -228,6 +229,7 @@ hev_socks5_session_udp_bind (HevSocks5Server *self, int sock,
+     int ipv6_only;
+     int one = 1;
+     int family;
++    int reuse;
+     int sport;
+     int res;
+ 
+@@ -236,13 +238,6 @@ hev_socks5_session_udp_bind (HevSocks5Server *self, int sock,
+     saddr = hev_config_get_udp_listen_address ();
+     ipv6_only = hev_config_get_listen_ipv6_only ();
+ 
+-#ifdef SO_REUSEPORT
+-    res = hev_task_io_socket_setsockopt (sock, SOL_SOCKET, SO_REUSEPORT, &one,
+-                                         sizeof (one));
+-    if (res < 0)
+-        return -1;
+-#endif
+-
+     if (ipv6_only) {
+         res = hev_task_io_socket_setsockopt (sock, IPPROTO_IPV6, IPV6_V6ONLY,
+                                              &one, sizeof (one));
+@@ -256,6 +251,20 @@ hev_socks5_session_udp_bind (HevSocks5Server *self, int sock,
+         return -1;
+     }
+ 
++    /* Only a configured port is shared, the system must not pick one twice. */
++    reuse = !!sport;
++    res = hev_task_io_socket_setsockopt (sock, SOL_SOCKET, SO_REUSEADDR, &reuse,
++                                         sizeof (reuse));
++    if (res < 0)
++        return -1;
++
++#ifdef SO_REUSEPORT
++    res = hev_task_io_socket_setsockopt (sock, SOL_SOCKET, SO_REUSEPORT, &reuse,
++                                         sizeof (reuse));
++    if (res < 0)
++        return -1;
++#endif
++
+     if (saddr) {
+         memset (local, 0, sizeof (struct sockaddr_in6));
+         res = hev_netaddr_resolve (local, saddr, NULL);

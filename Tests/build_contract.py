@@ -166,7 +166,7 @@ def stages(root):
 
 
 def upstream(root, core):
-    """Upstream's tests must all run, and exactly the tests a patch replaces may fail."""
+    """Upstream's tests must all run, and exactly the tests a patch replaces may fail. Another one must pass alone."""
     (root / 'Tests').mkdir()
     shutil.copy(ROOT / 'Tests/upstream_tests.py', root / 'Tests')
     config = {'name': 'fixture', 'patches': [{'file': 'a.patch', 'replaces': ['test_old']}], 'checks': []}
@@ -174,15 +174,26 @@ def upstream(root, core):
     (core / 'tests').mkdir()
     suite = core / 'tests/run.sh'
     old, new, ran = 'FAIL: test_old (functional.a.test_old)', 'ERROR: test_new (functional.a.test_new)', 'Ran 9 tests in 1s'
-    for name, lines, reason in [('replaced test', [old, ran, 'FAILED (failures=1)'], None),
-                                ('new failure', [old, new, ran, 'FAILED'], "failed: ['test_new'], declared but passed: []"),
-                                ('stale declaration', [ran, 'OK'], "failed: [], declared but passed: ['test_old']"),
-                                ('skipped test', [old, ran, 'FAILED (failures=1, skipped=1)'], 'did not run completely'),
-                                ('stopped suite', [old], 'did not run completely')]:
-        suite.write_text('#!/bin/sh\n' + ''.join(f"echo '{line}'\n" for line in lines))
+    alone, many = 'Ran 1 test in 1s', [new.replace('new', f'new{number}') for number in range(4)]
+    unexpected = "failed: ['test_new'], declared but passed: []"
+    # What each run of the suite prints. Every run after the first one is a repetition of test_new alone.
+    for name, runs, reason in [('replaced test', [[old, ran, 'FAILED (failures=1)']], None),
+                               ('failure by chance', [[old, new, ran]] + 3 * [[alone, 'OK']], None),
+                               ('new failure', [[old, new, ran], [new, alone]], unexpected),
+                               ('frequent failure', [[old, new, ran], [alone], [alone], [new, alone]], unexpected),
+                               ('many failures', [[old, *many, ran]], "failed: ['test_new0', 'test_new1', 'test_new2', 'test_new3']"),
+                               ('stale declaration', [[ran, 'OK']], "failed: [], declared but passed: ['test_old']"),
+                               ('skipped test', [[old, ran, 'FAILED (failures=1, skipped=1)']], 'did not run completely'),
+                               ('stopped suite', [[old]], 'did not run completely')]:
+        (core / 'calls').unlink(missing_ok=True)
+        for number, lines in enumerate(runs, 1):
+            (core / f'run{number}').write_text(''.join(line + '\n' for line in lines))
+        suite.write_text(f'#!/bin/sh\necho "$*" >> "{core}/calls"\ncat "{core}/run$(wc -l < "{core}/calls" | tr -d " ")"\n')
         suite.chmod(0o755)
         result = subprocess.run([sys.executable, str(root / 'Tests/upstream_tests.py'), str(core)], capture_output=True, text=True)
         assert (result.returncode == 0) == (reason is None) and (reason or 'PASS: 9 upstream tests, 1') in result.stdout + result.stderr, result
+        calls = (core / 'calls').read_text().splitlines()
+        assert calls == ['func --no-build'] + (len(runs) - 1) * ['func --no-build -k test_new'], calls
         print('PASS', name)
 
 
@@ -236,7 +247,8 @@ def main():
         engine(folder / 'build', folder / 'engine')
         packages(folder / 'build', folder / 'packages')
         stages(folder / 'build')
-        upstream(folder / 'build', folder / 'suite')
+        if sys.platform == 'linux':     # Upstream's tests, and so the tool that runs them, support only Linux.
+            upstream(folder / 'build', folder / 'suite')
         build(folder / 'build')
 
 

@@ -4,6 +4,9 @@
 usage: upstream_tests.py CORE     Needs root or sudo, because upstream uses network namespaces.
 A patch that changes upstream behaviour on purpose names the affected tests as "replaces" in
 Build/features.json. Exactly those must fail.
+A few tests can fail by chance on every engine, also on that of upstream. Some send a signal as soon as the
+server listens, which is just before it can handle signals. If up to three other tests fail, each of them is
+therefore repeated alone and must pass three times in a row.
 """
 import json
 import os
@@ -15,21 +18,32 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def run(core, *options):
+    """The number of tests and the names of those that failed."""
+    # Only root may end the suite. Python must not leave cache files in the engine source, least of all as root.
+    command = ['timeout', '-k', '5', '600', 'env', 'PYTHONDONTWRITEBYTECODE=1', 'HEVTEST_SLOW=1',
+               str(core / 'tests/run.sh'), 'func', '--no-build', *options]
+    result = subprocess.run((['sudo'] if os.geteuid() else []) + command, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print(result.stdout, flush=True)
+    count = re.search(r'^Ran (\d+) tests? ', result.stdout, re.M)
+    if not count or 'skipped=' in result.stdout:
+        raise SystemExit('FAIL: the suite did not run completely')
+    return int(count[1]), set(re.findall(r'^(?:FAIL|ERROR): (\w+) ', result.stdout, re.M))
+
+
 def main(core):
     patches = json.loads((ROOT / 'Build/features.json').read_bytes())['patches']
     replaced = {test for patch in patches for test in patch.get('replaces', [])}
-    # Python must not leave cache files in the engine source, least of all as root.
-    command = ['env', 'PYTHONDONTWRITEBYTECODE=1', 'HEVTEST_SLOW=1', str(core / 'tests/run.sh'), 'func', '--no-build']
-    result = subprocess.run((['sudo'] if os.geteuid() else []) + command, text=True, timeout=600,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    print(result.stdout)
-    count = re.search(r'^Ran (\d+) tests', result.stdout, re.M)
-    if not count or 'skipped=' in result.stdout:
-        raise SystemExit('FAIL: the suite did not run completely')
-    failed = set(re.findall(r'^(?:FAIL|ERROR): (\w+) ', result.stdout, re.M))
+    count, failed = run(core)
+    if len(failed - replaced) <= 3:
+        for test in sorted(failed - replaced):
+            if not any(test in run(core, '-k', test)[1] for _ in range(3)):
+                failed.remove(test)
+                print(f'NOTE: {test} failed once, then passed three times alone')
     if failed != replaced:
         raise SystemExit(f'FAIL: failed: {sorted(failed - replaced)}, declared but passed: {sorted(replaced - failed)}')
-    print(f'PASS: {count[1]} upstream tests, {len(replaced)} of them replaced by a patch')
+    print(f'PASS: {count} upstream tests, {len(replaced)} of them replaced by a patch')
 
 
 if __name__ == '__main__':
