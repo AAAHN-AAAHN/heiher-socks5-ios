@@ -1,9 +1,9 @@
 {
   "branch": "feature/settings-persistence",
   "parents": {
-    "feature/server-control": "9176406522c871a6d043403d0b8b3178f8926bb2"
+    "feature/server-control": "7292e22906667b7e65f6ada98950941bb9319e6f"
   },
-  "frozen_source": "766108c7341a9bef10856b9c8a5228299ce66426",
+  "frozen_source": "b7ca721458d5e52c8d6f411c5134b33e6f76020b",
   "owned_documents": [
     "README.md",
     "docs/features/settings-persistence.md"
