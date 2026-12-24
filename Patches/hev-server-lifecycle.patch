@@ -1,5 +1,5 @@
 diff --git a/src/hev-main.c b/src/hev-main.c
-index cb444df1817fa8661d9fe7aeeb9086c691b4fe04..e01d80b720d6f5b1e657c00043b5ae5c799390bb 100644
+index 14b82e50b42e81c40ac0e3aceaa6e8140cf0a1f5..9bcf6e60683ab0e11a4b3c5cb9c3d10631b214f7 100644
 --- a/src/hev-main.c
 +++ b/src/hev-main.c
 @@ -128,6 +128,12 @@ hev_socks5_server_main_from_str (const unsigned char *config_str,
@@ -16,7 +16,7 @@ index cb444df1817fa8661d9fe7aeeb9086c691b4fe04..e01d80b720d6f5b1e657c00043b5ae5c
  hev_socks5_server_quit (void)
  {
 diff --git a/src/hev-main.h b/src/hev-main.h
-index 37a3c8ce0db9f734f07bfc57b3b59df8559562e6..466c94f2f9b9b272e2c2fcbcbb16190ea85a6a06 100644
+index b3f71b5284afa4fea7d676a437461722ae567924..734a15879641cb277184aad64ec1fcca61337200 100644
 --- a/src/hev-main.h
 +++ b/src/hev-main.h
 @@ -42,6 +42,15 @@ int hev_socks5_server_main_from_file (const char *config_path);
@@ -36,7 +36,7 @@ index 37a3c8ce0db9f734f07bfc57b3b59df8559562e6..466c94f2f9b9b272e2c2fcbcbb16190e
   * hev_socks5_server_quit:
   *
 diff --git a/src/hev-socks5-proxy.c b/src/hev-socks5-proxy.c
-index f9a1f9979b7722fd677cae4fc39510af37d57410..eb79d3e503e9597cd3cb42b3e510ac0a6b4d58a8 100644
+index f903f7ffa223e21e3595e026a3828d5776051f64..4ba501a4f2be925846a0d7e4ea29aea51cd92b51 100644
 --- a/src/hev-socks5-proxy.c
 +++ b/src/hev-socks5-proxy.c
 @@ -477,6 +477,12 @@ hev_socks5_proxy_run (void)
@@ -53,7 +53,7 @@ index f9a1f9979b7722fd677cae4fc39510af37d57410..eb79d3e503e9597cd3cb42b3e510ac0a
  hev_socks5_proxy_stop (void)
  {
 diff --git a/src/hev-socks5-proxy.h b/src/hev-socks5-proxy.h
-index d94ebeaf668f2f2812a72d9a2cbefb0d4098d58f..f6afc616591fc02c9161ae4059b2afa1a10c2995 100644
+index 3040a5e7a36da29496721dd24dee873120806cc6..38bdad7546774ad6d0d9fb16b09c2d3154fcfcac 100644
 --- a/src/hev-socks5-proxy.h
 +++ b/src/hev-socks5-proxy.h
 @@ -13,6 +13,7 @@

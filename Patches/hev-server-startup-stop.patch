@@ -1,5 +1,5 @@
 diff --git a/src/hev-socks5-proxy.c b/src/hev-socks5-proxy.c
-index f9a1f9979b7722fd677cae4fc39510af37d57410..6e6ce22e821fe57eaea860b304222e3f095da534 100644
+index 4ba501a4f2be925846a0d7e4ea29aea51cd92b51..3c4ccc260b5f74d5b7bbcda056687b0c266c8522 100644
 --- a/src/hev-socks5-proxy.c
 +++ b/src/hev-socks5-proxy.c
 @@ -29,6 +29,7 @@
@@ -31,7 +31,7 @@ index f9a1f9979b7722fd677cae4fc39510af37d57410..6e6ce22e821fe57eaea860b304222e3f
              if (worker_list[i].ts)
                  pthread_join (worker_list[i].thread, NULL);
 diff --git a/src/hev-socks5-worker.c b/src/hev-socks5-worker.c
-index 7d5130b6974ebd04108909d2e0822e9725accb07..daccb423345b8f350b7c517b193aa6bc2ca36cd7 100644
+index ba51ec9188b2385ce3a901b5e2e2c96b0b8a0681..827374510df8925de8941303da6c49ce100f3ead 100644
 --- a/src/hev-socks5-worker.c
 +++ b/src/hev-socks5-worker.c
 @@ -57,6 +57,10 @@ task_io_yielder (HevTaskYieldType type, void *data)
