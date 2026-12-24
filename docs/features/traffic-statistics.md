@@ -46,7 +46,7 @@ The screen reads the counters as soon as it comes to the front and then at each 
 
 The screen is in front while its tab is selected and the scene is active. At all other times it reads, calculates and draws nothing, while the engine continues to count. On return it shows its last values until the first reading replaces them. The speeds of that reading are zero, because it has no predecessor in this visit.
 
-An address that appears during a reading gets its table at the next one, because an earlier address could still be missing. A reading that meets a counter in the middle of an update is dropped as a whole. One without room for all rows, because more than a thousand addresses appeared meanwhile, renews Total and the tables that it has room for, but adds none. In the last two cases the other values stay, a line below the tables says that an update is awaited, and the next reading follows at the next half second.
+An address that appears while the counters are being read gets its table at the next reading, because an earlier address could be missing in this one. A reading that meets a counter in the middle of an update is dropped as a whole. One without room for all rows, because more than a thousand addresses appeared meanwhile, renews Total and the tables that it has room for, but adds none. In the last two cases the other values stay, a line below the tables says that an update is awaited, and the next reading follows at the next half second.
 
 ### Runs of the server
 
@@ -74,7 +74,7 @@ The core sets the observer when it begins to serve a client. A message with an a
 
 Each worker thread has its own counters, one for each address, and is the only one to write them. A counter consists of 32-bit atomic words with a sequence number, because not all supported processors have larger ones. A reader adds the counters of all workers and never stops or delays them. It checks the sequence numbers and gives up if one changes. New addresses are registered with compare-and-swap. There is no lock between workers and no shared total.
 
-With the first byte for an address in a run a worker draws a number from a shared sequence. The lowest number among the workers is the rank of the address, whichever worker served it first. Connecting alone does not give a rank.
+With the first byte for an address in a run a worker draws a number from a shared sequence. The lowest number among the workers is the rank of the address, whichever worker served it first. Connecting alone does not give a rank. The worker makes the address visible before it draws. A reading notes the last number that was drawn when it began and leaves out the addresses with later ones. So it has every address up to that number, and no address can appear before one that is already shown.
 
 Each run of the server has a number, the generation. The server raises it before its workers may start to serve, but after the last point at which a start can fail. Counters of older runs are not read any more and start from zero with their next byte. At the same moment the memory of ended workers and of addresses that only they knew is released.
 
@@ -87,9 +87,9 @@ Each run of the server has a number, the generation. The server raises it before
 - `hev_socks5_server_endpoint_try_rows` fills an array with one row for each address: `id`, `order`, `received`, `sent` and the address as text. Without an array it returns the number of rows.
 - `hev_socks5_server_io_writer_new`, `_record` and `_free` manage a writer.
 
-The two reading functions never wait. They return -1 if a counter was just being updated. Row 0 holds the unattributed bytes, the others have no particular order. `id` identifies an address during one run, `order` is its rank. Total and rows are read one after the other, so they can differ by what was transferred in between. An address that appears during the copy can be missing although a later one is there.
+The two reading functions never wait. They return -1 if a counter was just being updated. Row 0 holds the unattributed bytes, the others have no particular order. `id` identifies an address during one run, `order` is its rank. Total and rows are read one after the other, so they can differ by what was transferred in between. An address that appears during the copy is left out, otherwise an earlier one could be missing.
 
-`TrafficStatisticsSampler` reads the generation, the total, the number of rows, the rows and again the generation, repeats a reading that a new run interrupts, and publishes the result as one value. Of the sorted rows it takes as many as it counted before the copy: these addresses have the lowest ranks, and none of them can be missing. It decodes the text of an address only once. One task belongs to the visible screen and calls it; hiding the screen cancels the task.
+`TrafficStatisticsSampler` reads the generation, the total, the number of rows, the rows and again the generation, repeats a reading that a new run interrupts, and publishes the result as one value with the rows sorted by rank. It decodes the text of an address only once. One task belongs to the visible screen and calls it; hiding the screen cancels the task.
 
 `SocketIOWriter` is for one serial queue and its sockets. It records only bytes that a call has transferred, with the address of the real peer, for UDP that of the relay. It does not depend on the thread that runs the queue, works without a running server and can outlive several runs.
 
