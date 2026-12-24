@@ -1,5 +1,5 @@
 diff --git a/include/hev-socks5.h b/include/hev-socks5.h
-index 00aa830..b009232 100644
+index e721b82..1588165 100644
 --- a/include/hev-socks5.h
 +++ b/include/hev-socks5.h
 @@ -53,6 +53,11 @@ struct _HevSocks5
@@ -185,7 +185,7 @@ index 0000000..c1c732e
 +
 +#endif /* __HEV_SOCKS5_METER_H__ */
 diff --git a/src/hev-socks5-server.c b/src/hev-socks5-server.c
-index 7beb6cd..fdce6e4 100644
+index 0e6dcbd..1f89d28 100644
 --- a/src/hev-socks5-server.c
 +++ b/src/hev-socks5-server.c
 @@ -16,6 +16,7 @@

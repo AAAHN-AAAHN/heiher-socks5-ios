@@ -1,5 +1,5 @@
 diff --git a/src/hev-main.c b/src/hev-main.c
-index 4697c85..b64c74c 100644
+index d6ed70d..c058d04 100644
 --- a/src/hev-main.c
 +++ b/src/hev-main.c
 @@ -7,6 +7,7 @@
@@ -55,7 +55,7 @@ index 4697c85..b64c74c 100644
  main (int argc, char *argv[])
  {
 diff --git a/src/hev-main.h b/src/hev-main.h
-index 3cd4df5..e2f640b 100644
+index 6c19d81..b0b15d0 100644
 --- a/src/hev-main.h
 +++ b/src/hev-main.h
 @@ -115,6 +115,39 @@ int hev_socks5_server_endpoint_try_stats (uint64_t *received, uint64_t *sent);

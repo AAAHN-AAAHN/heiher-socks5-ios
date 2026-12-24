@@ -1,5 +1,5 @@
 diff --git a/include/hev-task-io.h b/include/hev-task-io.h
-index 82bad2e..76d7f5e 100644
+index c725058..3db9d00 100644
 --- a/include/hev-task-io.h
 +++ b/include/hev-task-io.h
 @@ -19,6 +19,29 @@ extern "C" {
@@ -33,7 +33,7 @@ index 82bad2e..76d7f5e 100644
   * hev_task_io_open:
   * @pathname: file path name
 diff --git a/src/kern/task/hev-task-private.h b/src/kern/task/hev-task-private.h
-index 7b6c1f0..ed8e9e1 100644
+index b356cb1..ab4afb4 100644
 --- a/src/kern/task/hev-task-private.h
 +++ b/src/kern/task/hev-task-private.h
 @@ -14,6 +14,7 @@
@@ -79,7 +79,7 @@ index 0000000..0297ead
 +
 +#endif /* __HEV_TASK_IO_PRIVATE_H__ */
 diff --git a/src/lib/io/basic/hev-task-io.c b/src/lib/io/basic/hev-task-io.c
-index e188cc1..24d2d81 100644
+index f03d69a..0839e91 100644
 --- a/src/lib/io/basic/hev-task-io.c
 +++ b/src/lib/io/basic/hev-task-io.c
 @@ -24,6 +24,9 @@
@@ -153,7 +153,7 @@ index e188cc1..24d2d81 100644
      } else if (res < 0) {
          shutdown (fd_out, SHUT_WR);
 diff --git a/src/lib/io/socket/hev-task-io-socket.c b/src/lib/io/socket/hev-task-io-socket.c
-index 2bfec7b..f673c3e 100644
+index 860a128..4758b19 100644
 --- a/src/lib/io/socket/hev-task-io-socket.c
 +++ b/src/lib/io/socket/hev-task-io-socket.c
 @@ -16,6 +16,21 @@

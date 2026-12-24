@@ -1,5 +1,5 @@
 diff --git a/src/hev-main.c b/src/hev-main.c
-index cb444df..4697c85 100644
+index 14b82e5..d6ed70d 100644
 --- a/src/hev-main.c
 +++ b/src/hev-main.c
 @@ -20,6 +20,7 @@
@@ -82,7 +82,7 @@ index cb444df..4697c85 100644
  main (int argc, char *argv[])
  {
 diff --git a/src/hev-main.h b/src/hev-main.h
-index 37a3c8c..3cd4df5 100644
+index b3f71b5..6c19d81 100644
 --- a/src/hev-main.h
 +++ b/src/hev-main.h
 @@ -10,10 +10,36 @@
@@ -168,7 +168,7 @@ index 37a3c8c..3cd4df5 100644
  }
  #endif
 diff --git a/src/hev-socks5-proxy.c b/src/hev-socks5-proxy.c
-index f9a1f99..d7491f5 100644
+index f903f7f..8cc0868 100644
 --- a/src/hev-socks5-proxy.c
 +++ b/src/hev-socks5-proxy.c
 @@ -26,6 +26,7 @@
@@ -188,7 +188,7 @@ index f9a1f99..d7491f5 100644
  
      task = hev_task_new (-1);
 diff --git a/src/hev-socks5-worker.c b/src/hev-socks5-worker.c
-index 7d5130b..75b9231 100644
+index ba51ec9..f043b93 100644
 --- a/src/hev-socks5-worker.c
 +++ b/src/hev-socks5-worker.c
 @@ -23,6 +23,7 @@
