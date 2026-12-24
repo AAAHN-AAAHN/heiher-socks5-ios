@@ -107,36 +107,78 @@ final class SettingsPersistenceUITests: XCTestCase {
     }
 
     /// The last test by name: a new device stays busy for a while after its first dialog.
-    @MainActor func testSystemFileDialogsOpenAndCloseWithoutAChange() {
+    @MainActor func testSystemFileDialogsReturnAnExportedFileAndRefuseADamagedOne() throws {
         let app = launch()
+        let workers = app.textFields.element(boundBy: 0), alert = app.alerts.firstMatch
+        let cancel = app.buttons["Cancel"].firstMatch, save = app.buttons["DOCPicker.actionButton"]
         openSavedSettings(of: app)
-        for title in ["Import JSON", "Export JSON", "Import JSON", "Export JSON"] {
-            let button = app.buttons[title]
-            XCTAssertTrue(waitUntil { button.isHittable })
-            button.tap()
-            if title == "Import JSON" {
-                let cancel = app.buttons["Cancel"].firstMatch
-                XCTAssertTrue(waitUntil { cancel.exists && cancel.isHittable })
-                capture("dialog-import")
-                cancel.tap()
-                XCTAssertTrue(waitUntil { button.isHittable && !cancel.exists })
-            } else {
-                // The export page has no Cancel; a person drags it away.
-                let save = app.buttons["DOCPicker.actionButton"]
-                XCTAssertTrue(waitUntil { save.exists && save.isHittable })
-                let name = app.textFields["DOCPicker.filenameTextField"]
-                XCTAssertTrue(waitUntil { name.value as? String == "Socks5-settings" })
-                capture("dialog-export")
-                app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
-                    .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
-                    .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
-                XCTAssertTrue(waitUntil { button.isHittable && !save.exists })
-            }
-            XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 2), "Cancelling is not an error")
-        }
+        press("Import JSON", toSee: cancel, in: app)
+        capture("dialog-import")
+        cancel.tap()
+        waitUntilClosed(cancel, in: app)
+        XCTAssertFalse(alert.waitForExistence(timeout: 2), "Cancelling is not an error")
+        press("Export JSON", toSee: save, in: app)
+        XCTAssertTrue(waitUntil { app.textFields["DOCPicker.filenameTextField"].value as? String == "Socks5-settings" })
+        capture("dialog-export")
+        // The export page has no Cancel; a person drags it away.
+        app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
+            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        waitUntilClosed(save, in: app)
+        XCTAssertFalse(alert.waitForExistence(timeout: 2), "Cancelling is not an error")
+
+        press("Export JSON", toSee: save, in: app)
+        save.tap()
+        waitUntilClosed(save, in: app)
+        open("Server", in: app)
+        enter("3", in: workers, of: app)
+        openSavedSettings(of: app)
+        importExportedFile(in: app)
+        waitUntilClosed(cancel, in: app)
+        open("Server", in: app)
+        XCTAssertTrue(waitUntil { workers.value as? String == "2" }, "The exported value must return")
+
+        // The system keeps the file in a folder that a Simulator does not hide from the test.
+        let groups = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("../../../Shared/AppGroup").standardized
+        let copies = try FileManager.default.contentsOfDirectory(at: groups, includingPropertiesForKeys: nil)
+            .map { $0.appendingPathComponent("File Provider Storage/Socks5-settings.json") }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        try Data("not JSON".utf8).write(to: XCTUnwrap(copies.first, "On My iPhone must hold the exported file"))
+        openSavedSettings(of: app)
+        importExportedFile(in: app)
+        XCTAssertTrue(waitUntil { alert.exists }, "A refused file needs a reason")
+        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'The file was not imported. '")).firstMatch.exists)
+        capture("dialog-refused-file")
+        alert.buttons["OK"].tap()
+        XCTAssertTrue(waitUntil { !alert.exists })
         relaunch(app)
-        XCTAssertFalse(waitUntil(2) { serverAnswers() }, "A cancelled dialog must preserve Stop")
+        XCTAssertFalse(waitUntil(2) { serverAnswers() }, "Cancelled dialogs, exports and imports must preserve Stop")
+        open("Server", in: app)
+        XCTAssertTrue(waitUntil { workers.value as? String == "2" }, "A refused file must change nothing")
         openSavedSettings(of: app)
+    }
+
+    /// Chooses the exported file. The dialog opens in the last folder, above it or with the recent files.
+    @MainActor private func importExportedFile(in app: XCUIApplication) {
+        let file = app.cells.matching(NSPredicate(format: "label BEGINSWITH 'Socks5-settings.json'")).firstMatch
+        press("Import JSON", toSee: app.buttons["Cancel"].firstMatch, in: app)
+        for place in [app.buttons["Browse"], app.cells["DOC.sidebar.item.On My iPhone"]] where !file.waitForExistence(timeout: 5) {
+            if place.exists { place.tap() }
+        }
+        XCTAssertTrue(waitUntil { file.exists && file.isHittable }, "The dialog must offer the exported file")
+        file.tap()
+    }
+
+    /// Opens a system dialog, which stays empty for up to two minutes on a busy machine.
+    @MainActor private func press(_ title: String, toSee element: XCUIElement, in app: XCUIApplication) {
+        let button = app.buttons[title]
+        XCTAssertTrue(waitUntil { button.isHittable && button.isEnabled })
+        button.tap()
+        XCTAssertTrue(waitUntil(240) { element.exists && element.isHittable }, "\(title) must open its dialog")
+    }
+
+    @MainActor private func waitUntilClosed(_ element: XCUIElement, in app: XCUIApplication) {
+        XCTAssertTrue(waitUntil { !element.exists && app.buttons["Export JSON"].isHittable })
     }
 
     // MARK: Common states
