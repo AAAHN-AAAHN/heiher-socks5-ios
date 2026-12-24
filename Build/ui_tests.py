@@ -50,8 +50,9 @@ def run(log, limit, *command, env=None):
         raise SystemExit(f'FAIL: {log.stem}: {result}')
 
 
-def output(*command, limit=60):
-    return subprocess.run(list(map(str, command)), check=True, stdout=subprocess.PIPE, text=True, timeout=limit).stdout.strip()
+def output(*command):
+    """The limit only ends a call that hangs. A busy machine can need minutes for an ordinary one."""
+    return subprocess.run(list(map(str, command)), check=True, stdout=subprocess.PIPE, text=True, timeout=300).stdout.strip()
 
 
 def project(folder, tests, bundle):
@@ -110,7 +111,7 @@ def simulator():
     device = output('xcrun', 'simctl', 'create', 'Socks5 UI tests', kind['identifier'], runtime['identifier'])
     print(f'{kind["name"]}, {runtime["name"]} ({runtime["buildversion"]}), {output("xcodebuild", "-version")}', flush=True)
     try:
-        output('xcrun', 'simctl', 'boot', device, limit=120)
+        output('xcrun', 'simctl', 'boot', device)
         yield device
     finally:
         for action in ('shutdown', 'delete'):
@@ -148,11 +149,11 @@ def fixture(command, out):
 def results(out, count):
     """Every test method ran and passed; screenshots get their readable names."""
     bundle = out / 'UI.xcresult'
-    summary = json.loads(output('xcrun', 'xcresulttool', 'get', 'test-results', 'summary', '--path', bundle, limit=180))
+    summary = json.loads(output('xcrun', 'xcresulttool', 'get', 'test-results', 'summary', '--path', bundle))
     for failure in summary.get('testFailures', []):
         print('FAILED', failure.get('testName'), failure.get('failureText'), flush=True)
     folder = out / 'attachments'
-    output('xcrun', 'xcresulttool', 'export', 'attachments', '--path', bundle, '--output-path', folder, limit=180)
+    output('xcrun', 'xcresulttool', 'export', 'attachments', '--path', bundle, '--output-path', folder)
     for test in json.loads((folder / 'manifest.json').read_text()):
         for item in test['attachments']:
             # A failure adds the names of the elements it looked for, and these contain quotation marks.
@@ -178,10 +179,10 @@ def main(name):
                  '-destination', 'id=' + device, '-destination-timeout', '300', 'CODE_SIGNING_ALLOWED=NO',
                  'SWIFT_TREAT_WARNINGS_AS_ERRORS=YES', 'MARKETING_VERSION=3.0.0', 'CURRENT_PROJECT_VERSION=1']
         run(out / 'ui-build.log', 900, 'xcodebuild', 'build-for-testing', *build)
-        run(out / 'ui-boot.log', 120, 'xcrun', 'simctl', 'bootstatus', device, '-b')
+        run(out / 'ui-boot.log', 300, 'xcrun', 'simctl', 'bootstatus', device, '-b')
         with fixture(entry.get('fixture'), out) as env:
             try:
-                run(out / 'ui-test.log', 900, 'xcodebuild', 'test-without-building', *build, '-resultBundlePath',
+                run(out / 'ui-test.log', 1800, 'xcodebuild', 'test-without-building', *build, '-resultBundlePath',
                     out / 'UI.xcresult', '-collect-test-diagnostics', 'never', env=env)
             finally:
                 passed = (out / 'UI.xcresult').exists() and results(out, count)
