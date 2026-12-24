@@ -79,8 +79,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         for _ in 0..<2 {
             retry.tap()
             XCTAssertTrue(waitUntil { alert.exists }, "A failed save needs a reason")
-            alert.buttons["OK"].tap()
-            XCTAssertTrue(waitUntil { !alert.exists })
+            close(alert)
             XCTAssertFalse(waitUntil(3) { alert.exists }, "A closed alert must not return")
         }
         try FileManager.default.removeItem(at: file)
@@ -169,8 +168,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         XCTAssertTrue(waitUntil { alert.exists }, "A refused file needs a reason")
         XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'The file was not imported. '")).firstMatch.exists)
         capture("dialog-refused-file")
-        alert.buttons["OK"].tap()
-        XCTAssertTrue(waitUntil { !alert.exists })
+        close(alert)
         relaunch(app)
         XCTAssertFalse(waitUntil(2) { serverAnswers() }, "Cancelled dialogs, exports and imports must preserve Stop")
         open("Server", in: app)
@@ -272,6 +270,15 @@ final class SettingsPersistenceUITests: XCTestCase {
     }
 
     // MARK: Actions and observations
+
+    /// iOS ignores a tap on an alert that is still appearing.
+    @MainActor private func close(_ alert: XCUIElement) {
+        for _ in 0..<3 where alert.exists {
+            alert.buttons["OK"].tap()
+            if waitUntil(5, { !alert.exists }) { return }
+        }
+        XCTAssertFalse(alert.exists, "OK must close the alert")
+    }
 
     /// The last rows of the Settings tab exist only while they are visible.
     @MainActor private func swipeUp(to button: XCUIElement, in app: XCUIApplication) {
