@@ -242,12 +242,13 @@ final class SettingsPersistenceUITests: XCTestCase {
     }
 
     /// The top of the Settings tab. Its form keeps its position, and only its visible rows exist.
+    /// In landscape a swipe moves the form only if it is addressed to the form.
     @MainActor private func openSettings(of app: XCUIApplication) {
         open("Settings", in: app)
         let export = app.buttons["Export JSON"]
-        for _ in 0..<4 {
+        for _ in 0..<8 {
             if export.waitForExistence(timeout: 1) { return }
-            app.swipeDown()
+            app.collectionViews.firstMatch.swipeDown(velocity: .slow)
         }
         XCTAssertTrue(export.exists)
     }
@@ -282,9 +283,9 @@ final class SettingsPersistenceUITests: XCTestCase {
 
     /// The last rows of the Settings tab exist only while they are visible.
     @MainActor private func swipeUp(to button: XCUIElement, in app: XCUIApplication) {
-        for _ in 0..<4 {
+        for _ in 0..<8 {
             if button.exists && button.isHittable { return }
-            app.swipeUp()
+            app.collectionViews.firstMatch.swipeUp(velocity: .slow)
         }
         XCTAssertTrue(button.exists && button.isHittable, "Scrolling must reach \(button)")
     }
