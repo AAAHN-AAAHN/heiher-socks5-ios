@@ -117,17 +117,16 @@ final class SettingsPersistenceUITests: XCTestCase {
         cancel.tap()
         waitUntilClosed(cancel, in: app)
         XCTAssertFalse(alert.waitForExistence(timeout: 2), "Cancelling is not an error")
-        press("Export JSON", toSee: save, in: app)
-        XCTAssertTrue(waitUntil { app.textFields["DOCPicker.filenameTextField"].value as? String == "Socks5-settings" })
+        pressExport(toSee: save, in: app)
         capture("dialog-export")
-        // The export page has no Cancel; a person drags it away.
+        // Cancel is not a button in every version of iOS, but a person can always drag the page away.
         app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
             .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
             .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
         waitUntilClosed(save, in: app)
         XCTAssertFalse(alert.waitForExistence(timeout: 2), "Cancelling is not an error")
 
-        press("Export JSON", toSee: save, in: app)
+        pressExport(toSee: save, in: app)
         save.tap()
         waitUntilClosed(save, in: app)
         open("Server", in: app)
@@ -161,12 +160,22 @@ final class SettingsPersistenceUITests: XCTestCase {
     /// Chooses the exported file. The dialog opens in the last folder, above it or with the recent files.
     @MainActor private func importExportedFile(in app: XCUIApplication) {
         let file = app.cells.matching(NSPredicate(format: "label BEGINSWITH 'Socks5-settings.json'")).firstMatch
+        let folder = app.cells["DOC.sidebar.item.On My iPhone"]
         press("Import JSON", toSee: app.buttons["Cancel"].firstMatch, in: app)
-        for place in [app.buttons["Browse"], app.cells["DOC.sidebar.item.On My iPhone"]] where !file.waitForExistence(timeout: 5) {
-            if place.exists { place.tap() }
+        if !file.waitForExistence(timeout: 5) {
+            app.buttons["Browse"].firstMatch.tap()
+            XCTAssertTrue(waitUntil { file.exists || folder.exists }, "Browse must show the folder or the places")
+            if !file.exists { folder.tap() }
         }
         XCTAssertTrue(waitUntil { file.exists && file.isHittable }, "The dialog must offer the exported file")
         file.tap()
+    }
+
+    /// The file name can appear after the button that saves.
+    @MainActor private func pressExport(toSee save: XCUIElement, in app: XCUIApplication) {
+        let name = app.textFields["DOCPicker.filenameTextField"]
+        press("Export JSON", toSee: save, in: app)
+        XCTAssertTrue(waitUntil { name.exists && name.value as? String == "Socks5-settings" }, "The dialog must propose a name")
     }
 
     /// Opens a system dialog, which stays empty for up to two minutes on a busy machine.
@@ -245,8 +254,10 @@ final class SettingsPersistenceUITests: XCTestCase {
             XCTAssertTrue(waitUntil { !app.keyboards.firstMatch.exists })
         }
         let tab = app.tabBars.buttons[name]
+        let screen = name == "Server" ? app.buttons["Start"] : app.navigationBars[name]
         XCTAssertTrue(waitUntil { tab.exists && tab.isHittable })
         tab.tap()
+        XCTAssertTrue(waitUntil { screen.exists }, "\(name) must open")
     }
 
     @MainActor private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
