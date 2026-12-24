@@ -67,8 +67,8 @@ final class AsyncAudioUITests: XCTestCase {
         expectValue("0", of: audio)
         open("Server", app)
         open("Background", app)
-        XCTAssertEqual(audio.value as? String, "0")
         expect("Off", app)
+        XCTAssertEqual(audio.value as? String, "0")
     }
 
     @MainActor func testChoiceSurvivesRelaunch() {
