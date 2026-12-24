@@ -1,5 +1,5 @@
 diff --git a/include/hev-socks5.h b/include/hev-socks5.h
-index 59fac04dddd321767927384f8eb6ce5eb5cd381b..00aa830dda6f606dcbd44ebaff21141f367afaf6 100644
+index 26b067ba8b7ed5a346d5b3abbbf80d3c779bd6b8..e721b822f4bb19b74ccab36e0fc0eb143d178143 100644
 --- a/include/hev-socks5.h
 +++ b/include/hev-socks5.h
 @@ -49,6 +49,7 @@ struct _HevSocks5
@@ -11,7 +11,7 @@ index 59fac04dddd321767927384f8eb6ce5eb5cd381b..00aa830dda6f606dcbd44ebaff21141f
      HevSocks5AddrFamily addr_family;
      struct sockaddr_in6 udp_peer;
 diff --git a/src/hev-socks5-udp.c b/src/hev-socks5-udp.c
-index 67b652f63372def4b7a68c166e0f321ec6363501..047382c894fb3cc7500aa9ea865d61dfcb6ed869 100644
+index 7f7a3fb908627e20f916f8bdf92d2aa06df9fe14..418fb56eaab3d3c90ea5ce04b478e18dee51f01e 100644
 --- a/src/hev-socks5-udp.c
 +++ b/src/hev-socks5-udp.c
 @@ -316,7 +316,7 @@ hev_socks5_udp_sendmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,

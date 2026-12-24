@@ -25,7 +25,7 @@ index 9440a1fa631cd7cc733d096706df2a13b610066e..2371d4ab0c0a9b2cb4edc768484f1973
  # udp-read-write-timeout: 60000
    # null, stdout, stderr or file-path
 diff --git a/src/hev-config.c b/src/hev-config.c
-index b6780b8fa114366e2a7ccfd678fc44545e4bb7f7..390da9bb2b9fb8a5acea084cb2cae44626759973 100644
+index a78d63094bb2462bd8978d0d1ab4adf964b6bf6d..17772d8fd560fc13ea73f599b3373b116ef10e82 100644
 --- a/src/hev-config.c
 +++ b/src/hev-config.c
 @@ -382,7 +382,7 @@ hev_config_reset (void)
