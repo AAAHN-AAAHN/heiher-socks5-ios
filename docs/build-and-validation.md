@@ -34,9 +34,9 @@ Checks belong to one of five stages: `source` (patched engine source), `native` 
 
 `Build/check.py` verifies the source. Its inheritance check reads the real parent commits and determines for every file which branch provides it. A file that differs from its owner's version must be covered by `owns`, two parents that changed the same file require a declared merge, and the patches, checks and UI tests of a parent must all be present in their order. No branch-specific hash or source text is stored in a tool.
 
-`Tests/upstream_tests.py` runs the functional tests that the engine's authors ship with the pinned source on the patched engine. A patch that changes upstream behavior on purpose names the affected tests, and exactly those must fail. Any other difference from the original is therefore reported.
+`Tests/upstream_tests.py` runs the functional tests that the engine's authors ship with the pinned source on the patched engine. A patch that changes upstream behavior on purpose names the affected tests, and exactly those must fail. Any other difference from the original is therefore reported. A few of these tests can fail by chance on every engine, for example because they send a signal just before the server can handle it. If up to three other tests fail, each of them is repeated alone and has to pass three times in a row.
 
-`Build/ui_tests.py` creates a new Simulator for a UI test file and compiles the file together with `Build/UITestSupport.swift`, which replaces the text of a field and requires the new one. The tests start when the machine has settled after the boot of the device.
+`Build/ui_tests.py` creates a new Simulator for a UI test file and compiles the file together with `Build/UITestSupport.swift`. That file holds what the UI tests share: waiting for a state, entering a text, taking a picture and asking the app's server for an answer. A new device keeps the machine busy for more than five minutes after its boot, so a wait ends only after 90 seconds; how fast the app reacts is a matter of the host tests.
 
 The engine is cloned at the pinned commit into a separate folder and must match it exactly before patches are applied and after they are removed. The application is built from a copy of the commit in which only the framework is replaced, so tracked files never change.
 

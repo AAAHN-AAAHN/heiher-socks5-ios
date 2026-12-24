@@ -1,18 +1,12 @@
 {
   "branch": "feature/background",
-  "frozen_source": "3e3cd2d69725a606d63c551824b0c7fa0ac15528",
   "parents": {
-    "feature/udp-compat": "35e10c64ceb82d69f69b017088da8c79e4902a5b"
+    "feature/udp-compat": "99ee0512fbdecb6f52b10c8f92024bcbe307bd87"
   },
+  "frozen_source": "cc329605065b02398e35fee6dd0e3c7957a89dd6",
   "owned_documents": [
     "README.md",
     "docs/features/background.md"
   ],
-  "readme_mirror": "docs/features/background.md",
-  "validation_files": {
-    "Build/check.py": "19e79b43697dc4b4cf9b9d5d5fdc990a3316dd93",
-    "Build/check_documentation.py": "73f890ee7192c0d3e6c6e13f8cd02bb463cae2e5",
-    "Tests/Background/check_scope.py": "d7925bff29740475b17333f8a64403f34bb335b4",
-    "Tests/documentation_contract.py": "f1490e1e3258f050c1489522beb0d4080a41ba30"
-  }
+  "readme_mirror": "docs/features/background.md"
 }
