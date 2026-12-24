@@ -39,7 +39,7 @@ final class StateStorage { var values: [String: AnyObject] = [:] }
         get { link.cell.value }
         nonmutating set { link.cell.value = newValue; AppWindow.current?.invalidate() }
     }
-    var projectedValue: Binding<Value> { Binding(get: { wrappedValue }, set: { wrappedValue = $0 }) }
+    var projectedValue: Binding<Value> { Binding(get: { wrappedValue }, set: { wrappedValue = $0 }, made: wrappedValue) }
     func connect(_ key: String, _ storage: StateStorage) {
         if let cell = storage.values[key] as? Cell { link.cell = cell } else { storage.values[key] = link.cell }
     }
@@ -64,11 +64,21 @@ final class StateStorage { var values: [String: AnyObject] = [:] }
 
 @propertyWrapper @dynamicMemberLookup struct Binding<Value> {
     let get: () -> Value, set: (Value) -> Void
-    init(get: @escaping () -> Value, set: @escaping (Value) -> Void) { self.get = get; self.set = set }
-    var wrappedValue: Value { get { get() } nonmutating set { set(newValue) } }
+    /// While the views are updated, a Binding of a State reads the value that it was made with.
+    private let made: Value?
+    init(get: @escaping () -> Value, set: @escaping (Value) -> Void, made: Value? = nil) {
+        self.get = get
+        self.set = set
+        self.made = made
+    }
+    var wrappedValue: Value {
+        get { AppWindow.isUpdating ? made ?? get() : get() }
+        nonmutating set { set(newValue) }
+    }
     var projectedValue: Binding<Value> { self }
     subscript<Member>(dynamicMember path: WritableKeyPath<Value, Member>) -> Binding<Member> {
-        Binding<Member>(get: { get()[keyPath: path] }, set: { var value = get(); value[keyPath: path] = $0; set(value) })
+        Binding<Member>(get: { get()[keyPath: path] }, set: { var value = get(); value[keyPath: path] = $0; set(value) },
+                        made: made?[keyPath: path])
     }
 }
 
@@ -197,6 +207,7 @@ struct WindowGroup: Scene {
 
 @MainActor final class AppWindow {
     static var current: AppWindow?
+    nonisolated(unsafe) private(set) static var isUpdating = false
     let process: AppProcess
     let storage = StateStorage()
     private(set) var tree = Node(path: "", element: nil, children: [])
@@ -230,9 +241,15 @@ struct WindowGroup: Scene {
         }
     }
 
+    static func whileUpdating<Value>(_ body: () -> Value) -> Value {
+        isUpdating = true
+        defer { isUpdating = false }
+        return body()
+    }
+
     private func update() {
         AppWindow.connect(process.app, "app", process.storage)
-        tree = (process.app.body as! WindowGroup).content().node("")
+        tree = AppWindow.whileUpdating { (process.app.body as! WindowGroup).content().node("") }
         var found: [(String, any Effect)] = []
         visit(hidden: true) { node, _ in
             if let effect = node.element as? any Effect { found.append((node.path, effect)) }
