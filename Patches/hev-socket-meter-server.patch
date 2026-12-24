@@ -82,7 +82,7 @@ index cb444df..4697c85 100644
  main (int argc, char *argv[])
  {
 diff --git a/src/hev-main.h b/src/hev-main.h
-index 37a3c8c..4dabdac 100644
+index 37a3c8c..3cd4df5 100644
 --- a/src/hev-main.h
 +++ b/src/hev-main.h
 @@ -10,10 +10,36 @@
@@ -122,7 +122,7 @@ index 37a3c8c..4dabdac 100644
  /**
   * hev_socks5_server_main_from_file:
   * @config_path: config file path
-@@ -51,6 +77,43 @@ int hev_socks5_server_main_from_str (const unsigned char *config_str,
+@@ -51,6 +77,44 @@ int hev_socks5_server_main_from_str (const unsigned char *config_str,
   */
  void hev_socks5_server_quit (void);
  
@@ -154,7 +154,8 @@ index 37a3c8c..4dabdac 100644
 + * @rows: (nullable): array to fill, or NULL to get the number of rows only
 + * @capacity: length of the array
 + *
-+ * Get one row per address without waiting for the server.
++ * Get one row per address without waiting for the server. An address that
++ * appears meanwhile is left out, otherwise an earlier one could be missing.
 + *
 + * Returns: returns the number of existing rows, which can exceed @capacity,
 + * otherwise returns -1 if a counter was just being updated, then the content of

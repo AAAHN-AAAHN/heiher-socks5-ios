@@ -55,10 +55,10 @@ index 4697c85..b64c74c 100644
  main (int argc, char *argv[])
  {
 diff --git a/src/hev-main.h b/src/hev-main.h
-index 4dabdac..8796bfe 100644
+index 3cd4df5..e2f640b 100644
 --- a/src/hev-main.h
 +++ b/src/hev-main.h
-@@ -114,6 +114,39 @@ int hev_socks5_server_endpoint_try_stats (uint64_t *received, uint64_t *sent);
+@@ -115,6 +115,39 @@ int hev_socks5_server_endpoint_try_stats (uint64_t *received, uint64_t *sent);
  ptrdiff_t hev_socks5_server_endpoint_try_rows (HevSocks5EndpointStats *rows,
                                                 size_t capacity);
  

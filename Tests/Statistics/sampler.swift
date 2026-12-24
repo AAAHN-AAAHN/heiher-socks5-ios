@@ -92,10 +92,6 @@ private extension TrafficStatisticsSampler {
         screen.sample()
         check(screen.addresses == ["Unattributed", "b", "a", "c"], "appended")
         check(screen.volumes == [[8, 0], [1, 0], [0, 2], [0, 3]], "volumes")
-        // The bytes of another worker were counted first but became visible later.
-        Native.rows.append(row(5, "d", order: 6, sent: 4))
-        screen.sample()
-        check(screen.addresses == ["Unattributed", "b", "a", "c", "d"], "no table moves down")
     }
 
     /// Each address keeps its own values wherever its row is, and all of them have the time of one reading.
@@ -144,19 +140,21 @@ private extension TrafficStatisticsSampler {
         check(!screen.isOutdated && screen.volumes == [[20, 0]] && screen.total.received == 20, "all values")
     }
 
-    /// Addresses that appear during a reading do not disturb it and follow at the next one in their order, also
-    /// if the first reading found only some of them. If they leave no room, only values that are there change.
+    /// Addresses that appear between the size query and the copy have spare rows. If they need more, only values
+    /// that are there change, and the new ones follow at the next reading in their order.
     private static func testAddressesDuringAReading() {
         Native.rows = [row(0), row(1, "a", order: 1, received: 10)]
         var screen = TrafficStatisticsSampler()
         screen.sample()
         Native.rows[1].received = 20
-        Native.beforeCopy = { Native.rows.insert(row(3, "c", order: 3, received: 5), at: 0) }
-        screen.sample()
-        check(!screen.isOutdated && screen.volumes == [[20, 0]] && screen.total.received == 20, "values at once")
-        Native.rows.append(row(2, "b", order: 2, received: 7))
+        Native.beforeCopy = {
+            Native.rows.insert(row(3, "c", order: 3, received: 5), at: 0)
+            Native.rows.append(row(2, "b", order: 2, received: 7))
+        }
         screen.sample()
         check(!screen.isOutdated && screen.volumes == [[20, 0], [7, 0], [5, 0]], "b before c")
+        check(screen.total.received == 20, "Total was read before")
+        screen.sample()
         check(screen.total.received == 32, "their bytes")
 
         func new(_ count: UInt64) -> [HevSocks5EndpointStats] {

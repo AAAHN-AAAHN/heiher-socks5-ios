@@ -53,8 +53,7 @@ struct TrafficStatisticsSampler {
     }
 
     /// The rows are in the order in which their addresses appeared in this server run.
-    private static func read() -> (received: UInt64, sent: UInt64, rows: ArraySlice<HevSocks5EndpointStats>,
-                                   isComplete: Bool)? {
+    private static func read() -> (received: UInt64, sent: UInt64, rows: [HevSocks5EndpointStats], isComplete: Bool)? {
         var received: UInt64 = 0
         var sent: UInt64 = 0
         guard hev_socks5_server_endpoint_try_stats(&received, &sent) == 0 else { return nil }
@@ -67,7 +66,6 @@ struct TrafficStatisticsSampler {
         let isComplete = count <= rows.count
         rows.removeLast(max(rows.count - count, 0))
         rows.sort { $0.order < $1.order }
-        // The copy can miss an address that appears meanwhile and yet have a later one. Both wait for the next reading.
-        return (received, sent, rows.prefix(known), isComplete)
+        return (received, sent, rows, isComplete)
     }
 }

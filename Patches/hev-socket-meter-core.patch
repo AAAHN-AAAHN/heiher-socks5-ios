@@ -1,8 +1,8 @@
 diff --git a/include/hev-socks5.h b/include/hev-socks5.h
-index 59fac04..2b29325 100644
+index 00aa830..b009232 100644
 --- a/include/hev-socks5.h
 +++ b/include/hev-socks5.h
-@@ -52,6 +52,11 @@ struct _HevSocks5
+@@ -53,6 +53,11 @@ struct _HevSocks5
      unsigned int udp_associated : 1;
      HevSocks5AddrFamily addr_family;
      struct sockaddr_in6 udp_peer;
@@ -16,10 +16,10 @@ index 59fac04..2b29325 100644
  struct _HevSocks5Class
 diff --git a/include/worker_meter.h b/include/worker_meter.h
 new file mode 100644
-index 0000000..b775028
+index 0000000..fa81472
 --- /dev/null
 +++ b/include/worker_meter.h
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,56 @@
 +/*
 + ============================================================================
 + Name        : worker_meter.h
@@ -64,9 +64,10 @@ index 0000000..b775028
 +/* @in: accepted by the OS towards the peer, @out: consumed from the peer. */
 +void wm_add (WmPeer *self, size_t in, size_t out);
 +
-+/* Merges all workers without stopping them and returns the number of rows.
-+ * Returns SIZE_MAX if a counter was being written or a session began: every
-+ * visited row of the attempt is invalid, @in and @out are unchanged. */
++/* Merges all workers without stopping them and returns the number of rows. An
++ * address that appears meanwhile is left out, otherwise an earlier one could be
++ * missing. Returns SIZE_MAX if a counter was being written or a session began:
++ * every visited row of the attempt is invalid, @in and @out are unchanged. */
 +size_t wm_try_snapshot (WmVisit visit, void *context, uint64_t *in,
 +                        uint64_t *out);
 +
@@ -231,10 +232,10 @@ index 7beb6cd..fdce6e4 100644
      if (res < 0)
 diff --git a/src/worker_meter.c b/src/worker_meter.c
 new file mode 100644
-index 0000000..fc15d53
+index 0000000..7928d1f
 --- /dev/null
 +++ b/src/worker_meter.c
-@@ -0,0 +1,568 @@
+@@ -0,0 +1,579 @@
 +/*
 + ============================================================================
 + Name        : worker_meter.c
@@ -675,9 +676,12 @@ index 0000000..fc15d53
 +    if (first) {
 +        unsigned order;
 +
-+        order = atomic_fetch_add_explicit (&serial, 1, memory_order_relaxed);
-+        atomic_store_explicit (&c->order, order + 1, memory_order_relaxed);
++        /* Visible before it has a rank. So a snapshot that has read the serial
++         * finds all addresses with the ranks up to there. */
 +        atomic_store_explicit (&c->session, session, memory_order_relaxed);
++        identity_activate (self->identity, session);
++        order = atomic_fetch_add_explicit (&serial, 1, memory_order_release);
++        atomic_store_explicit (&c->order, order + 1, memory_order_relaxed);
 +    }
 +    atomic_store_explicit (&c->in_lo, (uint32_t)c->in, memory_order_relaxed);
 +    atomic_store_explicit (&c->in_hi, c->in >> 32, memory_order_relaxed);
@@ -688,9 +692,6 @@ index 0000000..fc15d53
 +                               memory_order_release);
 +    atomic_store_explicit (&c->sequence, c->last_sequence,
 +                           memory_order_release);
-+
-+    if (first)
-+        identity_activate (self->identity, session);
 +}
 +
 +static int
@@ -730,8 +731,8 @@ index 0000000..fc15d53
 +}
 +
 +static int
-+identity_try_visit (Identity *self, unsigned session, WmVisit visit,
-+                    void *context, uint64_t *in, uint64_t *out)
++identity_try_visit (Identity *self, unsigned session, unsigned last,
++                    WmVisit visit, void *context, uint64_t *in, uint64_t *out)
 +{
 +    uint64_t order = 0, i = 0, o = 0;
 +    WmPeer *peer;
@@ -742,25 +743,33 @@ index 0000000..fc15d53
 +            return -1;
 +    }
 +
++    if (!self->id)
++        order = 0;
++    /* It came after the snapshot had begun, and an earlier one could be in a
++     * bucket that is already visited. */
++    if (order > last)
++        return 0;
++
 +    *in += i;
 +    *out += o;
 +    if (visit)
-+        visit (self->id, self->id ? order : 0, self->address, i, o, context);
++        visit (self->id, order, self->address, i, o, context);
 +
-+    return 0;
++    return 1;
 +}
 +
 +static size_t
 +registry_try_visit (WmVisit visit, void *context, uint64_t *in, uint64_t *out)
 +{
 +    unsigned session = wm_generation ();
++    unsigned last = atomic_load_explicit (&serial, memory_order_acquire);
 +    uint64_t total_in = 0, total_out = 0;
 +    int only_count = !visit && !in && !out;
 +    size_t count = 1;
 +    int i;
 +
-+    if (!only_count && identity_try_visit (&unknown, session, visit, context,
-+                                           &total_in, &total_out) < 0)
++    if (!only_count && identity_try_visit (&unknown, session, last, visit,
++                                           context, &total_in, &total_out) < 0)
 +        return SIZE_MAX;
 +
 +    for (i = 0; i < BUCKETS; i++) {
@@ -768,14 +777,17 @@ index 0000000..fc15d53
 +
 +        identity = atomic_load_explicit (&identities[i], memory_order_acquire);
 +        for (; identity; identity = identity->next) {
++            int res = 1;
++
 +            if (atomic_load_explicit (&identity->session,
 +                                      memory_order_acquire) != session)
 +                continue;
-+            if (!only_count &&
-+                identity_try_visit (identity, session, visit, context,
-+                                    &total_in, &total_out) < 0)
++            if (!only_count)
++                res = identity_try_visit (identity, session, last, visit,
++                                          context, &total_in, &total_out);
++            if (res < 0)
 +                return SIZE_MAX;
-+            count++;
++            count += res;
 +        }
 +    }
 +

@@ -15,6 +15,10 @@ CLIENTS = ('127.0.0.2', '127.0.0.3', '127.0.0.4', '::1')
 def main(binary, out, cycles):
     host = Host(binary, out)
     try:
+        # The first connection fills the class tables of the engine without a lock, so it must be alone.
+        host.control(CLIENTS[0]).close()
+        same(host.command('restart'), ['READY'], 'restart after the first connection')
+        host.reset()
         generation = int(host.command('generation')[1])
         for cycle in range(cycles):
             same(host.snapshot(), ({}, [0, 0]), f'cycle {cycle} before the first byte')

@@ -1,5 +1,6 @@
 /* The counter module itself. Only two boundaries are controlled: allocation can
- * fail or use separate pages, and a writer can stop inside its publication. */
+ * fail or use separate pages, and a writer can stop at two places inside its
+ * publication. */
 #include <assert.h>
 #include <pthread.h>
 #include <sched.h>
@@ -28,7 +29,14 @@ static struct
     size_t size;
 } separate[8];
 static int separate_count = -1;
-static _Thread_local int pause_next;
+/* Where the next update of this thread stops. */
+enum place
+{
+    NOWHERE,
+    BEGUN,
+    RANKED,
+};
+static _Thread_local enum place pause_at;
 static atomic_int paused, resume;
 
 static void *
@@ -52,22 +60,41 @@ fixture_calloc (size_t count, size_t size)
 }
 
 static void
-fixture_fence (memory_order order)
+pause_if (enum place here)
 {
-    atomic_thread_fence (order);
-    if (order != memory_order_release || !pause_next)
+    if (pause_at != here)
         return;
-    pause_next = 0;
+    pause_at = NOWHERE;
     atomic_store (&paused, 1);
     while (!atomic_load (&resume))
         sched_yield ();
 }
 
+static void
+fixture_fence (memory_order order)
+{
+    atomic_thread_fence (order);
+    if (order == memory_order_release)
+        pause_if (BEGUN);
+}
+
+static unsigned
+fixture_fetch_add (_Atomic unsigned *number, unsigned count, memory_order order)
+{
+    unsigned last = atomic_fetch_add_explicit (number, count, order);
+
+    pause_if (RANKED);
+    return last;
+}
+
 #undef atomic_thread_fence
+#undef atomic_fetch_add_explicit
 #define atomic_thread_fence fixture_fence
+#define atomic_fetch_add_explicit fixture_fetch_add
 #define calloc fixture_calloc
 #include "worker_meter.c"
 #undef calloc
+#undef atomic_fetch_add_explicit
 #undef atomic_thread_fence
 
 #define ROWS 300
@@ -323,19 +350,22 @@ test_order (void)
     wm_worker_release (workers[1]);
 }
 
+static enum place pause_place;
+
 static void *
 add_paused (void *peer)
 {
-    pause_next = 1;
+    pause_at = pause_place;
     wm_add (peer, 100, 200);
     return NULL;
 }
 
 static pthread_t
-start_paused (WmPeer *peer)
+start_paused (WmPeer *peer, enum place place)
 {
     pthread_t thread;
 
+    pause_place = place;
     atomic_store (&paused, 0);
     atomic_store (&resume, 0);
     assert (!pthread_create (&thread, NULL, add_paused, peer));
@@ -364,7 +394,7 @@ test_publication (void)
     peer = peer4 (worker, 0x0a000401);
     wm_add (&worker->unknown, 1, 2);
     wm_add (peer, 1, 2);
-    thread = start_paused (peer);
+    thread = start_paused (peer, BEGUN);
     for (int i = 0; i < 10000; i++) {
         assert (wm_try_snapshot (NULL, NULL, &in, &out) == SIZE_MAX);
         assert (in == 123 && out == 456);
@@ -395,7 +425,7 @@ test_sessions (void)
     peer = peer4 (a, 0x0a000501);
     wm_add (peer, 11, 13);
     wm_add (&a->unknown, 2, 3);
-    thread = start_paused (peer);
+    thread = start_paused (peer, BEGUN);
     wm_begin_session ();
     assert (wm_generation () == generation + 1);
     assert (snapshot () == 1 && !total_in && !total_out);
@@ -416,7 +446,7 @@ test_sessions (void)
     /* First bytes that a session change interrupts belong to neither. */
     wm_begin_session ();
     peer = peer4 (a, 0x0a000502);
-    thread = start_paused (peer);
+    thread = start_paused (peer, BEGUN);
     wm_begin_session ();
     wm_add (peer4 (b, 0x0a000502), 1, 1);
     finish_paused (thread);
@@ -476,20 +506,42 @@ hold_row (uint64_t id, uint64_t order, const char *address, uint64_t in,
 {
     char copy[64];
 
-    if (!id)
-        return;
     strcpy (copy, address);
-    atomic_store (&holding, 1);
-    while (!atomic_load (&letting))
+    if (id)
+        atomic_store (&holding, 1);
+    while (id && !atomic_load (&letting))
         sched_yield ();
     assert (!strcmp (copy, address));
+    store_row (id, order, address, in, out, context);
 }
 
 static void *
 hold_snapshot (void *result)
 {
-    *(size_t *)result = wm_try_snapshot (hold_row, NULL, NULL, NULL);
+    *(size_t *)result = wm_try_snapshot (hold_row, rows, NULL, NULL);
     return NULL;
+}
+
+/* A snapshot that stops at its first address. */
+static pthread_t
+start_held (size_t *result)
+{
+    pthread_t thread;
+
+    row_count = 0;
+    atomic_store (&holding, 0);
+    atomic_store (&letting, 0);
+    assert (!pthread_create (&thread, NULL, hold_snapshot, result));
+    while (!atomic_load (&holding))
+        sched_yield ();
+    return thread;
+}
+
+static void
+finish_held (pthread_t thread)
+{
+    atomic_store (&letting, 1);
+    assert (!pthread_join (thread, NULL));
 }
 
 /* A session that starts inside a snapshot neither waits for it nor frees what
@@ -503,14 +555,11 @@ test_registry_gate (void)
 
     wm_begin_session ();
     wm_add (peer4 (worker, 0x0a000701), 1, 2);
-    assert (!pthread_create (&thread, NULL, hold_snapshot, &result));
-    while (!atomic_load (&holding))
-        sched_yield ();
+    thread = start_held (&result);
     wm_worker_release (worker);
     wm_begin_session ();
     assert (known_addresses () == 1);
-    atomic_store (&letting, 1);
-    assert (!pthread_join (thread, NULL));
+    finish_held (thread);
     assert (result == SIZE_MAX);
     assert (snapshot () == 1);
     wm_begin_session ();
@@ -527,6 +576,56 @@ test_registry_gate (void)
     atomic_store (&registry_users, 0);
     assert (peer4 (worker, 0x0a000703));
     wm_worker_release (worker);
+}
+
+/* An address in the first, second or last third of the buckets. */
+static uint32_t
+address_in (unsigned third)
+{
+    for (uint32_t ip = 0x0a000a00;; ip++) {
+        struct sockaddr_in addr = { .sin_family = AF_INET,
+                                    .sin_addr.s_addr = htonl (ip) };
+        Address key;
+
+        assert (!address_parse (&key, (struct sockaddr *)&addr, sizeof (addr)));
+        if (address_hash (&key) / (BUCKETS / 3 + 1) == third)
+            return ip;
+    }
+}
+
+/* No snapshot has an address without the ones that appeared before it. */
+static void
+test_appearance (void)
+{
+    WmWorker *a = wm_worker_new (), *b = wm_worker_new ();
+    size_t result = 0;
+    pthread_t thread;
+
+    /* The first one has its rank already, but is still being added. */
+    wm_begin_session ();
+    thread = start_paused (peer4 (a, 0x0a000901), RANKED);
+    wm_add (peer4 (b, 0x0a000902), 1, 2);
+    row_count = 0;
+    assert (wm_try_snapshot (store_row, rows, NULL, NULL) == SIZE_MAX);
+    finish_paused (thread);
+    assert (snapshot () == 3);
+    check (1, "10.0.9.1", 100, 200);
+    check (2, "10.0.9.2", 1, 2);
+
+    /* Two appear while a snapshot is between their buckets. It cannot have the
+     * second one, because it has missed the first one. */
+    wm_begin_session ();
+    wm_add (peer4 (a, address_in (1)), 1, 0);
+    thread = start_held (&result);
+    wm_add (peer4 (a, address_in (0)), 2, 0);
+    wm_add (peer4 (b, address_in (2)), 3, 0);
+    finish_held (thread);
+    assert (result == 2 && row_count == 2 && rows[1].in == 1);
+    assert (snapshot () == 4);
+    for (uint64_t i = 1; i < 4; i++)
+        assert (rows[i].in == i);
+    wm_worker_release (a);
+    wm_worker_release (b);
 }
 
 #define WRITERS 8
@@ -784,6 +883,7 @@ main (int argc, char **argv)
     test_sessions ();
     test_release ();
     test_registry_gate ();
+    test_appearance ();
     test_heavy_updates ();
     test_concurrent_sessions ();
     printf ("PASS counters: worker %zu, address %zu, part %zu bytes\n",
