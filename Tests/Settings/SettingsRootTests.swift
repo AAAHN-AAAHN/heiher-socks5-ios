@@ -66,9 +66,8 @@ import Foundation
         }
     }
 
-    /// An alert comes about a second after its reason.
     static func noAlert(_ window: AppWindow, _ requirement: String = "", line: UInt = #line) async {
-        await window.settle(1500)
+        await window.settle(50)
         check(window.alert == nil, requirement, line: line)
     }
 
@@ -276,8 +275,6 @@ import Foundation
             await noAlert(window, "The alert comes while a file dialog is open")
             check(!window.texts.contains("Importing settings..."))
             await close()
-            await window.settle(50)
-            check(window.alert == nil, "The alert comes while the dialog still moves away")
             await read(refusal)
         }
 
@@ -296,14 +293,14 @@ import Foundation
         await window.expect("the other import") { (try? saved) == valid }
         await noAlert(window, "The reason for an older file covers a newer import")
 
-        // The failure of an export or a retry waits for its turn, or takes the first one.
+        // The failure of an export or a retry waits for its turn, or comes first.
         try await whileReading(window, invalid) { await open("Export JSON") }
         await window.expect("the end of the import") { !window.texts.contains("Importing settings...") }
         let exporter = window.exporter!
         await close()
         await window.expect("the reason after the dialog") { window.alert == refusal }
         exporter.finish(.failure(SettingsError.invalid("No space")))
-        await window.settle(1500)
+        await window.settle(50)
         await read(refusal)
         await read("No space")
         try FileManager.default.removeItem(at: file)
@@ -314,9 +311,14 @@ import Foundation
         await window.expect("the failed save") { window.texts.contains("Retry Save") }
         let unsaved = window.texts.first { $0.hasPrefix("Settings could not be saved: ") }!
         try await whileReading(window, valid) { await window.press("Retry Save") }
-        await window.expect("the reason of the retry") { window.alert.map(unsaved.hasSuffix) ?? false }
-        await window.press("OK")
-        await read(notImported + "The settings destination is not a file.")
+        var reasons: [String] = []
+        for _ in 0..<2 {
+            await window.expect("a reason of the retry and one of the import") { window.alert != nil }
+            reasons.append(window.alert!)
+            await window.press("OK")
+        }
+        check(reasons.contains(notImported + "The settings destination is not a file."))
+        check(reasons.contains { unsaved.hasSuffix($0) })
         await noAlert(window)
         print("PASS: no dialog, edit, new window or other failure hides why a file was not imported")
     }
@@ -409,11 +411,8 @@ import Foundation
         check(try AppSettings.decoded(exporter.data) == start)
         await finish(exporter)
         await noAlert(window)
-        // An import before the user knows of the failure would replace settings that were never exported.
         await finish(await export(), "No space")
-        check(window.alert == nil && !window.button("Export JSON").enabled && !window.button("Import JSON").enabled,
-              "Another file operation can hide why the export failed")
-        await window.expect("the error of the export") { window.alert == "No space" && !window.button("Export JSON").enabled }
+        await window.expect("the error of the export") { window.alert == "No space" }
         await window.press("OK")
         check(window.alert == nil && window.button("Export JSON").enabled && window.button("Import JSON").enabled)
         await importing(.failure(SettingsError.invalid("No provider")))

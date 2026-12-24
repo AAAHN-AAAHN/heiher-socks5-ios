@@ -11,19 +11,6 @@ struct AlertElement {}
 struct ImporterElement { let isPresented: Binding<Bool>, finish: (Result<URL, any Error>) -> Void }
 struct ExporterElement { let isPresented: Binding<Bool>, data: Data, finish: (Result<URL, any Error>) -> Void }
 
-/// Work that starts again for another value. That value, or the end of the view, cancels it.
-@MainActor final class ValueTask<Value: Equatable>: Effect {
-    private let value: Value, action: @MainActor () async -> Void
-    private var task: Task<Void, Never>?
-    init(_ value: Value, _ action: @escaping @MainActor () async -> Void) { self.value = value; self.action = action }
-    func run(after previous: (any Effect)?) {
-        if let previous = previous as? ValueTask, previous.value == value { task = previous.task; return }
-        previous?.end()
-        task = Task { [action] in await action() }
-    }
-    func end() { task?.cancel() }
-}
-
 /// The tab bar is a row of buttons. All tabs keep their state and effects; one is visible.
 @MainActor func TabView<Value: Hashable>(selection: Binding<Value>,
                                          @ViewBuilder _ content: @escaping () -> Primitive) -> Primitive {
@@ -61,9 +48,6 @@ extension View {
     }
     func tag(_ value: some Hashable) -> Primitive { Primitive(TagElement(value: value), around: [self]) }
     func navigationTitle(_: String) -> Self { self }
-    func task<Value: Equatable>(id value: Value, _ action: @escaping @MainActor () async -> Void) -> Primitive {
-        Primitive(ValueTask(value, action), around: [self])
-    }
     func alert(_ title: String, isPresented: Binding<Bool>, @ViewBuilder actions: () -> Primitive,
                @ViewBuilder message: () -> Primitive) -> Primitive {
         guard isPresented.wrappedValue else { return Primitive(nil, around: [self]) }

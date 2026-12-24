@@ -38,7 +38,6 @@ struct SettingsDialogs {
     /// The text of the open alert.
     var message: String?
     /// Why an export, a retry or the choice of a file failed. The store keeps a failed import.
-    /// The Settings tab starts no other file operation before the user has read it.
     var failure: String?
 
     var isOpen: Bool { importing || exporting || preparingExport || message != nil }
@@ -58,11 +57,8 @@ extension View {
         })) {
             Button("OK") {}
         } message: { Text(state.message ?? "") }
-        .task(id: next) {
-            // An alert that is requested while another dialog still moves away can get lost.
-            guard let next, (try? await Task.sleep(for: .seconds(1))) != nil,
-                  !dialogs.wrappedValue.isOpen else { return }
-            dialogs.wrappedValue.message = next
+        .onChange(of: next, initial: true) { _, next in
+            if let next { dialogs.wrappedValue.message = next }
         }
     }
 }
@@ -105,12 +101,11 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    .disabled(dialogs.failure != nil || dialogs.preparingExport || settings.loadState != .ready)
+                    .disabled(dialogs.preparingExport || settings.loadState != .ready)
                     Button("Import JSON") {
                         _ = beginFileRequest()
                         dialogs.importing = true
                     }
-                    .disabled(dialogs.failure != nil)
                 } header: {
                     Text("Configuration")
                 } footer: {
@@ -137,7 +132,6 @@ struct SettingsView: View {
                                     }
                                 }
                             }
-                            .disabled(dialogs.failure != nil)
                         } else {
                             Button("Retry Loading") { settings.retryLoad() }
                                 .disabled(settings.loadState == .loading)
@@ -152,7 +146,10 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .fileImporter(isPresented: $dialogs.importing, allowedContentTypes: [.json]) { result in
                 switch result {
-                case .success(let file): Task { @MainActor in try? await settings.importFile(file) }
+                case .success(let file):
+                    // The reason for an older file must not cover this import.
+                    settings.clearImportFailure()
+                    Task { @MainActor in try? await settings.importFile(file) }
                 case .failure(let error): dialogs.failure = error.localizedDescription
                 }
             }
