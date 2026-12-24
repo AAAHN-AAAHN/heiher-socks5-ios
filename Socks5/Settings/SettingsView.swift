@@ -35,7 +35,8 @@ struct SettingsDialogs {
     var importing = false
     var exporting = false
     var preparingExport = false
-    /// The text of the open alert.
+    var alert = false
+    /// The text of the alert, until the next one may open.
     var message: String?
     /// Why an export, a retry or the choice of a file failed. The store keeps a failed import.
     var failure: String?
@@ -49,16 +50,25 @@ extension View {
     @MainActor func settingsAlert(_ settings: SettingsStore, _ dialogs: Binding<SettingsDialogs>) -> some View {
         let state = dialogs.wrappedValue
         let next = state.isOpen ? nil : state.failure ?? settings.importFailure
-        return alert("Settings", isPresented: Binding(get: { dialogs.wrappedValue.message != nil }, set: { presented in
-            guard !presented, let seen = dialogs.wrappedValue.message else { return }
-            dialogs.wrappedValue.message = nil
-            if dialogs.wrappedValue.failure == seen { dialogs.wrappedValue.failure = nil }
-            if settings.importFailure == seen { settings.clearImportFailure() }
-        })) {
+        // The alert is bound to a stored value. iOS 27 writes false twice when an alert closes, and the
+        // second time a Binding with code of its own would read, and restore, the dialogs of the open alert.
+        return alert("Settings", isPresented: dialogs.alert) {
             Button("OK") {}
         } message: { Text(state.message ?? "") }
+        .onChange(of: state.alert) { _, open in
+            guard !open, let seen = dialogs.wrappedValue.message else { return }
+            if dialogs.wrappedValue.failure == seen { dialogs.wrappedValue.failure = nil }
+            if settings.importFailure == seen { settings.clearImportFailure() }
+            Task { @MainActor in
+                // The second time must not close the next alert.
+                try? await Task.sleep(for: .seconds(1))
+                dialogs.wrappedValue.message = nil
+            }
+        }
         .onChange(of: next, initial: true) { _, next in
-            if let next { dialogs.wrappedValue.message = next }
+            guard let next else { return }
+            dialogs.wrappedValue.message = next
+            dialogs.wrappedValue.alert = true
         }
     }
 }

@@ -62,7 +62,36 @@ final class SettingsPersistenceUITests: XCTestCase {
         openSavedSettings(of: app)
     }
 
-    /// A Simulator does not separate the folders of its apps, so the test can damage and repair the file.
+    /// Each failure has an alert, which opens once and closes for good.
+    @MainActor func testAFailedSaveIsToldEachTimeUntilItSucceeds() throws {
+        let app = launch()
+        let workers = app.textFields.element(boundBy: 0)
+        let retry = app.buttons["Retry Save"], alert = app.alerts.firstMatch
+        openSavedSettings(of: app)
+        let file = try settingsFile(), saved = try Data(contentsOf: file)
+        addTeardownBlock { try? FileManager.default.removeItem(at: file); try saved.write(to: file) }
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        open("Server", in: app)
+        enter("3", in: workers, of: app)
+        openSettings(of: app)
+        swipeUp(to: retry, in: app)
+        for _ in 0..<2 {
+            retry.tap()
+            XCTAssertTrue(waitUntil { alert.exists }, "A failed save needs a reason")
+            alert.buttons["OK"].tap()
+            XCTAssertTrue(waitUntil { !alert.exists })
+            XCTAssertFalse(waitUntil(3) { alert.exists }, "A closed alert must not return")
+        }
+        try FileManager.default.removeItem(at: file)
+        retry.tap()
+        XCTAssertTrue(waitUntil { !retry.exists && FileManager.default.fileExists(atPath: file.path) }, "Retry Save must write the file")
+        open("Server", in: app)
+        XCTAssertEqual(workers.value as? String, "3")
+        enter("2", in: workers, of: app)
+        openSavedSettings(of: app)
+    }
+
     @MainActor func testAnUnreadableFileLocksTheInputsUntilItIsReadAgain() throws {
         let app = launch()
         let start = app.buttons["Start"], stop = app.buttons["Stop"]
@@ -71,12 +100,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         let reason = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Settings could not be loaded'")).firstMatch
         openSavedSettings(of: app)
         app.terminate()
-        let folders = URL(fileURLWithPath: NSHomeDirectory()).deletingLastPathComponent()
-        let files = try FileManager.default.contentsOfDirectory(at: folders, includingPropertiesForKeys: nil)
-            .map { $0.appendingPathComponent("Library/Application Support/Socks5/settings.json") }
-            .filter { FileManager.default.fileExists(atPath: $0.path) }
-        let file = try XCTUnwrap(files.first, "The app's folder is not beside the folder of this test")
-        let saved = try Data(contentsOf: file), damaged = Data("not JSON".utf8)
+        let file = try settingsFile(), saved = try Data(contentsOf: file), damaged = Data("not JSON".utf8)
         addTeardownBlock { try saved.write(to: file) }
         try damaged.write(to: file)
         app.launch()
@@ -88,11 +112,8 @@ final class SettingsPersistenceUITests: XCTestCase {
             capture("server-locked-\(name)")
             openSettings(of: app)
             XCTAssertTrue(!export.isEnabled && app.buttons["Import JSON"].isEnabled)
-            for _ in 0..<4 {
-                if retry.exists { break }
-                app.swipeUp()
-            }
-            XCTAssertTrue(retry.exists && reason.exists)
+            swipeUp(to: retry, in: app)
+            XCTAssertTrue(reason.exists)
             capture("settings-unreadable-\(name)")
         }
         XCTAssertEqual(try Data(contentsOf: file), damaged, "The app must not change a file that it cannot read")
@@ -241,7 +262,25 @@ final class SettingsPersistenceUITests: XCTestCase {
         }, "The settings must be saved")
     }
 
+    /// A Simulator does not separate the folders of its apps, so a test can damage and repair the file.
+    private func settingsFile() throws -> URL {
+        let folders = URL(fileURLWithPath: NSHomeDirectory()).deletingLastPathComponent()
+        let files = try FileManager.default.contentsOfDirectory(at: folders, includingPropertiesForKeys: nil)
+            .map { $0.appendingPathComponent("Library/Application Support/Socks5/settings.json") }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        return try XCTUnwrap(files.first, "The app's folder is not beside the folder of this test")
+    }
+
     // MARK: Actions and observations
+
+    /// The last rows of the Settings tab exist only while they are visible.
+    @MainActor private func swipeUp(to button: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<4 {
+            if button.exists && button.isHittable { return }
+            app.swipeUp()
+        }
+        XCTAssertTrue(button.exists && button.isHittable, "Scrolling must reach \(button)")
+    }
 
     @MainActor private func open(_ name: String, in app: XCUIApplication) {
         // A server that starts disables the fields, and the keyboard goes by itself.

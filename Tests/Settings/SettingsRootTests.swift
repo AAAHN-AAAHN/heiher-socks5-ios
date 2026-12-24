@@ -66,8 +66,9 @@ import Foundation
         }
     }
 
+    /// An alert can follow another one after a second.
     static func noAlert(_ window: AppWindow, _ requirement: String = "", line: UInt = #line) async {
-        await window.settle(50)
+        await window.settle(1200)
         check(window.alert == nil, requirement, line: line)
     }
 
@@ -260,6 +261,8 @@ import Foundation
         }
         func read(_ reason: String) async {
             await window.expect(reason) { window.alert == reason }
+            await window.settle(50)
+            check(window.alert == reason, "Nobody has closed the alert")
             await window.press("OK")
         }
         for dialog in ["Import JSON", "Export JSON"] {
@@ -315,7 +318,7 @@ import Foundation
         for _ in 0..<2 {
             await window.expect("a reason of the retry and one of the import") { window.alert != nil }
             reasons.append(window.alert!)
-            await window.press("OK")
+            await read(reasons.last!)
         }
         check(reasons.contains(notImported + "The settings destination is not a file."))
         check(reasons.contains { unsaved.hasSuffix($0) })

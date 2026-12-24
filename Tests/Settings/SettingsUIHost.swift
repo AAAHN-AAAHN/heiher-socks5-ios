@@ -54,7 +54,15 @@ extension View {
         func closing(_ node: Node) -> Node {
             var element = node.element
             if let button = element as? ButtonElement {
-                element = ButtonElement { button.action(); isPresented.wrappedValue = false }
+                element = ButtonElement {
+                    button.action()
+                    isPresented.wrappedValue = false
+                    // iOS 27 does so again some milliseconds later, while it updates the views.
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(20))
+                        AppWindow.whileUpdating { isPresented.wrappedValue = false }
+                    }
+                }
             }
             return Node(path: node.path, element: element, children: node.children.map(closing))
         }
