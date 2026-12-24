@@ -75,6 +75,8 @@ class Peer:
                  at=lambda stage, association: True):
         self.host = '127.0.0.1' if family == socket.AF_INET else '::1'
         self.listener = socket.create_server((self.host, 0), family=family)
+        # Connections take this over. macOS refuses it for one whose client is gone.
+        self.listener.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.port = self.listener.getsockname()[1]
         self.family, self.credentials, self.whole = family, credentials, whole
         self.method, self.status = method, status
@@ -128,7 +130,6 @@ class Peer:
             association.received += count
             return data
 
-        connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         method = 2 if self.credentials else 0
         assert read(3) == bytes([5, 1, method]), 'greeting'
         if not self.answer(connection, association, 'greeting', self.method or bytes([5, method])):
@@ -249,10 +250,11 @@ class Probe:
         self.ask('take')
 
     def suspend(self, seconds):
-        """Stops the whole process for a while, as iOS does with an app in the background."""
+        """Stops the whole process for a while, as iOS does with an app in the background, and returns the end."""
         self.process.send_signal(signal.SIGSTOP)
         time.sleep(seconds)
         self.process.send_signal(signal.SIGCONT)
+        return time.monotonic()
 
     @property
     def text(self):

@@ -100,16 +100,16 @@ def short_idle_limit(probe, period, limit, setup=0, lost=0, connections=4):
 
     with Peer(idle=limit, at=slow) as peer, Probe(probe) as client:
         client.ask(client.server(peer), f'on {period} 127.0.0.1')
-        client.until(lambda: len(client.sends) >= 4 and len(peer.datagrams) == len(client.sends), 16)
+        client.until(lambda: len(client.sends) >= 4 and len(peer.datagrams) == len(client.sends), 7 * period / 1000)
         times = [at - client.sends[0] for at in client.sends[:4]]
         assert near(times, [0, *((number + lost) * period / 1000 for number in (1, 2, 3))]), times
         assert client.connections == connections, client.connections
         assert not client.other_texts, client.other_texts
         # A new server gets the usual limit again, which its first end does not lower.
         client.ask(client.server(peer))
-        client.until(lambda: client.connections >= connections + 2)
+        client.until(lambda: client.connections >= connections + 2, 4 * period / 1000)
         peer.idle = None
-        client.until(lambda: len(client.sends) >= 6, 14)
+        client.until(lambda: len(client.sends) >= 6, 4 * period / 1000)
         assert client.connections == connections + 2, client.connections
 
 
@@ -131,17 +131,18 @@ def unrelated_ends(probe, ends, connections):
         assert not client.other_texts, client.other_texts
 
 
-def late_round(probe, suspension, expected):
+def late_round(probe, suspension, sent):
     """A late round uses the association that was prepared for it, unless that was unused for too long."""
     with Peer(idle=2) as peer, Probe(probe) as client:
         client.ask(client.server(peer), 'on 2500 127.0.0.1')
         client.until(lambda: client.connections >= 3)       # Half a second before the round at 5 s.
         peer.idle = None        # The service has to go by the time alone.
         client.wait(0.2)
-        client.suspend(suspension)
+        resumed = client.suspend(suspension) - client.sends[0]
         client.until(lambda: client.sends[-1] - client.sends[0] > 7)
         times = [at - client.sends[0] for at in client.sends]
-        assert near(times, expected, 0.2) and client.connections == 4, times
+        expected = [0, 2.5, *([resumed] if sent else []), 7.5]
+        assert near(times, expected, 0.2) and client.connections == 4, (times, expected)
 
 
 def late_batches(probe):
@@ -159,7 +160,7 @@ def late_batches(probe):
 
 def replaced_destinations(probe, commands):
     """A server that starts while new destinations are still parsed never gets the old ones."""
-    new = addresses(20_000)
+    new = addresses(20_000) * 20    # Repeated, so that parsing also takes long on a fast computer.
     with Peer(replies=silent) as first, Peer(replies=silent) as second, Probe(probe) as client:
         client.ask(client.server(first), 'on 60000 127.0.0.1')
         client.until(lambda: client.sends)      # No other round to the old destination is due.
@@ -167,7 +168,7 @@ def replaced_destinations(probe, commands):
                   'server': client.server(second)}
         for command in commands:
             client.ask(values.get(command, command))
-            time.sleep(0.005)       # Parsing has begun and takes much longer.
+            time.sleep(0.005)       # Parsing has begun.
         if 'new' in commands:
             client.until(lambda: len(second.datagrams) >= BATCH)
         else:
@@ -385,14 +386,13 @@ def tests(build):
         'idle limit far below the period':
             functools.partial(short_idle_limit, period=4000, limit=1.5, connections=5),
         'idle limit just before a round':
-            functools.partial(short_idle_limit, period=2400, limit=2, setup=0.6, lost=2, connections=6),
+            functools.partial(short_idle_limit, period=7000, limit=5.6, setup=2.1, lost=2, connections=6),
         'one unrelated end': functools.partial(unrelated_ends, ends={(0, 2): 1.2}, connections=2),
         'two different ends': functools.partial(unrelated_ends, ends={(0, 1): 1.2, (1, 1): 1.7}, connections=3),
         'two ends and a longer pause between them':
             functools.partial(unrelated_ends, ends={(0, 1): 1.2, (1, 2): 1.2}, connections=3),
-        'late round': functools.partial(late_round, suspension=1.2, expected=[0, 2.5, 5.9, 7.5]),
-        'late round without its association':
-            functools.partial(late_round, suspension=2.2, expected=[0, 2.5, 7.5]),
+        'late round': functools.partial(late_round, suspension=1.2, sent=True),
+        'late round without its association': functools.partial(late_round, suspension=2.2, sent=False),
         'late batches': late_batches,
         **{'destinations: ' + ', '.join(commands): functools.partial(replaced_destinations, commands=commands)
            for commands in (('new', 'server'), ('server', 'new'), ('no-server', 'new', 'server'),

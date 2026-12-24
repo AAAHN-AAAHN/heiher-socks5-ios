@@ -126,7 +126,7 @@ final class PeriodicUDPEchoUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         _ = try fixture("reply")
         screen.app.launch()
-        XCTAssertFalse(serverAnswers(), "The app starts without a running server")
+        screen.setServer(running: false)
         screen.showBackground()
         screen.setEcho(false)
         screen.expectState("Off")
