@@ -1,5 +1,5 @@
 diff --git a/src/hev-socks5-udp.c b/src/hev-socks5-udp.c
-index 665318e29612d67d92f2a292225cb0ff78ba222e..44dcc2aaa54a41739321ef14ab7d38887cb139e9 100644
+index 7221ce2416396009f38b46da7c8911aee3a96d53..9aae613be643a3a2e7b7f3cb7d85392af915ba28 100644
 --- a/src/hev-socks5-udp.c
 +++ b/src/hev-socks5-udp.c
 @@ -107,6 +107,24 @@ udp_idle_wait (HevSocks5 *self, int released)

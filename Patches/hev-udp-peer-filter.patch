@@ -1,5 +1,5 @@
 diff --git a/include/hev-socks5.h b/include/hev-socks5.h
-index 3e9d6486d0cf9d9e3ee2063f87d93b78f0337f2d..59fac04dddd321767927384f8eb6ce5eb5cd381b 100644
+index 66b411a744b5dfeb53bc46c510655497b0d7b192..26b067ba8b7ed5a346d5b3abbbf80d3c779bd6b8 100644
 --- a/include/hev-socks5.h
 +++ b/include/hev-socks5.h
 @@ -51,6 +51,7 @@ struct _HevSocks5
@@ -11,7 +11,7 @@ index 3e9d6486d0cf9d9e3ee2063f87d93b78f0337f2d..59fac04dddd321767927384f8eb6ce5e
  
  struct _HevSocks5Class
 diff --git a/src/hev-socks5-server.c b/src/hev-socks5-server.c
-index 2a6ea1f05a4ba78ff6b258d4ca2ccf0737f129e1..7beb6cdfcb64bbe085c0c00edda0399455fb986b 100644
+index 9f16b22cf4f975dc007ed5b3c83a159a869f8793..0e6dcbd4c44b966abe892c793399f9e4dac86ff4 100644
 --- a/src/hev-socks5-server.c
 +++ b/src/hev-socks5-server.c
 @@ -409,7 +409,7 @@ hev_socks5_server_udp_peer (HevSocks5Server *self, struct sockaddr_in6 *addr)
@@ -32,7 +32,7 @@ index 2a6ea1f05a4ba78ff6b258d4ca2ccf0737f129e1..7beb6cdfcb64bbe085c0c00edda03994
      len = sizeof (struct sockaddr_in6);
      res = hev_task_io_socket_getsockname (sock, (struct sockaddr *)local, &len);
 diff --git a/src/hev-socks5-udp.c b/src/hev-socks5-udp.c
-index 44dcc2aaa54a41739321ef14ab7d38887cb139e9..91d3c28ffbcc9e8093a2f113f5f75b76e6a39a18 100644
+index 9aae613be643a3a2e7b7f3cb7d85392af915ba28..6adbd17a3a1f92577ad9294fe5d9b69f1e0c53f1 100644
 --- a/src/hev-socks5-udp.c
 +++ b/src/hev-socks5-udp.c
 @@ -476,11 +476,41 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,

@@ -1,5 +1,5 @@
 diff --git a/src/misc/hev-misc.c b/src/misc/hev-misc.c
-index 7b72fdf9cbdd7b7c394cdaf08dd99db1065dc6e1..1d81c0114777d5f6d62fec3093522d2b4fa901ea 100644
+index 491224ed3a8e5feb0eabe882431e3a56b938b2c7..b14ec2f5575dda86a09df1fbf52e49bf2abb589a 100644
 --- a/src/misc/hev-misc.c
 +++ b/src/misc/hev-misc.c
 @@ -46,7 +46,7 @@ hev_netaddr_resolve (struct sockaddr_in6 *daddr, const char *addr,
