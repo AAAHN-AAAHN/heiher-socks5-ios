@@ -1,5 +1,5 @@
 diff --git a/src/hev-main.c b/src/hev-main.c
-index cb444df1817fa8661d9fe7aeeb9086c691b4fe04..48a34de4f2010a39da5e43757c73ee28a5122d56 100644
+index 14b82e50b42e81c40ac0e3aceaa6e8140cf0a1f5..a176b48b9794e0de0f2f457ae76da349f52d748a 100644
 --- a/src/hev-main.c
 +++ b/src/hev-main.c
 @@ -107,6 +107,12 @@ exit1:
@@ -16,7 +16,7 @@ index cb444df1817fa8661d9fe7aeeb9086c691b4fe04..48a34de4f2010a39da5e43757c73ee28
  hev_socks5_server_main_from_file (const char *config_path)
  {
 diff --git a/src/hev-main.h b/src/hev-main.h
-index 37a3c8ce0db9f734f07bfc57b3b59df8559562e6..13cbd6f2fde2f56aadb4dc5c33e34e1d7f7e313a 100644
+index b3f71b5284afa4fea7d676a437461722ae567924..a03890d028fd8cbfa36750cd6c7bc4734a472b4d 100644
 --- a/src/hev-main.h
 +++ b/src/hev-main.h
 @@ -27,6 +27,33 @@ extern "C" {
@@ -54,7 +54,7 @@ index 37a3c8ce0db9f734f07bfc57b3b59df8559562e6..13cbd6f2fde2f56aadb4dc5c33e34e1d
   * hev_socks5_server_main_from_str:
   * @config_str: string config
 diff --git a/src/hev-socket-factory.c b/src/hev-socket-factory.c
-index 9facd901fbfe5be8fa7feb1367987fc7ca357e57..c806566c6d92d5ac9c23c8985d8715a58c6610c0 100644
+index b80226f6444bab2ddbb7e8ecac5155b83670ecb2..54391bf9ebe55ea7d7a21122655572732d092cc5 100644
 --- a/src/hev-socket-factory.c
 +++ b/src/hev-socket-factory.c
 @@ -7,6 +7,7 @@
@@ -97,7 +97,7 @@ index 9facd901fbfe5be8fa7feb1367987fc7ca357e57..c806566c6d92d5ac9c23c8985d8715a5
 +    info->ipv6_only = self->ipv6_only;
 +}
 diff --git a/src/hev-socket-factory.h b/src/hev-socket-factory.h
-index fe3c0e2129bcf931c2d7df6e074878b75bc995c5..f82ec5eff20174eb4d7cd6b768d18fff3a9a9c64 100644
+index f932e9ebcc7629a79bf6079a4e504e69ff9ea150..3b3bf3234e9ddd48772acecb944a967fb40c5229 100644
 --- a/src/hev-socket-factory.h
 +++ b/src/hev-socket-factory.h
 @@ -10,6 +10,8 @@
@@ -118,7 +118,7 @@ index fe3c0e2129bcf931c2d7df6e074878b75bc995c5..f82ec5eff20174eb4d7cd6b768d18fff
  
  #endif /* __HEV_SOCKET_FACTORY_H__ */
 diff --git a/src/hev-socks5-proxy.c b/src/hev-socks5-proxy.c
-index f9a1f9979b7722fd677cae4fc39510af37d57410..fea334e1820b656f9bd1a771e69928653ebafeae 100644
+index f903f7ffa223e21e3595e026a3828d5776051f64..feae0e39fb43353d010b5364c1ed9c222e65cf25 100644
 --- a/src/hev-socks5-proxy.c
 +++ b/src/hev-socks5-proxy.c
 @@ -299,6 +299,32 @@ exit:
@@ -192,7 +192,7 @@ index f9a1f9979b7722fd677cae4fc39510af37d57410..fea334e1820b656f9bd1a771e6992865
          res = atomic_fetch_or (&tsync, SYNC_SENT);
          if (!(res & SYNC_SENT)) {
 diff --git a/src/hev-socks5-proxy.h b/src/hev-socks5-proxy.h
-index d94ebeaf668f2f2812a72d9a2cbefb0d4098d58f..a0f6edc72561593dbc82cac6c9a9c483200bd8b0 100644
+index 3040a5e7a36da29496721dd24dee873120806cc6..ec386d9f8f85a01f360cc6fde358f6839b38a9e0 100644
 --- a/src/hev-socks5-proxy.h
 +++ b/src/hev-socks5-proxy.h
 @@ -10,6 +10,10 @@
