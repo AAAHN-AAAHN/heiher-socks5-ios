@@ -13,16 +13,18 @@
 		D30F96652C18058E002DB6BF /* Preview Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = D30F96642C18058E002DB6BF /* Preview Assets.xcassets */; };
 		D30F96722C1809EB002DB6BF /* HevSocks5Server.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = D30F96712C1809EB002DB6BF /* HevSocks5Server.xcframework */; };
 		F0B49EF432005E531F41803A /* AppRoot.swift in Sources */ = {isa = PBXBuildFile; fileRef = F012CAD8EFF712318ABE3D46 /* AppRoot.swift */; };
-		F0301EB5F2CF2B728DA9BA91 /* BackgroundKeepAlive.swift in Sources */ = {isa = PBXBuildFile; fileRef = F09E6B82453D1079B3356F4A /* BackgroundKeepAlive.swift */; };
-		F024F5BAEE919A12B6FB1D80 /* BackgroundKeepAliveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F047825098A1831435A0B452 /* BackgroundKeepAliveView.swift */; };
-		F09AE7FF9FCD39A3CF12EB4D /* Silence.wav in Resources */ = {isa = PBXBuildFile; fileRef = F0A3C2B384BE8C1E7A3E7ECF /* Silence.wav */; };
+		85CCE692E9CB13DB57BDCCBF /* SocketIOWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73FF1096BE15F15D4972B375 /* SocketIOWriter.swift */; };
+		F01458C735412E0D383C0D64 /* TrafficStatistics.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F2AD6594E2C498AD1D258B /* TrafficStatistics.swift */; };
+		F0A6D2C1974B4E5B8C3F7E12 /* TrafficStatisticsSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C85B17A2E94D60B1D4936F /* TrafficStatisticsSampler.swift */; };
+		F0304AB3D1EBB5612B39426F /* TrafficStatisticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F029B5868B1526CF1898650C /* TrafficStatisticsView.swift */; };
 		F0D57C5237027ACBCE64F90B /* ServerController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F04793A4BF6C0636DF8B45 /* ServerController.swift */; };
 		F0D050DCB12B402039CEFF21 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F233452FD39987C43481E6 /* AppSettings.swift */; };
 		F0F917C6383BD6F91F48D7EF /* SettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F077C7B2DB94A69DFA51497B /* SettingsStore.swift */; };
 		F0BBB827AE9F43DAFEA2FBA4 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F0567B891CC8E45A81CFF8 /* SettingsView.swift */; };
-		F01458C735412E0D383C0D64 /* TrafficStatistics.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0F2AD6594E2C498AD1D258B /* TrafficStatistics.swift */; };
-		F0304AB3D1EBB5612B39426F /* TrafficStatisticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F029B5868B1526CF1898650C /* TrafficStatisticsView.swift */; };
 		79C209175522815501263791 /* ServerSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79C209175522815501263790 /* ServerSettings.swift */; };
+		F0301EB5F2CF2B728DA9BA91 /* BackgroundKeepAlive.swift in Sources */ = {isa = PBXBuildFile; fileRef = F09E6B82453D1079B3356F4A /* BackgroundKeepAlive.swift */; };
+		F024F5BAEE919A12B6FB1D80 /* BackgroundKeepAliveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F047825098A1831435A0B452 /* BackgroundKeepAliveView.swift */; };
+		F09AE7FF9FCD39A3CF12EB4D /* Silence.wav in Resources */ = {isa = PBXBuildFile; fileRef = F0A3C2B384BE8C1E7A3E7ECF /* Silence.wav */; };
 		D81EE6C89C4DD5403AC6713C /* LoopAudioService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F9B5CC12A9492842F7E1899 /* LoopAudioService.swift */; };
 		031A8B56E58245F7D9FF0A2C /* PlaybackProgressMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = C91A99E4054FF1E39D64D00F /* PlaybackProgressMonitor.swift */; };
 		32F0A970598CABE6B37F1DEF /* RecoveryExecutionLease.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A945561DFD684F00CE6B275 /* RecoveryExecutionLease.swift */; };
@@ -31,7 +33,6 @@
 		6EFF90B60FAB36856ECE5814 /* PeriodicUDPEchoModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2197A7F061B599983FA20653 /* PeriodicUDPEchoModel.swift */; };
 		B7ACDF33C8997C3A4D523E53 /* PeriodicUDPEchoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83292697C0506F4F1D1D49D1 /* PeriodicUDPEchoService.swift */; };
 		322E9DBC72B62BDAD28769F8 /* PeriodicUDPEchoStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E5CD33A3F6CC246084D6E97 /* PeriodicUDPEchoStore.swift */; };
-		85CCE692E9CB13DB57BDCCBF /* SocketIOWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73FF1096BE15F15D4972B375 /* SocketIOWriter.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -41,18 +42,20 @@
 		D30F96612C18058E002DB6BF /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		D30F96642C18058E002DB6BF /* Preview Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Preview Assets.xcassets"; sourceTree = "<group>"; };
 		D30F96712C1809EB002DB6BF /* HevSocks5Server.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = HevSocks5Server.xcframework; sourceTree = "<group>"; };
-		F012CAD8EFF712318ABE3D46 /* AppRoot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppRoot.swift"; sourceTree = "<group>"; };
-		F09E6B82453D1079B3356F4A /* BackgroundKeepAlive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BackgroundKeepAlive.swift"; sourceTree = "<group>"; };
-		F047825098A1831435A0B452 /* BackgroundKeepAliveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BackgroundKeepAliveView.swift"; sourceTree = "<group>"; };
-		F0A3C2B384BE8C1E7A3E7ECF /* Silence.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = "Silence.wav"; sourceTree = "<group>"; };
+		F012CAD8EFF712318ABE3D46 /* AppRoot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRoot.swift; sourceTree = "<group>"; };
+		73FF1096BE15F15D4972B375 /* SocketIOWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocketIOWriter.swift; sourceTree = "<group>"; };
+		F0F2AD6594E2C498AD1D258B /* TrafficStatistics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrafficStatistics.swift; sourceTree = "<group>"; };
+		F0C85B17A2E94D60B1D4936F /* TrafficStatisticsSampler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrafficStatisticsSampler.swift; sourceTree = "<group>"; };
+		F029B5868B1526CF1898650C /* TrafficStatisticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrafficStatisticsView.swift; sourceTree = "<group>"; };
 		F03BEAAF29668CE70ACC7A54 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info.plist"; sourceTree = "<group>"; };
 		F0F04793A4BF6C0636DF8B45 /* ServerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ServerController.swift"; sourceTree = "<group>"; };
 		F0F233452FD39987C43481E6 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppSettings.swift"; sourceTree = "<group>"; };
 		F077C7B2DB94A69DFA51497B /* SettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SettingsStore.swift"; sourceTree = "<group>"; };
 		F0F0567B891CC8E45A81CFF8 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SettingsView.swift"; sourceTree = "<group>"; };
-		F0F2AD6594E2C498AD1D258B /* TrafficStatistics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TrafficStatistics.swift"; sourceTree = "<group>"; };
-		F029B5868B1526CF1898650C /* TrafficStatisticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TrafficStatisticsView.swift"; sourceTree = "<group>"; };
 		79C209175522815501263790 /* ServerSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSettings.swift; sourceTree = "<group>"; };
+		F09E6B82453D1079B3356F4A /* BackgroundKeepAlive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BackgroundKeepAlive.swift"; sourceTree = "<group>"; };
+		F047825098A1831435A0B452 /* BackgroundKeepAliveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BackgroundKeepAliveView.swift"; sourceTree = "<group>"; };
+		F0A3C2B384BE8C1E7A3E7ECF /* Silence.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = "Silence.wav"; sourceTree = "<group>"; };
 		1F9B5CC12A9492842F7E1899 /* LoopAudioService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LoopAudioService.swift"; sourceTree = "<group>"; };
 		C91A99E4054FF1E39D64D00F /* PlaybackProgressMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlaybackProgressMonitor.swift"; sourceTree = "<group>"; };
 		1A945561DFD684F00CE6B275 /* RecoveryExecutionLease.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RecoveryExecutionLease.swift"; sourceTree = "<group>"; };
@@ -61,7 +64,6 @@
 		2197A7F061B599983FA20653 /* PeriodicUDPEchoModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PeriodicUDPEchoModel.swift"; sourceTree = "<group>"; };
 		83292697C0506F4F1D1D49D1 /* PeriodicUDPEchoService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PeriodicUDPEchoService.swift"; sourceTree = "<group>"; };
 		8E5CD33A3F6CC246084D6E97 /* PeriodicUDPEchoStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PeriodicUDPEchoStore.swift"; sourceTree = "<group>"; };
-		73FF1096BE15F15D4972B375 /* SocketIOWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SocketIOWriter.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -98,11 +100,11 @@
 			children = (
 				D30F965D2C18058B002DB6BF /* Socks5App.swift */,
 				F012CAD8EFF712318ABE3D46 /* AppRoot.swift */,
+				F02F87751CD799C484F3256E /* Statistics */,
 				F03BEAAF29668CE70ACC7A54 /* Info.plist */,
-				F0D4F75D05524C67A96E2242 /* BackgroundKeepAlive */,
 				F003C59DDD2068C6C3C435AE /* Server */,
 				F0359CD709105E8C2C7CB481 /* Settings */,
-				F02F87751CD799C484F3256E /* Statistics */,
+				F0D4F75D05524C67A96E2242 /* BackgroundKeepAlive */,
 				D30F965F2C18058B002DB6BF /* ContentView.swift */,
 				D30F96612C18058E002DB6BF /* Assets.xcassets */,
 				D30F96632C18058E002DB6BF /* Preview Content */,
@@ -118,22 +120,15 @@
 			path = "Preview Content";
 			sourceTree = "<group>";
 		};
-		F0D4F75D05524C67A96E2242 /* BackgroundKeepAlive */ = {
+		F02F87751CD799C484F3256E /* Statistics */ = {
 			isa = PBXGroup;
 			children = (
-				8E5CD33A3F6CC246084D6E97 /* PeriodicUDPEchoStore.swift */,
-				83292697C0506F4F1D1D49D1 /* PeriodicUDPEchoService.swift */,
-				2197A7F061B599983FA20653 /* PeriodicUDPEchoModel.swift */,
-				783B090D42181CDE16265E25 /* Socks5ServerEndpoint.swift */,
-				868F7ABC27BAFB67FD8F6E9E /* Socks5UDPClient.swift */,
-				F09E6B82453D1079B3356F4A /* BackgroundKeepAlive.swift */,
-				1A945561DFD684F00CE6B275 /* RecoveryExecutionLease.swift */,
-				C91A99E4054FF1E39D64D00F /* PlaybackProgressMonitor.swift */,
-				1F9B5CC12A9492842F7E1899 /* LoopAudioService.swift */,
-				F047825098A1831435A0B452 /* BackgroundKeepAliveView.swift */,
-				F0A3C2B384BE8C1E7A3E7ECF /* Silence.wav */,
+				73FF1096BE15F15D4972B375 /* SocketIOWriter.swift */,
+				F0F2AD6594E2C498AD1D258B /* TrafficStatistics.swift */,
+				F0C85B17A2E94D60B1D4936F /* TrafficStatisticsSampler.swift */,
+				F029B5868B1526CF1898650C /* TrafficStatisticsView.swift */,
 			);
-			path = "BackgroundKeepAlive";
+			path = Statistics;
 			sourceTree = "<group>";
 		};
 		F003C59DDD2068C6C3C435AE /* Server */ = {
@@ -155,14 +150,22 @@
 			path = "Settings";
 			sourceTree = "<group>";
 		};
-		F02F87751CD799C484F3256E /* Statistics */ = {
+		F0D4F75D05524C67A96E2242 /* BackgroundKeepAlive */ = {
 			isa = PBXGroup;
 			children = (
-				73FF1096BE15F15D4972B375 /* SocketIOWriter.swift */,
-				F0F2AD6594E2C498AD1D258B /* TrafficStatistics.swift */,
-				F029B5868B1526CF1898650C /* TrafficStatisticsView.swift */,
+				8E5CD33A3F6CC246084D6E97 /* PeriodicUDPEchoStore.swift */,
+				83292697C0506F4F1D1D49D1 /* PeriodicUDPEchoService.swift */,
+				2197A7F061B599983FA20653 /* PeriodicUDPEchoModel.swift */,
+				783B090D42181CDE16265E25 /* Socks5ServerEndpoint.swift */,
+				868F7ABC27BAFB67FD8F6E9E /* Socks5UDPClient.swift */,
+				F09E6B82453D1079B3356F4A /* BackgroundKeepAlive.swift */,
+				1A945561DFD684F00CE6B275 /* RecoveryExecutionLease.swift */,
+				C91A99E4054FF1E39D64D00F /* PlaybackProgressMonitor.swift */,
+				1F9B5CC12A9492842F7E1899 /* LoopAudioService.swift */,
+				F047825098A1831435A0B452 /* BackgroundKeepAliveView.swift */,
+				F0A3C2B384BE8C1E7A3E7ECF /* Silence.wav */,
 			);
-			path = "Statistics";
+			path = "BackgroundKeepAlive";
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -236,7 +239,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				85CCE692E9CB13DB57BDCCBF /* SocketIOWriter.swift in Sources */,
 				322E9DBC72B62BDAD28769F8 /* PeriodicUDPEchoStore.swift in Sources */,
 				B7ACDF33C8997C3A4D523E53 /* PeriodicUDPEchoService.swift in Sources */,
 				6EFF90B60FAB36856ECE5814 /* PeriodicUDPEchoModel.swift in Sources */,
@@ -244,18 +246,20 @@
 				47465DD8202AE8C54E30AC8E /* Socks5UDPClient.swift in Sources */,
 				D30F96602C18058B002DB6BF /* ContentView.swift in Sources */,
 				F0B49EF432005E531F41803A /* AppRoot.swift in Sources */,
-				F0301EB5F2CF2B728DA9BA91 /* BackgroundKeepAlive.swift in Sources */,
-				32F0A970598CABE6B37F1DEF /* RecoveryExecutionLease.swift in Sources */,
-				031A8B56E58245F7D9FF0A2C /* PlaybackProgressMonitor.swift in Sources */,
-				D81EE6C89C4DD5403AC6713C /* LoopAudioService.swift in Sources */,
-				F024F5BAEE919A12B6FB1D80 /* BackgroundKeepAliveView.swift in Sources */,
+				85CCE692E9CB13DB57BDCCBF /* SocketIOWriter.swift in Sources */,
+				F01458C735412E0D383C0D64 /* TrafficStatistics.swift in Sources */,
+				F0A6D2C1974B4E5B8C3F7E12 /* TrafficStatisticsSampler.swift in Sources */,
+				F0304AB3D1EBB5612B39426F /* TrafficStatisticsView.swift in Sources */,
 				F0D57C5237027ACBCE64F90B /* ServerController.swift in Sources */,
 				79C209175522815501263791 /* ServerSettings.swift in Sources */,
 				F0D050DCB12B402039CEFF21 /* AppSettings.swift in Sources */,
 				F0F917C6383BD6F91F48D7EF /* SettingsStore.swift in Sources */,
 				F0BBB827AE9F43DAFEA2FBA4 /* SettingsView.swift in Sources */,
-				F01458C735412E0D383C0D64 /* TrafficStatistics.swift in Sources */,
-				F0304AB3D1EBB5612B39426F /* TrafficStatisticsView.swift in Sources */,
+				F0301EB5F2CF2B728DA9BA91 /* BackgroundKeepAlive.swift in Sources */,
+				32F0A970598CABE6B37F1DEF /* RecoveryExecutionLease.swift in Sources */,
+				031A8B56E58245F7D9FF0A2C /* PlaybackProgressMonitor.swift in Sources */,
+				D81EE6C89C4DD5403AC6713C /* LoopAudioService.swift in Sources */,
+				F024F5BAEE919A12B6FB1D80 /* BackgroundKeepAliveView.swift in Sources */,
 				D30F965E2C18058B002DB6BF /* Socks5App.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
