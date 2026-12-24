@@ -79,7 +79,7 @@ Inputs are locked, not merged, while the saved values are unknown. A text field 
 
 An import must describe a server that could be started, although a saved draft need not: a faulty file would otherwise replace a working configuration.
 
-SwiftUI presents one dialog at a time and keeps an alert that is requested at the moment a file dialog closes. Repeated attempts in Simulators with iOS 17.2 and 27.2 lost none, so an alert needs no pause.
+SwiftUI presents one dialog at a time and keeps an alert that is requested at the moment a file dialog closes, so an alert needs no pause after one. iOS 27 writes `false` twice when an alert closes, some milliseconds apart. The second time, the code of a custom `Binding` reads the dialogs of the open alert and brings it back when it writes. The alert is therefore bound to a stored value, and the next one waits a second, because the second `false` would close it unread.
 
 There is no repeating timer and no automatic repetition of failed saves, and choosing the present value again writes nothing. Changes during a slow save cost no further writes than the one with the latest values. Memory use follows the size of the document.
 
@@ -101,7 +101,7 @@ There is no repeating timer and no automatic repetition of failed saves, and cho
 
 `Tests/Settings/native_checks.py --core CORE --out DIR` runs the same application with the built engine on a Linux host with IPv6. Real clients log in while it imports, edits, starts, stops and restarts, with one and four workers.
 
-`Tests/Settings/SettingsPersistenceUITests.swift` runs in the Simulator: Start, Stop, options and tab across new processes, a refused start that returns refused, an unreadable file with its locked screens and recovery, and the system's file dialogs: leaving each of them, exporting a file, importing it again, and the alert for a damaged one. `Tests/Settings/verify_saved_file.py` then reads the settings file of the application. The same test also runs in applications with more tabs.
+`Tests/Settings/SettingsPersistenceUITests.swift` runs in the Simulator: Start, Stop, options and tab across new processes, a refused start that returns refused, an unreadable file with its locked screens and recovery, a failing save whose alert opens once for each failure, and the system's file dialogs: leaving each of them, exporting a file, importing it again, and the alert for a damaged one. `Tests/Settings/verify_saved_file.py` then reads the settings file of the application. The same test also runs in applications with more tabs.
 
 ## Operation and limitations
 
