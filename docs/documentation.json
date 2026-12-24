@@ -1,9 +1,9 @@
 {
   "branch": "feature/app-icon",
   "parents": {
-    "main": "4a9ccfc407d38e36ca383a694669ff765f223aec"
+    "main": "01b0f1a90e29d701a7ecdbeb9d2f5bac1f8435c7"
   },
-  "frozen_source": "2ea8dc32e612e3dcfa6d537001204fdd97d498c6",
+  "frozen_source": "8c858772b8306fc51afd33d284bf2ac45e90314c",
   "owned_documents": [
     "README.md",
     "docs/features/app-icon.md"
