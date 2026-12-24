@@ -1,0 +1,39 @@
+diff --git a/README.md b/README.md
+index 28ddbe9e65435f6bf3dc070a9a35b734b71f242f..4c5f4fdb013dbee3215d7b8fe06fd427c96baf58 100644
+--- a/README.md
++++ b/README.md
+@@ -149,7 +149,7 @@ main:
+   # TCP read-write timeout (ms)
+ # tcp-read-write-timeout: 300000
+   # UDP timeout before a session is established (ms)
+-# udp-new-timeout: 10000
++# udp-new-timeout: 60000
+   # UDP read-write timeout (ms)
+ # udp-read-write-timeout: 60000
+   # null, stdout, stderr or file-path
+diff --git a/conf/main.yml b/conf/main.yml
+index 9440a1fa631cd7cc733d096706df2a13b610066e..2371d4ab0c0a9b2cb4edc768484f19737f0d37de 100644
+--- a/conf/main.yml
++++ b/conf/main.yml
+@@ -54,7 +54,7 @@ main:
+   # TCP read-write timeout (ms)
+ # tcp-read-write-timeout: 300000
+   # UDP timeout before a session is established (ms)
+-# udp-new-timeout: 10000
++# udp-new-timeout: 60000
+   # UDP read-write timeout (ms)
+ # udp-read-write-timeout: 60000
+   # null, stdout, stderr or file-path
+diff --git a/src/hev-config.c b/src/hev-config.c
+index a78d63094bb2462bd8978d0d1ab4adf964b6bf6d..17772d8fd560fc13ea73f599b3373b116ef10e82 100644
+--- a/src/hev-config.c
++++ b/src/hev-config.c
+@@ -382,7 +382,7 @@ hev_config_reset (void)
+     connect_timeout = 10000;
+     tcp_read_write_timeout = 300000;
+     udp_read_write_timeout = 60000;
+-    udp_new_timeout = 10000;
++    udp_new_timeout = 60000;
+     limit_nofile = 65535;
+     log_level = HEV_LOGGER_WARN;
+     addr_family = HEV_SOCKS5_ADDR_FAMILY_UNSPEC;

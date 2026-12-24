@@ -1,84 +1,99 @@
 diff --git a/src/hev-main.c b/src/hev-main.c
-index 689acebda9983ff5ce6823fe3e0262cf6603bd93..0e8f6a7a89d27f158629acd9c85dce7f8dca441f 100644
+index d6ed70d..c058d04 100644
 --- a/src/hev-main.c
 +++ b/src/hev-main.c
-@@ -8,6 +8,7 @@
+@@ -7,6 +7,7 @@
+  ============================================================================
   */
  
- #include <stdio.h>
 +#include <errno.h>
+ #include <stdio.h>
  #include <signal.h>
  #include <string.h>
+@@ -16,6 +17,7 @@
+ #include <hev-socks5-logger.h>
  
-@@ -24,6 +25,7 @@
- 
- #include "hev-main.h"
- #include "core/src/hev-socks5-meter.h"
-+#include "core/src/worker_meter.h"
- 
- #ifdef _WIN32
- #define WEAK
-@@ -202,6 +204,32 @@
-     return hev_meter_rows (rows ? client_stats_copy : NULL, &copy);
+ #include "hev-misc.h"
++#include "hev-compat.h"
+ #include "hev-compiler.h"
+ #include "hev-config.h"
+ #include "hev-config-const.h"
+@@ -192,6 +194,35 @@ hev_socks5_server_endpoint_try_rows (HevSocks5EndpointStats *rows,
+     return count;
  }
  
-+void *
++EXPORT_SYMBOL void *
 +hev_socks5_server_io_writer_new (void)
 +{
 +    return wm_worker_new ();
 +}
 +
-+void
-+hev_socks5_server_io_writer_record (void *writer,
-+                                    const struct sockaddr *address,
-+                                    socklen_t length, size_t accepted_write,
-+                                    size_t consumed_read)
-+{
-+    int saved_errno = errno;
-+
-+    if (writer && (accepted_write || consumed_read))
-+        wm_add (wm_peer (writer, address, length), accepted_write,
-+                consumed_read);
-+    errno = saved_errno;
-+}
-+
-+void
++EXPORT_SYMBOL void
 +hev_socks5_server_io_writer_free (void *writer)
 +{
-+    wm_worker_release (writer);
++    if (writer)
++        wm_worker_release (writer);
++}
++
++EXPORT_SYMBOL void
++hev_socks5_server_io_writer_record (void *writer, const void *address,
++                                    size_t length, size_t received, size_t sent)
++{
++    int err = errno;
++    WmPeer *peer;
++
++    /* A server that is starting frees the counters of its last run. */
++    while (writer && !(peer = wm_peer (writer, address, length)))
++        usleep (500);
++    if (writer)
++        wm_add (peer, received, sent);
++
++    errno = err;
 +}
 +
  WEAK int
  main (int argc, char *argv[])
  {
 diff --git a/src/hev-main.h b/src/hev-main.h
-index 5eeaced54340e1d81b141a72c25c58cad3291c93..06430ca106ee513d4e2a8132a04f80212be7817b 100644
+index 6c19d81..b0b15d0 100644
 --- a/src/hev-main.h
 +++ b/src/hev-main.h
-@@ -11,6 +11,7 @@
- #define __HEV_MAIN_H__
- #include <stddef.h>
- #include <stdint.h>
-+#include <sys/socket.h>
+@@ -115,6 +115,39 @@ int hev_socks5_server_endpoint_try_stats (uint64_t *received, uint64_t *sent);
+ ptrdiff_t hev_socks5_server_endpoint_try_rows (HevSocks5EndpointStats *rows,
+                                                size_t capacity);
  
- #ifdef __cplusplus
- extern "C" {
-@@ -90,6 +91,19 @@
- size_t hev_socks5_server_endpoint_rows (HevSocks5EndpointStats *rows,
-                                         size_t capacity);
- 
-+/* A caller-owned single writer, independent of native worker TLS. Serialize
-+ * record and free; join all callbacks before free. Release retains this session
-+ * only; a later native run excludes previous records, even from a live writer.
-+ * Address is the actual socket peer. Directions retain the peer viewpoint:
-+ * accepted_write -> received by the peer; consumed_read -> sent by the peer. */
++/**
++ * hev_socks5_server_io_writer_new:
++ *
++ * Create a writer that adds the socket bytes of another part of the program to
++ * the endpoint statistics. It belongs to one thread or serial queue at a time
++ * and can be used before, during and after server runs.
++ *
++ * Returns: returns the writer on successful, otherwise returns NULL.
++ */
 +void *hev_socks5_server_io_writer_new (void);
-+void hev_socks5_server_io_writer_record (void *writer,
-+                                         const struct sockaddr *address,
-+                                         socklen_t length,
-+                                         size_t accepted_write,
-+                                         size_t consumed_read);
++
++/**
++ * hev_socks5_server_io_writer_free:
++ * @writer: (nullable): a writer
++ *
++ * Free the writer. What it recorded stays in the statistics.
++ */
 +void hev_socks5_server_io_writer_free (void *writer);
++
++/**
++ * hev_socks5_server_io_writer_record:
++ * @writer: a writer
++ * @address: the struct sockaddr of the socket's peer
++ * @length: the byte length of @address
++ * @received: bytes the OS accepted towards the address
++ * @sent: bytes the program consumed from the address
++ *
++ * Add one successful socket call. The value of errno does not change.
++ */
++void hev_socks5_server_io_writer_record (void *writer, const void *address,
++                                         size_t length, size_t received,
++                                         size_t sent);
 +
  #ifdef __cplusplus
  }

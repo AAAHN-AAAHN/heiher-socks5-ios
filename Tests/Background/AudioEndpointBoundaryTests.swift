@@ -1,388 +1,474 @@
-import Foundation
 import Dispatch
+import Foundation
 
-private final class BoundaryValue<T>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: T
-    init(_ value: T) { self.value = value }
-    func use<R>(_ body: (inout T) -> R) -> R {
-        lock.lock(); defer { lock.unlock() }; return body(&value)
-    }
+// The actual service and audio adapter on a simulated AVFAudio. Each case runs with
+// the iOS 27 session API and again with the older one.
+
+private let sim = AudioSim.shared
+private let startCalls = ["asset", "session", "category-get", "mode-get", "options-get", "category-set", "alerts",
+                          "disconnect", "activate", "player-init", "loops", "delegate", "prepare", "play", "playing-get",
+                          "position-get", "clock-get", "duration-get", "rate-enabled-get", "rate-get", "buffer-get"]
+
+@MainActor private func makeScreen(_ claims: ClaimLog = ClaimLog(), interval: Double = 0.5,
+                                   warning: Double = 2, stalled: Double = 10) -> Screen {
+    var policy = LoopAudioService.Policy()
+    policy.interval = interval
+    policy.warning = warning
+    policy.stalled = stalled
+    let service = LoopAudioService.tested(policy: policy, leaseProvider: claims.provider)
+    service.observeAudioNotifications(BackgroundKeepAlive.audioNotifications,
+                                      normalize: { BackgroundKeepAlive.audioEventValue($0) })
+    return Screen(service)
 }
 
-@main struct AudioEndpointBoundaryTests {
-    @MainActor static var assertions = 0
-    @MainActor static func check(_ value: Bool, _ message: String) {
-        assertions += 1
-        if !value {
-            FileHandle.standardError.write(Data(("FAIL: " + message + "\n").utf8))
-            fatalError(message)
+/// Off is chosen while the named call runs; nothing may start or be read after it.
+@MainActor private func off(at call: String) async {
+    let claims = ClaimLog(), chosen = Shared(0)
+    let screen = makeScreen(claims, interval: 0.005)
+    let service = screen.service, owner = screen.owner
+    sim.use { world in
+        world.rateEnabled = call == "rate-get"
+        // A session that already looks right lets the start read the mode and options as well.
+        if ["mode-get", "options-get"].contains(call) { world.category = .playback }
+        world.hook[call] = {
+            service.setEnabled(false, owner: owner)
+            chosen.use { $0 = sim.use { $0.calls.count } }
         }
     }
-    @MainActor static func until(_ condition: () -> Bool, _ message: String,
-                                 timeout: Double = 3, diagnostic: (() async -> String)? = nil) async throws {
-        let end = ProcessInfo.processInfo.systemUptime + timeout
-        while !condition() && ProcessInfo.processInfo.systemUptime < end {
-            try await Task.sleep(nanoseconds: 1_000_000)
-        }
-        let reached = condition()
-        if !reached, let diagnostic {
-            FileHandle.standardError.write(Data((await diagnostic() + "\n").utf8))
-        }
-        check(reached, message)
+    screen.on()
+    await until("CALL_NOT_REACHED") { chosen.use { $0 > 0 } }
+    await screen.settle()
+    check(!screen.shown.use { $0.contains { $0.text.hasPrefix("Playing") } }, "LATE_PLAYING_AFTER_OFF")
+    let later = sim.use { $0.calls.dropFirst(chosen.use { $0 }) }
+    check(later.allSatisfy { ["delegate", "stop", "session", "deactivate"].contains($0) }, "AUDIO_WORK_AFTER_OFF", "\(later)")
+    if sim.count("activate") == 0 { check(sim.count("deactivate") == 0, "RELEASED_A_SESSION_THAT_WAS_NEVER_USED") }
+    await screen.close()
+    claims.checkBalanced()
+}
+
+/// The named call does not return. Nothing may pretend that it did.
+@MainActor private func blocked(at call: String) async {
+    let claims = ClaimLog(), releasing = ["stop", "deactivate"].contains(call)
+    let screen = makeScreen(claims, interval: 0.005, warning: 0.05, stalled: 0.15)
+    sim.use { world in
+        world.rateEnabled = call == "rate-get"
+        if ["mode-get", "options-get"].contains(call) { world.category = .playback }
     }
-    @MainActor static func pendingFinalOwner(_ fixture: AudioEndpointFixture) async throws {
-        let claims = BoundaryValue((requested: 0, ended: [Int]()))
-        let provider = RecoveryExecutionLease.Provider(request: { _, receipt in
-            let id = claims.use { value -> Int in value.requested += 1; return value.requested }
-            receipt(id)
-        }, end: { id in claims.use { $0.ended.append(id) } })
-        var policy = LoopAudioService.Policy()
-        policy.interval = 0.005
-        policy.warning = 0.025
-        policy.stalled = 0.06
-        var service: LoopAudioService? = LoopAudioService(policy: policy, leaseProvider: { provider }) { queue, event in
-            queue.setSpecific(key: fixture.queueKey, value: true)
-            return LoopAudioService.auditEndpoint(queue: queue, event: event)
+    if releasing { await screen.startPlaying() }
+    sim.use { $0.hold = [call] }
+    if releasing { screen.off() } else { screen.on() }
+    await until("CALL_NOT_REACHED") { sim.use { $0.held == call } }
+    let before = await screen.diagnostics()
+    for _ in 0..<50 { screen.service.notify(.hint); await pause(0.001) }
+    if !releasing { await until("LONG_WAIT_NOT_SHOWN") { screen.text == "Waiting for system audio completion" } }
+    var seen = await screen.diagnostics()
+    check(seen.operation == before.operation && seen.completedOperations == before.completedOperations, "RUNNING_CALL_WAS_GIVEN_UP")
+    check(seen.step?.rawValue == call && seen.stepEnteredAt != nil && seen.stepReturnedAt == nil, "WRONG_STEP", "\(String(describing: seen.step))")
+    check(sim.use { $0.running } == 1, "SECOND_CALL_BESIDE_A_RUNNING_ONE")
+    // Queued, taken up, the answer of the session given and used, the call entered.
+    let answered = AudioSim.modern && startCalls.drop { $0 != "player-init" }.contains(call)
+    let stages = [seen.queuedAt, seen.enteredAt, seen.sessionResultAvailableAt, seen.sessionResultConsumedAt, seen.stepEnteredAt].compactMap { $0 }
+    check(stages.count == (answered ? 5 : 3) && zip(stages, stages.dropFirst()).allSatisfy { $0 <= $1 } && seen.phaseAt! <= seen.stepEnteredAt!,
+          "STAGE_TIMES", "\(seen)")
+    screen.off()
+    seen = await screen.diagnostics()
+    check(seen.operation != nil && !seen.timerActive, "OFF_LEFT_A_TIMER")
+    check(screen.text != "Off", "OFF_SHOWN_BEFORE_THE_CALL_RETURNED")
+    sim.release.signal()
+    await screen.close()
+    claims.checkBalanced()
+}
+
+@MainActor private func failures(_ count: Int, interval: Double) async {
+    let claims = ClaimLog()
+    let screen = makeScreen(claims, interval: interval)
+    sim.use { $0.reject["activate"] = count }
+    screen.on()
+    await until("FAILURES_NOT_RECOVERED") { screen.playing }
+    check(sim.count("activate") == count + 1, "RETRY_COUNT", "\(sim.count("activate"))")
+    check(claims.log.use { $0.requested } == 1, "RETRY_RENEWED_THE_CLAIM")
+    check(sim.count("category-set") == 1 && sim.count("alerts") == 1 && sim.count("disconnect") == 1, "RETRY_REPEATED_THE_CONFIGURATION")
+    await screen.close()
+    claims.checkBalanced()
+}
+
+@MainActor private func recovers(_ marker: String, created: Int, _ screen: Screen) async {
+    await until(marker) { sim.use { $0.created == created && $0.playing } && screen.playing }
+}
+
+private let single: [String: AudioCase] = [
+    "healthy": {
+        let screen = makeScreen()
+        await screen.startPlaying()
+        sim.use { world in
+            check(world.category == .playback && world.mode == .default && world.options == [.mixWithOthers], "SESSION_CONFIGURATION")
+            check(world.typeHints == ["com.microsoft.waveform-audio"], "FILE_TYPE_HINT", "\(world.typeHints)")
         }
-        let facadeReleased = { [weak value = service] in value == nil }
-        let ownerAlive = service!.auditOwnerLifetime()
+        for event in [LoopAudioService.Event.hint, .available, .resume] {
+            for _ in 0..<1000 { screen.service.notify(event) }
+        }
+        await pause(0.8)
+        check(["asset", "category-set", "alerts", "disconnect", "activate", "player-init", "prepare", "play"].allSatisfy { sim.count($0) == 1 },
+              "HEALTHY_PLAYBACK_WAS_TOUCHED")
+        check(screen.playing && !screen.shown.use { $0.contains { $0.detail.contains("cannot") || $0.detail.contains("suspect") } }, "HEALTHY_PLAYBACK_DOUBTED")
+        await screen.close()
+    },
+    "failure-1": { await failures(1, interval: 0.005) },
+    "failure-100": { await failures(100, interval: 0.005) },
+    // Only the number of attempts matters here, so no time is spent between them.
+    "failure-1000": { await failures(1000, interval: 0.000000001) },
+    "preferences-refused": {
+        let screen = makeScreen()
+        sim.use { $0.reject = ["alerts": 1, "disconnect": 1] }
+        await screen.startPlaying()
+        check(sim.count("activate") == 1, "REFUSED_PREFERENCE_STOPPED_THE_START")
+        await screen.close()
+    },
+    "category-failure": {
+        let screen = makeScreen()
+        let service = screen.service, owner = screen.owner
+        sim.use { world in
+            world.reject["category-set"] = 1
+            world.hook["category-set"] = { service.setEnabled(false, owner: owner) }
+        }
+        screen.on()
+        await until("CALL_NOT_REACHED") { sim.count("category-set") == 1 }
+        await screen.close()
+        check(sim.count("category-set") == 1 && sim.count("activate") == 0 && sim.count("deactivate") == 0, "RELEASED_A_SESSION_THAT_WAS_NEVER_USED")
+    },
+    "start-failures": {
+        let screen = makeScreen(interval: 0.005)
+        sim.use { $0.reject = ["category-set": 1, "player-init": 1, "prepare": 1, "play": 1] }
+        await screen.startPlaying()
+        check(sim.count("category-set") == 2 && sim.count("player-init") == 4 && sim.count("prepare") == 3 && sim.count("play") == 2, "FAILED_STEP_NOT_REPEATED")
+        await screen.close()
+    },
+    "stopped-player": {
+        let screen = makeScreen()
+        await screen.startPlaying()
+        sim.use { $0.playing = false }
+        await recovers("STOPPED_PLAYER_NOT_RESUMED", created: 1, screen)
+        check(sim.count("play") == 2 && sim.count("category-set") == 1, "STOPPED_PLAYER_WAS_RECONFIGURED")
+        await screen.close()
+    },
+    "stops-right-after-play": {
+        // A new or resumed player that does not keep playing is replaced by the next attempt.
+        for resumed in [false, true] {
+            let screen = makeScreen(), created = sim.use { $0.created }
+            if resumed { await screen.startPlaying() }
+            let stop: @Sendable () -> Void = { sim.use { $0.playing = false } }
+            sim.use { $0.hook["prepare"] = { sim.use { $0.hook["playing-get"] = stop } } }
+            if resumed { stop() } else { screen.on() }
+            await recovers("STOPPED_START_NOT_REPLACED", created: created + 2, screen)
+            await screen.close()
+        }
+    },
+    "configuration-drift": {
+        let screen = makeScreen()
+        await screen.startPlaying()
+        sim.use { $0.options = [.duckOthers] }
+        await recovers("CHANGED_CONFIGURATION_NOT_REPAIRED", created: 2, screen)
+        check(sim.count("category-set") == 2, "CHANGED_CONFIGURATION_NOT_REPAIRED")
+        await screen.close()
+    },
+    "failure-before-reading-more": {
+        // A known failure starts its recovery, with execution time, before anything else is read.
+        for (drift, unread) in [("stopped", ["category-get", "position-get"]), ("category", ["mode-get", "position-get"]), ("mode", ["options-get", "position-get"])] {
+            let claims = ClaimLog(), screen = makeScreen(claims)
+            await screen.startPlaying()
+            let requested = claims.log.use { $0.requested }
+            let premature = Shared([String]())
+            sim.use { world in
+                world.hook["playing-get"] = {
+                    sim.use { world in
+                        if drift == "stopped" { world.playing = false }
+                        if drift == "category" { world.category = .soloAmbient }
+                        if drift == "mode" { world.mode = .moviePlayback }
+                        for name in unread {
+                            world.hook[name] = {
+                                if claims.log.use({ $0.requested }) == requested { premature.use { $0.append(name) } }
+                            }
+                        }
+                    }
+                }
+            }
+            await until("KNOWN_FAILURE_NOT_REPAIRED") { claims.log.use { $0.requested } == requested + 1 && screen.playing && sim.use { $0.playing } }
+            await screen.close()
+            check(premature.use { $0.isEmpty }, "KNOWN_FAILURE_WAITED_FOR_MORE_READS", "\(drift): \(premature.use { $0 })")
+        }
+    },
+    "route-changes": {
+        let screen = makeScreen()
+        await screen.startPlaying()
+        for _ in 0..<128 { AudioSim.post(AVAudioSession.routeChangeNotification) }
+        await pause(0.7)
+        check(sim.count("player-init") == 1 && sim.count("activate") == 1 && screen.playing, "COMPATIBLE_ROUTE_RESTARTED_PLAYBACK")
+        await screen.close()
+    },
+    "interruption": {
+        // One interruption is reported twice; the second report meets the running recovery.
+        let screen = makeScreen(interval: 5)
+        await screen.startPlaying()
+        sim.use { $0.hook["activate"] = { sim.interrupt() } }
+        let began = AudioSim.now
+        sim.interrupt()
+        await until("INTERRUPTION_NOT_RECOVERED") { sim.use { $0.playing && $0.created >= 2 } && screen.playing }
+        await pause(0.1)
+        check(sim.use { $0.playing } && AudioSim.now - began < 2.5, "INTERRUPTION_WAITED_FOR_THE_INTERVAL", "\(AudioSim.now - began)")
+        await screen.close()
+    },
+    "interruption-end": {
+        // Activation is refused until the end is announced, with or without the recommendation.
+        for shouldResume in [true, false] {
+            let screen = makeScreen(interval: 5)
+            await screen.startPlaying()
+            let attempts = sim.count("activate")
+            sim.interrupt(refusesActivation: true)
+            await until("NO_ATTEMPT_DURING_THE_INTERRUPTION") { sim.count("activate") > attempts && screen.text.hasPrefix("Waiting to resume:") }
+            let ended = AudioSim.now
+            sim.endInterruption(shouldResume: shouldResume)
+            await until("INTERRUPTION_END_NOT_USED") { sim.use { $0.playing } && screen.playing }
+            check(AudioSim.now - ended < 2.5, "INTERRUPTION_END_WAITED_FOR_THE_INTERVAL")
+            await screen.close()
+        }
+    },
+    "silent-interruption": {
+        // No notification at all: the regular check finds it.
+        let screen = makeScreen()
+        await screen.startPlaying()
+        sim.interrupt(posts: false)
+        await until("UNREPORTED_STOP_NOT_RECOVERED") { sim.count("play") == 2 && sim.use { $0.playing } && screen.playing }
+        await screen.close()
+    },
+    "media-reset": {
+        let screen = makeScreen()
+        await screen.startPlaying()
+        sim.resetServices()
+        await recovers("RESET_NOT_RECOVERED", created: 2, screen)
+        check(sim.count("category-set") == 2 && sim.count("alerts") == 2, "RESET_SESSION_NOT_CONFIGURED_AGAIN")
+        check(sim.count("asset") == 1, "RESET_READ_THE_FILE_AGAIN")
+        screen.off()
+        await screen.settle()
+        sim.resetServices()
+        await screen.startPlaying()
+        check(sim.count("category-set") == 3, "RESET_WHILE_OFF_WAS_FORGOTTEN")
+        await screen.close()
+    },
+    "delegate": {
+        let screen = makeScreen(), player = AVAudioPlayer.other
+        await screen.startPlaying()
+        for (created, decoder) in [(2, true), (3, false)] {
+            let delegate = sim.use { $0.delegates.last! }
+            if decoder { delegate.audioPlayerDecodeErrorDidOccur(player, error: nil) }
+            else { delegate.audioPlayerDidFinishPlaying(player, successfully: true) }
+            await recovers("PLAYER_REPORT_NOT_USED", created: created, screen)
+        }
+        // Reports of replaced players change nothing, also mixed with a current one.
+        let stale = sim.use { $0.delegates.dropLast() }, current = sim.use { $0.delegates.last! }
+        for _ in 0..<500 { for old in stale { old.audioPlayerDecodeErrorDidOccur(player, error: nil) } }
+        await pause(0.7)
+        check(sim.use { $0.created } == 3, "OLD_REPORT_REPLACED_THE_PLAYER")
+        sim.use { $0.hold = ["position-get"] }
+        await until("NO_REGULAR_CHECK") { sim.use { $0.held != nil } }
+        current.audioPlayerDecodeErrorDidOccur(player, error: nil)
+        for _ in 0..<500 { for old in stale { old.audioPlayerDidFinishPlaying(player, successfully: false) } }
+        sim.release.signal()
+        await recovers("CURRENT_REPORT_LOST", created: 4, screen)
+        await pause(0.7)
+        check(sim.use { $0.created } == 4, "OLD_REPORT_REPLACED_THE_PLAYER")
+        // A resumed player gets a new identity too. The older API activates in one call,
+        // so a report that came meanwhile is still waiting when the identity changes.
+        for reportsMeanwhile in AudioSim.modern ? [false] : [false, true] {
+            let plays = sim.count("play"), earlier = sim.use { $0.delegates.last! }
+            sim.use { $0.playing = false; $0.hold = ["activate"] }
+            await until("STOPPED_PLAYER_NOT_RESUMED") { sim.use { $0.held == "activate" } }
+            if reportsMeanwhile { earlier.audioPlayerDecodeErrorDidOccur(player, error: nil) }
+            sim.release.signal()
+            await until("STOPPED_PLAYER_NOT_RESUMED") { sim.count("play") == plays + 1 && sim.use { $0.playing } && screen.playing }
+            for _ in 0..<500 {
+                earlier.audioPlayerDecodeErrorDidOccur(player, error: nil)
+                earlier.audioPlayerDidFinishPlaying(player, successfully: true)
+            }
+            await pause(0.7)
+            check(sim.use { $0.created } == 4 && sim.count("play") == plays + 1, "OLD_REPORT_REPLACED_A_RESUMED_PLAYER")
+        }
+        await screen.close()
+    },
+    "asset": {
+        let valid = sim.use { $0.asset! }
+        let damaged = FileManager.default.temporaryDirectory.appendingPathComponent("damaged-\(getpid()).wav")
+        try! (Data(contentsOf: valid).dropLast() + [1]).write(to: damaged)
+        defer { try? FileManager.default.removeItem(at: damaged) }
+        for (file, message) in [(nil, "missing"), (damaged, "integrity")] as [(URL?, String)] {
+            let screen = makeScreen(interval: 0.01)
+            sim.use { $0.asset = file }
+            let before = sim.count("asset")
+            screen.on()
+            await until("BAD_FILE_NOT_REPORTED") { screen.text.contains(message) }
+            await pause(0.1)
+            check(sim.count("asset") == before + 1 && sim.use { $0.created == 0 }, "BAD_FILE_IS_READ_AGAIN_AND_AGAIN")
+            sim.use { $0.asset = valid }
+            AudioSim.post(UIApplication.protectedDataDidBecomeAvailableNotification)
+            await until("REPAIRED_FILE_NOT_USED") { screen.playing }
+            await screen.close()
+            sim.use { $0.created = 0 }
+        }
+    },
+    "file-read-once": {
+        let screen = makeScreen()
+        await screen.startPlaying()
+        screen.off()
+        await screen.settle()
+        sim.use { $0.asset = nil }
+        await screen.startPlaying()
+        check(sim.count("asset") == 1 && sim.use { $0.created } == 2, "VALIDATED_FILE_NOT_REUSED")
+        await screen.close()
+    },
+    "release-failure": {
+        let screen = makeScreen(interval: 0.01)
+        await screen.startPlaying()
+        sim.use { $0.reject["deactivate"] = 1 }
+        screen.off()
+        await until("FAILED_RELEASE_NOT_SHOWN") { screen.text.hasPrefix("Off; session release failed:") }
+        await pause(0.1)
+        check(sim.count("deactivate") == 1, "OFF_WORKED_BY_ITSELF")
+        screen.off()
+        await until("REPEATED_OFF_DID_NOT_RELEASE") { sim.count("deactivate") == 2 && screen.text == "Off" }
+        await screen.close()
+    },
+    "still-player": {
+        // It claims to play, but no player is connected to the output any more.
+        let screen = makeScreen()
+        await screen.startPlaying()
+        await until("ADVANCING_POSITION_NOT_SHOWN") { screen.detail == "Playback position advancing" }
+        sim.use { $0.stillAt = 0; $0.deviceClock = false }
+        await until("STILL_PLAYER_NOT_REPORTED", timeout: 15) { screen.detail == "Playback progress is suspect" }
+        await pause(1)
+        check(screen.playing && sim.count("play") == 1, "SUSPICION_ALONE_RESTARTED_PLAYBACK")
+        sim.interrupt()
+        await until("CLEAR_FAILURE_NOT_RECOVERED") { sim.count("play") >= 2 && sim.use { $0.playing } && screen.playing }
+        sim.use { $0.stillAt = nil; $0.deviceClock = true }
+        await screen.close()
+    }
+]
+
+/// Random choices, system events, refusals and delays, also from inside running calls.
+/// Once the system works again, the last choice must hold.
+@MainActor private func histories() async {
+    let claims = ClaimLog(), screen = makeScreen(claims, interval: 0.01)
+    let service = screen.service, owner = screen.owner
+    await screen.startPlaying()
+    let choice = Shared(true) // Its lock also orders the choices.
+    let event: @Sendable (Int) -> Void = { kind in
+        switch kind {
+        case 0...4: choice.use { on in on = kind < 3; service.setEnabled(on, owner: owner) }
+        case 5: sim.interrupt()
+        case 6: sim.interrupt(refusesActivation: true)
+        case 7: sim.endInterruption()
+        case 8: sim.resetServices()
+        case 9:
+            sim.use { $0.servicesUp = false; $0.active = false; $0.playing = false }
+            AudioSim.post(AVAudioSession.mediaServicesWereLostNotification)
+        case 10: AudioSim.post(AVAudioSession.routeChangeNotification)
+        case 11: AudioSim.post(UIApplication.willEnterForegroundNotification)
+        default: sim.use { $0.delegates.last }?.audioPlayerDecodeErrorDidOccur(.other, error: nil)
+        }
+    }
+    var state: UInt64 = 1
+    func random(_ limit: Int) -> Int {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return Int(state >> 33) % limit
+    }
+    for round in 0..<200 {
+        let calls = startCalls.filter { $0 != "asset" }
+        let (nested, refused, slow) = (calls[random(calls.count)], calls[random(calls.count)], calls[random(calls.count)])
+        let (kind, refusals, delay) = (random(13), random(3), Double(random(4)) / 1000)
+        sim.use { world in
+            world.hook = [nested: { event(kind) }]
+            world.reject = [refused: refusals]
+            world.delay = [slow: delay]
+        }
+        for _ in 0...random(5) {
+            event(random(13))
+            if random(2) == 0 { await pause(Double(random(4)) / 1000) }
+        }
+        let end = AudioSim.now + 10
+        while true {
+            let repaired = sim.use { world -> Bool in
+                world.hook = [:]; world.reject = [:]; world.delay = [:]; world.refusesActivation = false
+                return world.servicesUp
+            }
+            if !repaired { sim.resetServices() }
+            let idle = await screen.diagnostics().operation == nil, on = choice.use { $0 }
+            if idle && repaired && (on ? screen.playing && sim.use { $0.playing } : screen.ended && sim.use { !$0.playing && !$0.active }) { break }
+            check(AudioSim.now < end, "LAST_CHOICE_LOST", "round \(round) \(on) \(screen.text)")
+            await pause(0.001)
+        }
+    }
+    await screen.close()
+    claims.checkBalanced()
+}
+
+// Only the iOS 27 API answers a session request later. The older API runs no such case.
+private let receipts: [String: AudioCase] = [
+    "receipt-off-on": {
+        let screen = makeScreen()
+        sim.use { $0.holdReceipt = ["activate"] }
+        screen.on()
+        await until("NO_REQUEST") { sim.use { !$0.receipts.isEmpty } }
+        var seen = await screen.diagnostics()
+        while seen.stepReturnedAt == nil { await pause(0.001); seen = await screen.diagnostics() }
+        check(seen.step == .activate && seen.sessionResultAvailableAt == nil && seen.resultAvailableAt == nil, "ANSWER_INVENTED")
+        screen.off()
+        screen.on()
+        await pause(0.05)
+        check(sim.count("activate") == 1 && sim.count("deactivate") == 0, "NEXT_REQUEST_BEFORE_THE_ANSWER")
+        sim.deliver()
+        await until("LATEST_ON_WAS_LOST") { screen.playing }
+        check(sim.count("activate") == 2 && sim.count("deactivate") == 1, "RELEASE_BARRIER_LOST")
+        await screen.close()
+    },
+    "receipt-after-deactivation": {
+        let screen = makeScreen()
+        await screen.startPlaying()
+        sim.use { $0.holdReceipt = ["deactivate"] }
+        screen.off()
+        await until("NO_REQUEST") { sim.use { !$0.receipts.isEmpty } }
+        screen.on()
+        await pause(0.05)
+        check(sim.count("activate") == 1, "ACTIVATED_BEFORE_THE_RELEASE_ENDED")
+        sim.deliver()
+        await until("ON_AFTER_THE_RELEASE_WAS_LOST") { sim.count("activate") == 2 && screen.playing }
+        await screen.close()
+    },
+    "receipt-twice": {
+        let screen = makeScreen()
+        sim.use { $0.repeatReceipt = true }
+        await screen.startPlaying()
+        check(sim.count("player-init") == 1 && sim.count("play") == 1, "REPEATED_ANSWER_STARTED_AGAIN")
+        await screen.close()
+    },
+    "receipt-after-release": {
+        var service: LoopAudioService? = LoopAudioService.tested()
         let owner = service!.register { _ in }
-        fixture.use { $0.holdCompletion = "activate" }
+        sim.use { $0.holdReceipt = ["activate"] }
         service!.setEnabled(true, owner: owner)
-        try await until({ fixture.use { !$0.pending.isEmpty } }, "ACTIVATION_COMPLETION_NOT_HELD")
-        service!.setEnabled(false, owner: owner)
+        await until("NO_REQUEST") { sim.use { !$0.receipts.isEmpty } }
         service!.unregister(owner)
-        let stopped = await withCheckedContinuation { continuation in
-            service!.diagnostics { continuation.resume(returning: $0) }
-        }
-        check(stopped.operation != nil && !stopped.timerActive, "FINAL_OWNER_OFF_DID_NOT_REACH_CONTROL")
-        let drained = BoundaryValue(false)
-        service!.auditAfterQueueDrain { drained.use { $0 = true } }
         service = nil
-        check(facadeReleased(), "TEST_RETAINED_EXTERNAL_FACADE")
-        try await until({ drained.use { $0 } }, "OWNER_RELEASE_BARRIER_DID_NOT_DRAIN")
-        check(ownerAlive(), "PENDING_RECEIPT_LOST_OWNER")
-        fixture.deliverPending()
-        try await until({ fixture.use { $0.calls.filter { $0 == "deactivate" }.count == 1 && !$0.active } },
-                        "RELEASED_OWNER_DID_NOT_DEACTIVATE")
-        try await until({ claims.use { $0.requested == $0.ended.count } }, "TOKEN_END_NOT_RETURNED")
-        try await until({ !ownerAlive() }, "COMPLETED_RECEIPT_RETAINED_OWNER")
-        check(fixture.use { $0.created == 0 && $0.livePlayers == 0 && $0.peakPlayers == 0 }, "RELEASED_OWNER_CREATED_PLAYER")
-        check(fixture.use { $0.peak <= 1 && $0.onWrongQueue == 0 }, "AV_API_OUTSIDE_EXCLUSIVE_IO_LANE")
-        check(claims.use { $0.requested == 1 && $0.ended == [1] }, "TOKEN_END_IDENTITY_OR_LEAK")
-        print("PASS actual-adapter pending-final-owner: \(assertions) assertions; real receipt outlives external facade")
+        sim.deliver()
+        await until("RELEASED_SERVICE_KEPT_THE_SESSION") { sim.count("deactivate") == 1 && sim.use { !$0.active } }
+        check(sim.use { $0.created } == 0, "RELEASED_SERVICE_CREATED_A_PLAYER")
     }
-    @MainActor static func main() async throws {
-        let name = CommandLine.arguments[1]
-        let fixture = AudioEndpointFixture.shared
-        fixture.use { $0.resource = CommandLine.arguments[2] }
-        if name == "pending-final-owner" { try await pendingFinalOwner(fixture); return }
-        if name.hasSuffix("rate-get") { fixture.use { $0.rateEnabled = true } }
-        let state = BoundaryValue(LoopAudioService.State())
-        let publications = BoundaryValue([String]())
-        let claims = BoundaryValue((requested: 0, ended: [Int]()))
-        let provider = RecoveryExecutionLease.Provider(request: { _, receipt in
-            let id = claims.use { value -> Int in value.requested += 1; return value.requested }
-            receipt(id)
-        }, end: { id in claims.use { $0.ended.append(id) } })
-        var policy = LoopAudioService.Policy()
-        policy.interval = 0.005
-        policy.warning = 0.025
-        policy.stalled = 0.06
-        if name == "delayed-consumption" { policy = LoopAudioService.Policy() }
-        let service = LoopAudioService(policy: policy, leaseProvider: { provider }) { queue, event in
-            queue.setSpecific(key: fixture.queueKey, value: true)
-            return LoopAudioService.auditEndpoint(queue: queue, event: event)
-        }
-        let owner = service.register { next in
-            state.use { $0 = next }
-            publications.use { $0.append(next.text) }
-        }
-        func playing() -> Bool { state.use { $0.text == "Playing silent WAV continuously" } }
-        func off() -> Bool { state.use { $0.text == "Off" } }
-        func count(_ call: String) -> Int { fixture.use { $0.calls.filter { $0 == call }.count } }
-        func snapshot() async -> LoopAudioService.Diagnostics {
-            await withCheckedContinuation { continuation in
-                service.diagnostics { continuation.resume(returning: $0) }
-            }
-        }
-        func start() async throws {
-            service.setEnabled(true, owner: owner)
-            try await until(playing, "ACTUAL_ADAPTER_START_FAILED")
-        }
-        func stop() async throws {
-            service.setEnabled(false, owner: owner)
-            try await until(off, "ACTUAL_ADAPTER_OFF_FAILED")
-        }
-        func checkReturnedRequestAwaitingCallback(_ step: LoopAudioService.Step) async {
-            // The controlled callback remains held, while this queue barrier
-            // proves the API invocation itself has returned on the I/O lane.
-            await withCheckedContinuation { continuation in
-                service.auditAfterQueueDrain { continuation.resume() }
-            }
-            let pending = await snapshot()
-            check(pending.operation != nil && pending.step == step, "PENDING_REQUEST_STEP_IDENTITY_MISSING")
-            check(pending.stepEnteredAt != nil && pending.stepReturnedAt != nil &&
-                  pending.stepReturnedAt! >= pending.stepEnteredAt!,
-                  "RETURNED_REQUEST_NOT_DISTINGUISHED_FROM_PENDING_CALLBACK")
-            check(pending.sessionResultAvailableAt == nil && pending.sessionResultConsumedAt == nil,
-                  "REQUEST_RETURN_FABRICATED_SESSION_COMPLETION")
-        }
+]
 
-        if name.hasPrefix("off-at-") {
-            let boundary = String(name.dropFirst(7))
-            fixture.use {
-                $0.hookName = boundary
-                $0.hook = {
-                    service.setEnabled(false, owner: owner)
-                    fixture.use { $0.calls.append("intent-off") }
-                }
-            }
-            service.setEnabled(true, owner: owner)
-            try await until({ fixture.use { $0.hook == nil } && off() }, "OFF_BOUNDARY_NOT_REACHED")
-            check(!publications.use { $0.contains("Playing silent WAV continuously") }, "LATE_PLAYING_AFTER_OFF")
-            check(!fixture.use { $0.physicalPlaying }, "PLAYER_RUNNING_AFTER_OFF")
-            check(fixture.use { $0.livePlayers } == 0, "PLAYER_RETAINED_AFTER_OFF")
-            let later = fixture.use { Array($0.calls.drop(while: { $0 != "intent-off" }).dropFirst()) }
-            check(!later.contains("activate") && !later.contains("prepare") && !later.contains("play"),
-                  "NEW_PLAYBACK_API_AFTER_OFF")
-            check(later.allSatisfy { ["delegate", "stop", "session", "deactivate"].contains($0) },
-                  "READ_OR_CONFIGURATION_AFTER_OFF")
-            // A pre-activation failure/Off must not deactivate an unrelated session.
-            if count("activate") == 0 { check(count("deactivate") == 0, "UNOWNED_SESSION_RELEASE") }
-        } else if name.hasPrefix("blocked-") {
-            let boundary = String(name.dropFirst(8))
-            if boundary == "stop" || boundary == "deactivate" {
-                try await start()
-                fixture.use { $0.blocked = boundary }
-                service.setEnabled(false, owner: owner)
-            } else {
-                fixture.use { $0.blocked = boundary }
-                service.setEnabled(true, owner: owner)
-            }
-            try await until({ fixture.use { $0.enteredBlock } }, "API_BARRIER_NOT_ENTERED")
-            let completed = (await snapshot()).completedOperations
-            for _ in 0..<100 {
-                service.notify(.hint)
-                try await Task.sleep(nanoseconds: 1_000_000)
-            }
-            let before = await snapshot()
-            check(before.operation != nil && before.maximumOutstanding == 1, "PENDING_GATE_WAS_RELEASED")
-            check(before.completedOperations == completed, "INFLIGHT_API_WAS_FAKE_COMPLETED")
-            check(before.step?.rawValue == boundary, "API_STEP_IDENTITY_MISSING")
-            check(before.stepEnteredAt != nil && before.stepReturnedAt == nil,
-                  "BLOCKED_API_WAS_MARKED_RETURNED")
-            if boundary != "stop" && boundary != "deactivate" {
-                check(state.use { $0.text == "Waiting for system audio completion" }, "CONTROL_DID_NOT_OBSERVE_DELAY")
-            }
-            service.setEnabled(false, owner: owner)
-            let stoppedControl = await snapshot()
-            check(!stoppedControl.timerActive, "OFF_LEFT_AUTOMATIC_TIMER")
-            check(fixture.use { $0.concurrent } == 1, "API_RETURN_WAS_INVENTED")
-            fixture.release.signal()
-            try await until(off, "OFF_DID_NOT_DRAIN_REAL_COMPLETION")
-            check(!fixture.use { $0.physicalPlaying }, "OFF_DRAIN_LEFT_PLAYBACK")
-        } else if name.hasPrefix("failure-") {
-            let failures = Int(name.dropFirst(8))!
-            fixture.use { $0.rejections["activate"] = failures }
-            let began = ProcessInfo.processInfo.systemUptime
-            service.setEnabled(true, owner: owner)
-            try await until(playing, "FINITE_FAILURE_DID_NOT_RECOVER", timeout: 10, diagnostic: {
-                let observed = await snapshot()
-                let remaining = fixture.use { $0.rejections["activate", default: 0] }
-                let visible = state.use { $0 }
-                return "FINITE_FAILURE_DIAGNOSTIC elapsed=\(ProcessInfo.processInfo.systemUptime - began) " +
-                    "attempts=\(count("activate")) remaining=\(remaining) state=\(visible) control=\(observed)"
-            })
-            print("FINITE_FAILURE_ELAPSED rejections=\(failures) seconds=\(ProcessInfo.processInfo.systemUptime - began)")
-            check(count("activate") == failures + 1, "FAILURE_ATTEMPT_COUNT")
-            check(claims.use { $0.requested } == 1, "FAILED_EPISODE_REISSUED_TOKEN")
-            try await stop()
-        } else {
-            switch name {
-            case "delayed-consumption":
-                // This separate boundary uses the unchanged default policy.
-                // The API returns a real controlled rejection while only its
-                // control consumer is held beyond that retry deadline.
-                check(policy.interval == 0.5, "DEFAULT_RETRY_POLICY_CHANGED")
-                let held = BoundaryValue(false)
-                let releaseControl = DispatchSemaphore(value: 0)
-                fixture.use { $0.rejections["activate"] = 1; $0.blocked = "activate" }
-                service.setEnabled(true, owner: owner)
-                try await until({ fixture.use { $0.enteredBlock } }, "API_BARRIER_NOT_ENTERED")
-                service.auditHoldControl(entered: { held.use { $0 = true } }, release: releaseControl)
-                try await until({ held.use { $0 } }, "CONTROL_HOLD_NOT_ENTERED")
-                fixture.release.signal()
-                try await until({ service.auditAvailableResult() != nil }, "RETURNED_API_RESULT_NOT_OBSERVED")
-                let available = service.auditAvailableResult()!
-                while ProcessInfo.processInfo.systemUptime < available + policy.interval + 0.05 {
-                    try await Task.sleep(nanoseconds: 1_000_000)
-                }
-                let releasedAt = ProcessInfo.processInfo.systemUptime
-                releaseControl.signal()
-                let deadline = await withCheckedContinuation { continuation in
-                    service.auditRetryDeadline { continuation.resume(returning: $0) }
-                }
-                check(deadline <= releasedAt, "CONSUMPTION_DELAY_ADDED_ANOTHER_COOLDOWN")
-                try await until(playing, "DELAYED_CONSUMER_DID_NOT_RECOVER")
-                check(count("activate") == 2, "DELAYED_CONSUMER_CHANGED_SINGLE_RETRY")
-                try await stop()
-            case "healthy":
-                try await start()
-                for i in 0..<10_000 { service.notify(i % 2 == 0 ? .hint : .available) }
-                try await Task.sleep(nanoseconds: 30_000_000)
-                check(count("activate") == 1 && count("player-init") == 1, "HEALTHY_RECREATION")
-                check(fixture.use { $0.assetReads } == 1, "HEALTHY_DISK_READ")
-                try await stop()
-            case "preferences":
-                fixture.use { $0.rejections = ["alerts": 1, "disconnect": 1] }
-                try await start()
-                check(count("alerts") == 1 && count("disconnect") == 1, "PREFERENCE_NOT_EXERCISED")
-                check(count("activate") == 1, "BEST_EFFORT_PREFERENCE_ABORTED_PLAYBACK")
-                try await stop()
-            case "category-failure":
-                fixture.use {
-                    $0.rejections["category-set"] = 1
-                    $0.hookName = "category-set"
-                    $0.hook = { service.setEnabled(false, owner: owner) }
-                }
-                service.setEnabled(true, owner: owner)
-                try await until({ count("category-set") == 1 && off() }, "CATEGORY_FAILURE_NOT_DRAINED")
-                check(count("activate") == 0 && count("deactivate") == 0, "SETUP_FAILURE_RELEASED_UNOWNED_SESSION")
-            case "prepare-failure", "play-failure", "player-failure":
-                let key = name == "prepare-failure" ? "prepare" : name == "play-failure" ? "play" : "player-init"
-                fixture.use { $0.rejections[key] = 1 }
-                try await start()
-                check(count(key) == 2, "PLAYER_FAILURE_DID_NOT_RETRY")
-                try await stop()
-            case "silent-stop":
-                try await start()
-                fixture.use { $0.physicalPlaying = false }
-                try await until({ count("play") >= 2 && fixture.use { $0.physicalPlaying } }, "STOP_NOT_RECOVERED")
-                check(count("player-init") == 1, "VALID_STOPPED_PLAYER_WAS_RECREATED")
-                try await stop()
-            case "configuration-drift":
-                try await start()
-                fixture.use { $0.configured = false }
-                try await until({ count("player-init") == 2 && playing() }, "DRIFT_NOT_RECOVERED")
-                check(count("category-set") == 2, "DRIFT_NOT_RECONFIGURED")
-                try await stop()
-            case "compatible-route":
-                try await start()
-                for _ in 0..<128 { service.notify(.routeChanged) }
-                try await Task.sleep(nanoseconds: 30_000_000)
-                check(count("player-init") == 1 && count("activate") == 1, "COMPATIBLE_ROUTE_RESTARTED_PLAYER")
-                try await stop()
-            case "decoder":
-                try await start()
-                fixture.use { $0.callbacks.last }?(true)
-                try await until({ count("player-init") == 2 && playing() }, "DECODER_FAILURE_NOT_RECOVERED")
-                try await stop()
-            case "stale-delegate":
-                try await start()
-                let old = fixture.use { $0.callbacks.first! }
-                service.notify(.mediaReset)
-                try await until({ count("player-init") == 2 && playing() }, "RESET_DID_NOT_REPLACE_PLAYER")
-                for _ in 0..<1000 { old(true) }
-                try await Task.sleep(nanoseconds: 50_000_000)
-                check(count("player-init") == 2, "STALE_DELEGATE_REBUILT_NEW_PLAYER")
-                try await stop()
-            case "mixed-delegate":
-                try await start()
-                let old = fixture.use { $0.callbacks.first! }
-                service.notify(.mediaReset)
-                try await until({ count("player-init") == 2 && playing() }, "RESET_DID_NOT_REPLACE_PLAYER")
-                let current = fixture.use { $0.callbacks.last! }
-                fixture.use { $0.blocked = "position-get" }
-                service.notify(.hint)
-                try await until({ fixture.use { $0.enteredBlock } }, "DELEGATE_IO_BARRIER_NOT_ENTERED")
-                current(true)
-                for _ in 0..<1000 { old(false) }
-                check(service.auditEndpointQueueDepth() == 1, "DELEGATE_DELIVERY_QUEUE_BOUND")
-                fixture.release.signal()
-                try await until({ count("player-init") == 3 && playing() }, "CURRENT_DELEGATE_RECEIPT_LOST")
-                try await Task.sleep(nanoseconds: 50_000_000)
-                check(count("player-init") == 3, "MIXED_DELEGATE_REBUILT_TWICE")
-                try await stop()
-            case "asset-missing", "asset-invalid":
-                fixture.use { $0.resource = name == "asset-missing" ? nil : CommandLine.arguments[3] }
-                service.setEnabled(true, owner: owner)
-                try await until({ state.use { $0.text.hasPrefix("Waiting to resume:") } }, "BAD_ASSET_NOT_REPORTED")
-                let reads = fixture.use { $0.assetReads }
-                try await Task.sleep(nanoseconds: 40_000_000)
-                check(fixture.use { $0.assetReads } == reads && count("player-init") == 0, "BAD_ASSET_BUSY_LOOP")
-                fixture.use { $0.resource = CommandLine.arguments[2] }
-                service.notify(.available)
-                try await until(playing, "AVAILABLE_ASSET_NOT_RETRIED")
-                try await stop()
-            case "cache":
-                try await start(); try await stop()
-                fixture.use { $0.resource = nil }
-                try await start()
-                check(fixture.use { $0.assetReads } == 1 && count("player-init") == 2, "ORIGINAL_DATA_CACHE_NOT_REUSED")
-                try await stop()
-            case "release-failure":
-                try await start()
-                fixture.use { $0.rejections["deactivate"] = 1 }
-                service.setEnabled(false, owner: owner)
-                try await until({ state.use { $0.text.hasPrefix("Off; session release failed:") } }, "RELEASE_ERROR_HIDDEN")
-                try await Task.sleep(nanoseconds: 40_000_000)
-                check(count("deactivate") == 1, "AUTOMATIC_OFF_RELEASE_RETRY")
-                try await stop()
-                check(count("deactivate") == 2, "EXPLICIT_RELEASE_RETRY_LOST")
-            case "pending-owner", "pending-reset", "pending-off-on":
-                fixture.use { $0.holdCompletion = "activate" }
-                service.setEnabled(true, owner: owner)
-                try await until({ fixture.use { !$0.pending.isEmpty } }, "ACTIVATION_COMPLETION_NOT_HELD")
-                await checkReturnedRequestAwaitingCallback(.activate)
-                if name == "pending-owner" {
-                    let next = service.register { value in state.use { $0 = value } }
-                    service.setEnabled(true, owner: next)
-                    service.unregister(owner)
-                    fixture.deliverPending()
-                    try await until(playing, "NEW_OWNER_DID_NOT_REUSE_PENDING_ACTIVATION")
-                    check(count("deactivate") == 0, "ORPHAN_RELEASED_NEW_OWNER")
-                    service.setEnabled(false, owner: next)
-                    try await until(off, "FINAL_OWNER_DID_NOT_STOP")
-                    service.unregister(next)
-                } else {
-                    if name == "pending-reset" { service.notify(.mediaReset) }
-                    else { service.setEnabled(false, owner: owner); service.setEnabled(true, owner: owner) }
-                    fixture.deliverPending()
-                    try await until(playing, "LATEST_INTENT_NOT_RECOVERED")
-                    check(count("activate") == 2, "STALE_ACTIVATION_WAS_ACCEPTED")
-                    if name == "pending-off-on" { check(count("deactivate") == 1, "OFF_ON_RELEASE_BARRIER_LOST") }
-                    try await stop()
-                }
-            case "pending-deactivation":
-                try await start()
-                fixture.use { $0.holdCompletion = "deactivate" }
-                service.setEnabled(false, owner: owner)
-                try await until({ fixture.use { !$0.pending.isEmpty } }, "DEACTIVATION_COMPLETION_NOT_HELD")
-                await checkReturnedRequestAwaitingCallback(.deactivate)
-                service.setEnabled(true, owner: owner)
-                try await Task.sleep(nanoseconds: 40_000_000)
-                check(count("activate") == 1, "ACTIVATED_BEFORE_OLD_RELEASE")
-                fixture.deliverPending()
-                try await until({ count("activate") == 2 && playing() }, "ACTIVATION_AFTER_RELEASE_MISSING")
-                try await stop()
-            case "duplicate-completion":
-                fixture.use { $0.duplicateCompletion = true }
-                try await start()
-                check(count("player-init") == 1 && count("play") == 1, "DUPLICATE_ACTIVATION_STARTED_TWICE")
-                try await stop()
-            default: preconditionFailure("Unknown actual-adapter case: \(name)")
-            }
-        }
-        service.unregister(owner)
-        let final = await snapshot()
-        check(final.operation == nil && !final.timerActive, "FINAL_OFF_RETAINED_WORK")
-        check(final.maximumOutstanding <= 1, "MORE_THAN_ONE_SERVICE_OPERATION")
-        check(fixture.use { $0.peak <= 1 && $0.onWrongQueue == 0 }, "AV_API_OUTSIDE_EXCLUSIVE_IO_LANE")
-        check(fixture.use { $0.peakPlayers <= 1 && $0.livePlayers == 0 }, "PLAYER_RESOURCE_CAP")
-        try await until({ claims.use { $0.requested == $0.ended.count } }, "TOKEN_END_NOT_RETURNED")
-        check(claims.use { $0.requested == $0.ended.count && Set($0.ended).count == $0.ended.count }, "TOKEN_END_IDENTITY_OR_LEAK")
-        print("PASS actual-adapter \(name): \(assertions) assertions; API outcomes are controlled doubles")
+let endpointCases: [String: AudioCase] = {
+    var cases = single.merging(receipts) { first, _ in first }
+    cases["histories"] = { await histories() }
+    for call in startCalls {
+        cases["off-at-\(call)"] = { await off(at: call) }
+        cases["blocked-\(call)"] = { await blocked(at: call) }
     }
-}
+    for call in ["stop", "deactivate"] { cases["blocked-\(call)"] = { await blocked(at: call) } }
+    return cases
+}()

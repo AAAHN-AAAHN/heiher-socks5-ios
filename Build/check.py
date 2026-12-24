@@ -1,272 +1,233 @@
 #!/usr/bin/env python3
-"""Exact patch application, feature boundaries and packaged-resource checks."""
+"""Source identity, branch inheritance, native patches, declared checks and the packaged app."""
+from functools import cache
 import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
-import struct
+import shutil
+import signal
 import subprocess
 import sys
-import wave
+import time
 import zipfile
 
-if not __debug__:
-    raise SystemExit('Assertions must be enabled')
+from repository import FEATURES, MANIFEST, PARENTS, ROOT, document, git, lineage, require, stamp, tree
 
-ROOT = Path(__file__).resolve().parents[1]
-CONFIG = json.loads((ROOT / 'Build/features.json').read_text())
-FEATURES = set(CONFIG['features'])
-
-
-def git(repo, *args):
-    return subprocess.check_output(['git', '-C', str(repo), *args])
+CONFIG = json.loads((ROOT / FEATURES).read_bytes())
+UPSTREAM = json.loads((ROOT / 'Build/upstream.json').read_bytes())
+FRAMEWORK = ROOT / 'HevSocks5Server.xcframework'
+OUT = ROOT / 'artifacts' / CONFIG['name']
+CHECK_LIMIT = 1800  # Seconds one declared check may take.
 
 
-def baseline():
-    lock = json.loads((ROOT / 'Build/upstream.json').read_text())
-    manifest = json.loads((ROOT / 'Build/baseline-framework.json').read_text())
-    assert CONFIG['sources'] == lock['sources'] == manifest['sources']
-    assert CONFIG['upstream_app'] == lock['upstream_app'] == manifest['upstream_app']
-    prefix = 'HevSocks5Server.xcframework/'
-    names = git(ROOT, 'ls-tree', '-r', '--name-only', 'HEAD', prefix).decode().splitlines()
-    actual = {name[len(prefix):]: hashlib.sha256(git(ROOT, 'show', 'HEAD:' + name)).hexdigest() for name in names}
-    assert actual == manifest['files'], 'Committed framework differs from shared baseline'
-    if CONFIG['name'] == 'baseline':
-        assert not CONFIG['features'] and not CONFIG['patches']
-        for path in ('Socks5', 'Socks5.xcodeproj', 'LICENSE'):
-            assert git(ROOT, 'rev-parse', 'HEAD:' + path) == git(ROOT, 'rev-parse', lock['upstream_app'] + ':' + path)
-    else:
-        base = CONFIG['base_commit']
-        git(ROOT, 'merge-base', '--is-ancestor', base, 'HEAD')
-        for path in ('Build/upstream.json', 'Build/baseline-framework.json', 'HevSocks5Server.xcframework'):
-            assert git(ROOT, 'rev-parse', 'HEAD:' + path) == git(ROOT, 'rev-parse', base + ':' + path), path
-    subprocess.run([sys.executable, str(ROOT / 'Build/check_documentation.py')], check=True)
-    print('PASS: shared source pins, baseline framework, app identity and main ancestry')
+def source(folder, ref):
+    """Every tracked file of a commit is in the folder with its exact bytes and mode."""
+    for path, entry in tree(folder if (folder / '.git').exists() else ROOT, ref).items():
+        require(entry[0] == '160000' or stamp(folder / path) == entry, f'Changed source: {folder / path}')
 
 
-def patches():
-    for item in CONFIG['patches']:
-        yield item['repository'], ROOT / 'Patches' / item['file']
+def inheritance():
+    """Each inherited file is its owner's version unless this branch declares the change."""
+    branch, refs = lineage(ROOT)
+    trees = {name: tree(ROOT, ref) for name, ref in refs.items()}
+    above = {}
+    for name, parents in PARENTS.items():
+        above[name] = set(parents).union(*(above[parent] for parent in parents))
+
+    @cache
+    def origin(name, path):
+        """The branch that provides name's version of a path."""
+        found = {origin(parent, path) for parent in PARENTS[name]}
+        found -= set().union(*(above[owner] for owner in found))
+        versions = {trees[owner].get(path) for owner in found}
+        return min(found) if versions == {trees[name].get(path)} else name
+
+    own = [path for path in sorted(set().union(*trees.values()))
+           if not document(path) and path not in (MANIFEST, FEATURES) and origin(branch, path) == branch]
+    for path in own:
+        require(path.startswith(tuple(CONFIG['owns'])), 'Undeclared change of an inherited file: ' + path)
+    for prefix in CONFIG['owns']:
+        require(any(path.startswith(prefix) for path in own), 'Unused ownership: ' + prefix)
+    for parent in PARENTS[branch]:
+        if parent != 'upstream':
+            inherited = json.loads(git(ROOT, 'show', f'{refs[parent]}:{FEATURES}'))
+            for key in ('patches', 'checks', 'ui'):
+                remaining = iter(CONFIG[key])
+                require(all(entry in remaining for entry in inherited[key]),
+                        f'{key} of {parent} are missing or reordered')
+    print(f'PASS: {branch} inherits {", ".join(PARENTS[branch])} and declares {len(own)} own files')
 
 
-def tracked(repo, ref):
-    for record in git(repo, 'ls-tree', '-rz', ref).split(b'\0'):
-        if record:
-            meta, name = record.split(b'\t', 1)
-            yield (*meta.decode().split(), os.fsdecode(name))
-
-
-def clean_tracked(repo, sha):
-    assert git(repo, 'rev-parse', 'HEAD').decode().strip() == sha, 'Source HEAD changed: ' + str(repo)
-    git(repo, 'diff', '--cached', '--no-ext-diff', '--no-textconv',
-        '--ignore-submodules=none', '--exit-code', sha, '--')
-    # Compare raw files, not Git's configurable/possibly masked working-tree diff.
-    for mode, kind, blob, name in tracked(repo, sha):
-        if kind != 'blob':
-            continue  # Native submodule HEADs are checked through CONFIG['sources'].
-        path = repo / name
-        if path.is_symlink():
-            data, actual_mode = os.fsencode(os.readlink(path)), '120000'
-        else:
-            assert path.is_file(), 'Missing source input: ' + str(path)
-            data = path.read_bytes()
-            actual_mode = '100755' if path.stat().st_mode & 0o100 else '100644'
-        digest = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
-        assert (actual_mode, digest) == (mode, blob), 'Changed source input: ' + str(path)
-
-
-def clean_native(core, sources=None):
-    for relative, sha in (CONFIG['sources'] if sources is None else sources).items():
-        repo = core / relative
-        clean_tracked(repo, sha)
-        # Only known generated output roots are exempt, never ignored sources or Makefiles.
-        outputs = (b'bin/', b'build/', b'HevSocks5Server.xcframework/', b'HevTaskSystem.xcframework/')
-        assert all(not name or name.startswith(outputs) for name in
-                   git(repo, 'ls-files', '--others', '-z').split(b'\0')), 'Untracked native input: ' + relative
-
-
-def checkout(core):
-    # A fresh clone's recorded gitlinks may differ from the effective source pins.
-    # Validate every input before changing any HEAD; never discard local edits.
-    current = {relative: git(core / relative, 'rev-parse', 'HEAD').decode().strip()
-               for relative in CONFIG['sources']}
-    clean_native(core, current)
-    for relative, sha in CONFIG['sources'].items():
-        git(core / relative, 'checkout', '--detach', sha)
-    clean_native(core)
-    print('PASS: exact effective source pins selected from clean input')
-
-
-def archive(path, ref):
-    entries = list(tracked(ROOT, ref))
-    assert all(kind == 'blob' for _, kind, _, _ in entries), 'Unarchived source submodule'
-    expected = {name: (mode, blob) for mode, _, blob, name in entries}
-    directories = {str(parent) + '/' for name in expected for parent in Path(name).parents
-                   if str(parent) != '.'}
-    with zipfile.ZipFile(path) as source:
-        names = source.namelist()
-        assert len(names) == len(set(names)), 'Duplicate source archive entry'
-        assert {n for n in names if not n.endswith('/')} == set(expected), 'Source archive inventory differs'
-        assert all(n in directories and not source.read(n) for n in names if n.endswith('/')), 'Unexpected source archive directory'
-        for name, (mode, blob) in expected.items():
-            info = source.getinfo(name)
-            # Git ZIP stores ordinary non-executable files with DOS metadata.
-            permissions = info.external_attr >> 16
-            actual_mode = ('120000' if permissions & 0o170000 == 0o120000 else
-                           '100755' if permissions & 0o100 else '100644')
-            assert permissions & 0o170000 in (0, 0o100000, 0o120000), 'Invalid source archive type'
-            data = source.read(info)  # Also checks the entry's CRC.
-            digest = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
-            assert (actual_mode, digest) == (mode, blob), 'Source archive differs: ' + name
-    print('PASS: source archive inventory, Git modes and raw bytes')
-
-
-def apply_patch(repo, patch, reverse=False):
-    if CONFIG['name'] == 'integrated' and patch.name == 'hev-server-startup-stop.patch':
-        from server_patch import apply as apply_server_patch
-        apply_server_patch(repo, patch, reverse=reverse)
-        return
-    options = ['-R'] if reverse else ['--whitespace=error-all']
-    git(repo, 'apply', *options, '--check', str(patch))
-    git(repo, 'apply', *options, str(patch))
-
-
-def apply(core):
-    clean_native(core)
-    for relative, patch in patches():
-        apply_patch(core / relative, patch)
-        print(hashlib.sha256(patch.read_bytes()).hexdigest(), patch.name)
-
-
-def formatting(core, formatter):
-    for relative in CONFIG['sources']:
-        repo = core / relative
-        changed = git(repo, 'diff', '--name-only', '--', '*.c', '*.h').decode().splitlines()
-        added = git(repo, 'ls-files', '--others', '--exclude-standard', '--', '*.c', '*.h').decode().splitlines()
-        for name in sorted(set(changed + added)):
-            path = repo / name
-            formatted = subprocess.check_output([formatter, str(path)])
-            assert formatted == path.read_bytes(), f'Upstream formatting: {relative}/{name}'
-            print('FORMAT PASS:', relative, name)
-
-
-def reverse(core):
-    for relative, sha in CONFIG['sources'].items():
-        assert git(core / relative, 'rev-parse', 'HEAD').decode().strip() == sha, 'Native HEAD changed: ' + relative
-    for relative, patch in reversed(list(patches())):
-        apply_patch(core / relative, patch, reverse=True)
-    clean_native(core)
-    git(core, 'submodule', 'foreach', '--recursive',
-        'git diff --exit-code HEAD -- && git diff --cached --exit-code HEAD --')
-    print('PASS: reverse patches restore exact upstream source')
-
-
-def silence(path):
-    with wave.open(str(path), 'rb') as wav:
-        assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate(), wav.getnframes()) == (1, 2, 8000, 400)
-        assert wav.readframes(400) == bytes(800)
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == '26131825c935435301fb05d3549d815bc93b1e717d6228d890ee9578dd00025e'
+def current():
+    """The recorded parents are the heads that a complete clone of origin has now."""
+    branch, refs = lineage(ROOT)
+    for name in sorted(set(refs) - {branch, 'upstream'}):
+        head = git(ROOT, 'rev-parse', 'refs/remotes/origin/' + name).decode().strip()
+        require(head == refs[name], f'{branch} inherits {refs[name]} of {name}, not its head {head}')
+    print('PASS: every recorded parent is the current head')
 
 
 def composition():
-    actual = {p.name for p in (ROOT / 'Patches').glob('*.patch')}
-    assert actual == {p.name for _, p in patches()}, 'Undeclared or missing patch'
+    """The committed framework, declared patches and Xcode project agree with the files."""
+    baseline = json.loads((ROOT / 'Build/baseline-framework.json').read_bytes())
+    require(baseline['sources'] == UPSTREAM['sources'], 'The committed framework has other engine sources')
+    files = {str(path.relative_to(FRAMEWORK)): hashlib.sha256(path.read_bytes()).hexdigest()
+             for path in FRAMEWORK.rglob('*') if path.is_file()}
+    require(files == baseline['files'], 'The committed framework differs from its record')
+    patches = {path.name for path in (ROOT / 'Patches').glob('*')}
+    require(patches == {patch['file'] for patch in CONFIG['patches']}, 'Undeclared or missing patch')
+    for key in ('checks', 'ui'):
+        names = [entry['name'] for entry in CONFIG[key]]
+        require(len(names) == len(set(names)), 'Duplicate name in ' + key)
     project = (ROOT / 'Socks5.xcodeproj/project.pbxproj').read_text()
-    ids = re.findall(r'^\s*([A-F0-9]{24}) /\*.*?\*/ = \{', project, re.M)
-    assert len(ids) == len(set(ids)), 'Duplicate Xcode object'
+    objects = re.findall(r'^\s*([A-F0-9]{24}) /\*.*?\*/ = \{', project, re.M)
+    require(len(objects) == len(set(objects)), 'Duplicate Xcode object')
     for path in (ROOT / 'Socks5').rglob('*.swift'):
-        data = path.read_bytes()
-        assert data.isascii() and b'\t' not in data and b'\r' not in data, path
-        assert path.name + ' in Sources' in project, path
-        assert all(not line.endswith(b' ') for line in data.splitlines()), path
-    for name, feature in [('Statistics', 'statistics'), ('Settings', 'settings'), ('Server', 'server'), ('BackgroundKeepAlive', 'background')]:
-        assert (ROOT / 'Socks5' / name).exists() == (feature in FEATURES), name
-    if 'background' in FEATURES:
-        silence(ROOT / 'Socks5/BackgroundKeepAlive/Silence.wav')
-        view = (ROOT / 'Socks5/BackgroundKeepAlive/BackgroundKeepAliveView.swift').read_text()
-        source = (ROOT / 'Socks5/BackgroundKeepAlive/BackgroundKeepAlive.swift').read_text()
-        for event in ('interruptionNotification', 'routeChangeNotification',
-                      'mediaServicesWereLostNotification', 'mediaServicesWereResetNotification',
-                      'didBecomeInactiveNotification', 'resumptionRecommendationNotification',
-                      'didBecomeActiveNotification', 'silenceSecondaryAudioHintNotification',
-                      'spatialPlaybackCapabilitiesChangedNotification', 'renderingModeChangeNotification',
-                      'renderingCapabilitiesChangeNotification', 'outputMuteStateChangeNotification',
-                      'userIntentToUnmuteOutputNotification'):
-            assert event in source, event
-        service = (ROOT / 'Socks5/BackgroundKeepAlive/LoopAudioService.swift').read_text()
-        assert 'service.observeAudioNotifications(BackgroundKeepAlive.audioNotifications,' in service
-        assert 'normalize: { BackgroundKeepAlive.audioEventValue($0) })' in service
-        assert 'BackgroundKeepAlive.audioNotifications' not in view
-        assert 'var interval = 0.5' in service
-        assert service.count('DispatchSource.makeTimerSource(') == 1
-        assert service.count('DispatchSource.makeTimerSource(flags: recovery ? .strict : [], queue: control)') == 1
-        assert 'precondition(outstanding == 1)' in service
-        assert 'if next.stop != current.stop { releaseBarrier = true }' in service
-        assert 'Timer(timeInterval:' not in source + service
-        assert 'AVAudioPlayer' not in source and 'retryDelay' not in source
-        assert 'UserDefaults' not in source + service
-        assert 'private let audio: LoopAudioService' in source
-    if 'server' in FEATURES:
-        content = (ROOT / 'Socks5/ContentView.swift').read_text()
-        for field in ('workers', 'listenAddress', 'listenPort', 'udpListenAddress', 'udpListenPort',
-                      'bindIPv4Address', 'bindIPv6Address', 'bindInterface', 'authUsername', 'authPassword', 'listenIPv6Only'):
-            assert f'$configuration.{field}' in content, field
-    if 'icon' in FEATURES:
-        data = (ROOT / 'Socks5/Assets.xcassets/AppIcon.appiconset/AppIcon.png').read_bytes()
-        assert data[:8] == b'\x89PNG\r\n\x1a\n' and struct.unpack('>II', data[16:24]) == (1024, 1024)
-        assert data[25] in (2, 3) and b'tRNS' not in data
-    if CONFIG['name'] == 'integrated':
-        root = (ROOT / 'Socks5/AppRoot.swift').read_text()
-        assert re.findall(r'\.tag\(AppSettings.Tab\.(\w+)\)', root) == ['statistics', 'server', 'background', 'settings']
-        members = json.loads((ROOT / 'docs/feature-membership.json').read_text())
-        for name, expected in members['files'].items():
-            assert hashlib.sha256((ROOT / name).read_bytes()).hexdigest() == expected, name
-        subprocess.run([sys.executable, str(ROOT / 'Tests/Integration/intent_boundaries.py'), '--source-only'], check=True)
-    subprocess.run([sys.executable, str(ROOT / 'Build/check_ownership.py')], check=True)
-    print('PASS: declared patches, isolated modules, source format, wiring and assets')
+        text = path.read_bytes()
+        require(path.name + ' in Sources' in project, 'Not compiled: ' + path.name)
+        require(text.isascii() and not re.search(rb'[\t\r]| $', text, re.M), 'Swift source format: ' + path.name)
+    print('PASS: framework record, patches, checks and Xcode project')
 
 
-def package(app):
+def engine(core):
+    """The engine repositories are exactly the pinned commits, apart from build output."""
+    generated = ('bin/', 'build/', 'HevSocks5Server.xcframework/', 'HevTaskSystem.xcframework/')
+    for folder, sha in UPSTREAM['sources'].items():
+        repository = core / folder
+        require(git(repository, 'rev-parse', 'HEAD').decode().strip() == sha, f'{repository} is not at {sha}')
+        source(repository, sha)
+        for path in git(repository, 'ls-files', '--others', '-z').decode().split('\0'):
+            require(not path or path.startswith(generated), f'Unexpected engine file: {repository / path}')
+    print('PASS: engine sources are the pinned commits')
+
+
+def apply(core):
+    engine(core)
+    for patch in CONFIG['patches']:
+        git(core / patch['repository'], 'apply', '--whitespace=error-all', str(ROOT / 'Patches' / patch['file']))
+        print('Applied', patch['file'])
+
+
+def reverse(core):
+    for patch in reversed(CONFIG['patches']):
+        git(core / patch['repository'], 'apply', '-R', str(ROOT / 'Patches' / patch['file']))
+    engine(core)
+
+
+def formatting(core):
+    formatter = shutil.which('clang-format-18') or shutil.which('clang-format')
+    require(formatter is not None, 'Install clang-format 18')
+    version = subprocess.check_output([formatter, '--version'], text=True)
+    require(' version 18.' in version, 'clang-format 18 is required, found ' + version.strip())
+    for folder in UPSTREAM['sources']:
+        changed = git(core / folder, 'ls-files', '--modified', '--others', '--exclude-standard',
+                      '-z', '--', '*.c', '*.h').decode().split('\0')
+        for path in filter(None, sorted(set(changed))):
+            formatted = subprocess.check_output([formatter, path], cwd=core / folder)
+            require(formatted == (core / folder / path).read_bytes(), f'Upstream C format: {folder}/{path}')
+            print('Formatted', f'{folder}/{path}')
+
+
+def run(stage, mode=''):
+    """Run the declared checks of a stage, keep each complete log and report every failure."""
+    product = ROOT / '.build' / CONFIG['name']
+    values = {'mode': mode, 'core': ROOT / '.build/core', 'framework': product / FRAMEWORK.name,
+              'app': product / 'Socks5.xcarchive/Products/Applications/Socks5.app'}
+    failed = []
+    for check in CONFIG['checks']:
+        if check['stage'] != stage:
+            continue
+        name = check['name'] + ('-' + mode if mode else '')
+        out, log = OUT / name, OUT / (name + '.log')
+        shutil.rmtree(out, ignore_errors=True)
+        out.mkdir(parents=True)
+        command = [part.format(out=out, **values) for part in check['command']]
+        started = time.monotonic()
+        with log.open('wb') as stream:
+            process = subprocess.Popen(command, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT,
+                                       start_new_session=True)
+            try:
+                result = process.wait(CHECK_LIMIT)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                result = f'no result after {CHECK_LIMIT} s'
+        print(f'{"FAIL" if result else "PASS"} {name} ({time.monotonic() - started:.0f} s)', flush=True)
+        if result:
+            failed.append(name)
+            print('\n'.join(log.read_text(errors='replace').splitlines()[-150:]), f'\nEnd of {log}: {result}', flush=True)
+    require(not failed, f'{stage} checks: ' + ', '.join(failed))
+
+
+def includes(actual, wanted):
+    if isinstance(wanted, dict):
+        return isinstance(actual, dict) and all(includes(actual.get(key), value) for key, value in wanted.items())
+    return actual == wanted
+
+
+def output(*command):
+    return subprocess.check_output(list(map(str, command)), text=True)
+
+
+def package(archive):
+    """The archived app has the declared resources, permissions, version and target, and matching symbols."""
+    app = archive / 'Products/Applications/Socks5.app'
     info = plistlib.loads((app / 'Info.plist').read_bytes())
-    assert info['CFBundleShortVersionString'] == '3.0.0' and info['CFBundleVersion'] == '1', 'Unexpected package version'
-    if CONFIG['name'] != 'baseline':
-        assert info['UIApplicationSceneManifest']['UIApplicationSupportsMultipleScenes'] is False
-        assert info.get('NSLocalNetworkUsageDescription')
-    if 'background' in FEATURES:
-        assert set(info['UIBackgroundModes']) == {'location', 'audio'}
-        for key in ('NSLocationWhenInUseUsageDescription', 'NSLocationAlwaysAndWhenInUseUsageDescription'):
-            assert info.get(key)
-        silence(app / 'Silence.wav')
-    else:
-        assert not info.get('UIBackgroundModes')
-    if 'icon' in FEATURES:
-        assert info['CFBundleIcons']['CFBundlePrimaryIcon']['CFBundleIconName'] == 'AppIcon'
-        assert (app / 'Assets.car').exists()
-    print('PASS: final Info.plist and applicable feature-specific resources and permissions')
+    declared = ROOT / 'Socks5/Info.plist'
+    wanted = plistlib.loads(declared.read_bytes()) if declared.exists() else {}
+    for key in info:
+        require(key in wanted or not (key.endswith('UsageDescription') or key == 'UIBackgroundModes'),
+                'Undeclared permission: ' + key)
+    wanted.update(CFBundleIdentifier='hev.Socks5', CFBundleShortVersionString='3.0.0', CFBundleVersion='1',
+                  MinimumOSVersion='17.2')
+    for key, value in wanted.items():
+        require(includes(info.get(key), value), f'Packaged {key}: {info.get(key)!r}')
+    for path in (ROOT / 'Socks5').rglob('*'):
+        if path.is_file() and path.suffix not in ('.swift', '.plist') and '.xcassets' not in str(path):
+            require((app / path.name).read_bytes() == path.read_bytes(), 'Packaged resource differs: ' + path.name)
+    require(not [path for path in app.rglob('*') if path.suffix in ('.appex', '.framework', '.dylib')],
+            'Unexpected code in the app')
+    binary = app / 'Socks5'
+    build = output('xcrun', 'vtool', '-show-build', binary)
+    require(output('lipo', '-archs', binary).split() == ['arm64'] and 'platform IOS' in build
+            and 'minos 17.2' in build and re.search(r'sdk 27\.', build), 'Unexpected target:\n' + build)
+    require(subprocess.run(['codesign', '-d', binary], capture_output=True).returncode != 0, 'The app is signed')
+    symbols = archive / 'dSYMs/Socks5.app.dSYM/Contents/Resources/DWARF/Socks5'
+    identities = [output('xcrun', 'dwarfdump', '--uuid', path).split()[1] for path in (binary, symbols)]
+    require(identities[0] == identities[1], f'The app and its symbols differ: {identities}')
+    print('commit', output('git', '-C', ROOT, 'rev-parse', 'HEAD').strip())
+    for folder, sha in UPSTREAM['sources'].items():
+        print('engine', folder, sha)
+    for patch in CONFIG['patches']:
+        print('patch', patch['file'], hashlib.sha256((ROOT / 'Patches' / patch['file']).read_bytes()).hexdigest())
+    print('app', info['DTSDKName'], info['DTXcodeBuild'], 'UUID', identities[0])
+
+
+def ipa(path, app):
+    """The IPA contains exactly the files of the archived app, with their bytes and permissions."""
+    wanted = {'Payload/Socks5.app/' + str(file.relative_to(app)): (file.read_bytes(), file.stat().st_mode)
+              for file in app.rglob('*') if file.is_file()}
+    with zipfile.ZipFile(path) as payload:
+        entries = [entry for entry in payload.infolist() if not entry.is_dir()]
+        found = {entry.filename: (payload.read(entry), entry.external_attr >> 16) for entry in entries}
+    require(len(entries) == len(found) and found == wanted, 'The IPA differs from the archived app')
+    print(f'PASS: {len(found)} packaged files')
 
 
 if __name__ == '__main__':
-    command = sys.argv[1]
-    if command == 'worktree':
-        clean_tracked(ROOT, sys.argv[2])
-        print('PASS: fixed application HEAD, index, raw bytes and Git modes')
-    elif command == 'archive':
-        archive(Path(sys.argv[2]), sys.argv[3])
-    elif command == 'baseline':
-        baseline()
-    elif command == 'checkout':
-        checkout(Path(sys.argv[2]))
-    elif command == 'apply':
-        apply(Path(sys.argv[2]))
-    elif command == 'format':
-        formatting(Path(sys.argv[2]), sys.argv[3])
-    elif command == 'reverse':
-        reverse(Path(sys.argv[2]))
-    elif command == 'composition':
-        composition()
-    elif command == 'package':
-        package(Path(sys.argv[2]))
+    command, arguments = sys.argv[1], sys.argv[2:]
+    if command == 'name':
+        require(re.fullmatch('[a-z][a-z-]*', CONFIG['name']), 'Invalid composition name')
+        print(CONFIG['name'])
+    elif command == 'source':
+        source(Path(arguments[0]).resolve(), arguments[1])
+    elif command == 'run':
+        run(*arguments)
+    elif command in ('inheritance', 'current', 'composition'):
+        {'inheritance': inheritance, 'current': current, 'composition': composition}[command]()
     else:
-        raise SystemExit('Unknown audit command')
+        {'engine': engine, 'apply': apply, 'reverse': reverse, 'format': formatting,
+         'package': package, 'ipa': ipa}[command](*map(Path, arguments))

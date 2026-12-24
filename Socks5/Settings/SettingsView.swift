@@ -16,21 +16,75 @@ struct SettingsDocument: FileDocument {
     }
 }
 
+/// Why the saved settings cannot be edited yet. The roots show it above every locked input.
+@MainActor
+struct SettingsNotice: View {
+    @ObservedObject var settings: SettingsStore
+
+    var body: some View {
+        if let reason = settings.lockReason {
+            Text(reason)
+                .font(.footnote)
+                .padding()
+        }
+    }
+}
+
+/// The dialogs of the Settings tab. The root keeps them, because the alert can appear on every tab.
+struct SettingsDialogs {
+    var importing = false
+    var exporting = false
+    var preparingExport = false
+    var alert = false
+    /// The text of the alert, until the next one may open.
+    var message: String?
+    /// Why an export, a retry or the choice of a file failed. The store keeps a failed import.
+    var failure: String?
+
+    var isOpen: Bool { importing || exporting || preparingExport || message != nil }
+}
+
+extension View {
+    /// Shows on whichever tab is open why a file operation failed. A reason waits while a dialog or
+    /// the alert with another reason is open, and is kept until the user has closed its own alert.
+    @MainActor func settingsAlert(_ settings: SettingsStore, _ dialogs: Binding<SettingsDialogs>) -> some View {
+        let state = dialogs.wrappedValue
+        let next = state.isOpen ? nil : state.failure ?? settings.importFailure
+        // The alert is bound to a stored value. iOS 27 writes false twice when an alert closes, and the
+        // second time a Binding with code of its own would read, and restore, the dialogs of the open alert.
+        return alert("Settings", isPresented: dialogs.alert) {
+            Button("OK") {}
+        } message: { Text(state.message ?? "") }
+        .onChange(of: state.alert) { _, open in
+            guard !open, let seen = dialogs.wrappedValue.message else { return }
+            if dialogs.wrappedValue.failure == seen { dialogs.wrappedValue.failure = nil }
+            if settings.importFailure == seen { settings.clearImportFailure() }
+            Task { @MainActor in
+                // The second time must not close the next alert.
+                try? await Task.sleep(for: .seconds(1))
+                dialogs.wrappedValue.message = nil
+            }
+        }
+        .onChange(of: next, initial: true) { _, next in
+            guard let next else { return }
+            dialogs.wrappedValue.message = next
+            dialogs.wrappedValue.alert = true
+        }
+    }
+}
+
 @MainActor
 struct SettingsView: View {
     @ObservedObject var settings: SettingsStore
-    @State private var importing = false
-    @State private var exporting = false
-    @State private var preparingExport = false
+    @Binding var dialogs: SettingsDialogs
     @State private var document = SettingsDocument(data: Data())
-    @State private var message: String?
     @State private var fileRequest: UUID?
     @State private var exportRequest: UUID?
 
+    /// An older export or retry reports nothing any more.
     private func beginFileRequest() -> UUID {
         let request = UUID()
         fileRequest = request
-        message = nil
         return request
     }
 
@@ -41,9 +95,9 @@ struct SettingsView: View {
                     Button("Export JSON") {
                         let request = beginFileRequest()
                         let snapshot = settings.value
-                        preparingExport = true
+                        dialogs.preparingExport = true
                         Task { @MainActor in
-                            defer { preparingExport = false }
+                            defer { dialogs.preparingExport = false }
                             do {
                                 let data = try await Task.detached(priority: .utility) {
                                     try snapshot.encoded()
@@ -51,16 +105,16 @@ struct SettingsView: View {
                                 guard fileRequest == request else { return }
                                 document = SettingsDocument(data: data)
                                 exportRequest = request
-                                exporting = true
+                                dialogs.exporting = true
                             } catch {
-                                if fileRequest == request { message = error.localizedDescription }
+                                if fileRequest == request { dialogs.failure = error.localizedDescription }
                             }
                         }
                     }
-                    .disabled(preparingExport || settings.loadState == .loading)
+                    .disabled(dialogs.preparingExport || settings.loadState != .ready)
                     Button("Import JSON") {
                         _ = beginFileRequest()
-                        importing = true
+                        dialogs.importing = true
                     }
                 } header: {
                     Text("Configuration")
@@ -72,44 +126,48 @@ struct SettingsView: View {
                     Text("Enabled services resume when you open the app. iOS does not let the app relaunch itself after termination.")
                 }
                 .font(.footnote)
+                if settings.isImporting {
+                    Section { Text("Importing settings...") }
+                }
                 if let error = settings.errorMessage {
                     Section("Storage error") {
                         Text(error)
-                        Button("Retry Save") {
-                            let request = beginFileRequest()
-                            Task { @MainActor in
-                                do { try await settings.flush() }
-                                catch {
-                                    if fileRequest == request { message = error.localizedDescription }
+                        if settings.loadState == .ready {
+                            Button("Retry Save") {
+                                let request = beginFileRequest()
+                                Task { @MainActor in
+                                    do { try await settings.flush() }
+                                    catch {
+                                        if fileRequest == request { dialogs.failure = error.localizedDescription }
+                                    }
                                 }
                             }
+                        } else {
+                            Button("Retry Loading") { settings.retryLoad() }
+                                .disabled(settings.loadState == .loading)
                         }
                     }
-                } else if settings.loadState == .loading {
-                    Section { Text("Loading saved settings...") }
+                } else if let reason = settings.lockReason {
+                    Section { Text(reason) }
                 } else if settings.savePending {
                     Section { Text("Saving changes...") }
                 }
             }
             .navigationTitle("Settings")
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
-                let request = beginFileRequest()
-                Task { @MainActor in
-                    do { try await settings.importFile(result.get()) }
-                    catch is CancellationError { }
-                    catch {
-                        if fileRequest == request { message = error.localizedDescription }
-                    }
+            .fileImporter(isPresented: $dialogs.importing, allowedContentTypes: [.json]) { result in
+                switch result {
+                case .success(let file):
+                    // The reason for an older file must not cover this import.
+                    settings.clearImportFailure()
+                    Task { @MainActor in try? await settings.importFile(file) }
+                case .failure(let error): dialogs.failure = error.localizedDescription
                 }
             }
-            .fileExporter(isPresented: $exporting, document: document, contentType: .json,
+            .fileExporter(isPresented: $dialogs.exporting, document: document, contentType: .json,
                           defaultFilename: "Socks5-settings") { [request = exportRequest] result in
                 guard let request, fileRequest == request else { return }
-                if case .failure(let error) = result { message = error.localizedDescription }
+                if case .failure(let error) = result { dialogs.failure = error.localizedDescription }
             }
-            .alert("Settings", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-                Button("OK") { message = nil }
-            } message: { Text(message ?? "") }
         }
     }
 }

@@ -1,199 +1,257 @@
+/* The socket functions of the task system with scripted system calls: the
+ * observer of a task gets every transferred byte once, whatever follows. */
 #define _GNU_SOURCE
 #include <assert.h>
-#include <stdio.h>
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <sys/uio.h>
-#include <unistd.h>
 #include <hev-task.h>
 #include <hev-task-io.h>
 #include <hev-task-io-socket.h>
-static int script[8], pos, used, cancel, yields, callbacks, writes;
-static size_t accounted;
+#include <hev-task-system.h>
+
+static int script[4], position;
+
 static ssize_t
-result (void)
+next_result (int fd)
 {
-    assert (pos < used);
-    int n = script[pos++];
-    if (n < 0) {
-        errno = -n;
-        return -1;
-    }
-    return n;
+    int result = script[position++];
+
+    assert (fd == 99 && position <= 4);
+    if (result >= 0)
+        return result;
+    errno = -result;
+    return -1;
 }
-static ssize_t
-raw_recv (int fd, void *b, size_t n, int f)
+
+/* A batch is one empty datagram and then ones of seven bytes. */
+static int __attribute__ ((unused))
+next_batch (int fd, struct mmsghdr *msgv)
 {
-    (void)fd;
-    (void)b;
-    (void)n;
-    (void)f;
-    return result ();
+    int count = next_result (fd);
+
+    for (int i = 0; i < count; i++)
+        msgv[i].msg_len = i ? 7 : 0;
+    return count;
 }
-static ssize_t
-raw_send (int fd, const void *b, size_t n, int f)
-{
-    return raw_recv (fd, (void *)b, n, f);
-}
-static ssize_t
-raw_recvmsg (int fd, struct msghdr *m, int f)
-{
-    (void)m;
-    return raw_recv (fd, NULL, 0, f);
-}
-static ssize_t
-raw_sendmsg (int fd, const struct msghdr *m, int f)
-{
-    return raw_recvmsg (fd, (struct msghdr *)m, f);
-}
-static int
-raw_recvmmsg (int fd, struct mmsghdr *m, unsigned n, int f, struct timespec *t)
-{
-    (void)fd;
-    (void)n;
-    (void)f;
-    (void)t;
-    int r = result ();
-    for (int i = 0; i < r; i++)
-        m[i].msg_len = i ? 7 : 0;
-    return r;
-}
-static int
-raw_sendmmsg (int fd, struct mmsghdr *m, unsigned n, int f)
-{
-    return raw_recvmmsg (fd, m, n, f, NULL);
-}
-#define recv raw_recv
-#define send raw_send
-#define recvmsg raw_recvmsg
-#define sendmsg raw_sendmsg
-#define recvmmsg raw_recvmmsg
-#define sendmmsg raw_sendmmsg
+
+#define recv(fd, buf, len, flags) next_result (fd)
+#define send(fd, buf, len, flags) next_result (fd)
+#define recvfrom(fd, buf, len, flags, addr, addr_len) next_result (fd)
+#define sendto(fd, buf, len, flags, addr, addr_len) next_result (fd)
+#define recvmsg(fd, msg, flags) next_result (fd)
+#define sendmsg(fd, msg, flags) next_result (fd)
+#define recvmmsg(fd, msgv, n, flags, timeout) next_batch (fd, msgv)
+#define sendmmsg(fd, msgv, n, flags) next_batch (fd, msgv)
 #ifdef FORCE_FALLBACK
 #undef MSG_WAITFORONE
 #endif
 #include "lib/io/socket/hev-task-io-socket.c"
 #undef recv
 #undef send
+#undef recvfrom
+#undef sendto
 #undef recvmsg
 #undef sendmsg
 #undef recvmmsg
 #undef sendmmsg
-static int
-yield (HevTaskYieldType type, void *c)
+
+enum
 {
-    assert (type == HEV_TASK_WAITIO && c == &pos);
-    yields++;
+    RECV,
+    SEND,
+    RECVFROM,
+    SENDTO,
+    RECVMSG,
+    SENDMSG,
+    RECVMMSG,
+    SENDMMSG,
+};
+
+static struct sockaddr address = { .sa_family = AF_INET };
+static int cancel, waits, calls, cases, tasks_done;
+static size_t observed;
+
+static int
+yielder (HevTaskYieldType type, void *data)
+{
+    assert (type == HEV_TASK_WAITIO && data == script);
+    waits++;
     return cancel;
 }
+
 static void
-observe (int fd, const struct msghdr *m, size_t n, int writing, void *c)
+observer (int fd, const struct sockaddr *addr, socklen_t addr_len, size_t bytes,
+          int writing, void *data)
 {
-    assert (fd == 99 && c == &pos);
-    (void)m;
-    accounted += n;
-    callbacks++;
-    writes += writing;
-    errno = ERANGE;
+    int function = *(int *)data;
+
+    assert (fd == 99 && bytes && !!writing == function % 2);
+    if (function < RECVFROM)
+        assert (!addr && !addr_len);
+    else
+        assert (addr == &address && addr_len == sizeof (address));
+    observed += bytes;
+    calls++;
 }
+
+static int
+transfer (int function, int flags)
+{
+    socklen_t addr_len = sizeof (address);
+    struct iovec iov[4];
+    struct mmsghdr msgv[4];
+    char buf[40];
+
+    for (int i = 0; i < 4; i++) {
+        iov[i] = (struct iovec){ buf + 10 * i, 10 };
+        msgv[i] = (struct mmsghdr){ .msg_hdr = { .msg_name = &address,
+                                                 .msg_namelen = addr_len,
+                                                 .msg_iov = &iov[i],
+                                                 .msg_iovlen = 1 },
+                                    .msg_len = 999 };
+    }
+    switch (function) {
+    case RECV:
+        return hev_task_io_socket_recv (99, buf, 10, flags, yielder, script);
+    case SEND:
+        return hev_task_io_socket_send (99, buf, 10, flags, yielder, script);
+    case RECVFROM:
+        return hev_task_io_socket_recvfrom (99, buf, 10, flags, &address,
+                                            &addr_len, yielder, script);
+    case SENDTO:
+        return hev_task_io_socket_sendto (99, buf, 10, flags, &address,
+                                          addr_len, yielder, script);
+    case RECVMSG:
+        return hev_task_io_socket_recvmsg (99, &msgv[0].msg_hdr, flags, yielder,
+                                           script);
+    case SENDMSG:
+        return hev_task_io_socket_sendmsg (99, &msgv[0].msg_hdr, flags, yielder,
+                                           script);
+    case RECVMMSG:
+        return hev_task_io_socket_recvmmsg (99, msgv, 4, flags, yielder,
+                                            script);
+    default:
+        return hev_task_io_socket_sendmmsg (99, msgv, 4, flags, yielder,
+                                            script);
+    }
+}
+
 static void
-reset (int a, int b, int c, int d)
+check (int function, int flags, const int results[4], int stop, int result,
+       size_t bytes, int transfers)
 {
-    script[0] = a;
-    script[1] = b;
-    script[2] = c;
-    script[3] = d;
-    used = 4;
-    pos = 0;
-    cancel = 0;
-    yields = callbacks = writes = 0;
-    accounted = 0;
+    memcpy (script, results, sizeof (script));
+    position = waits = calls = 0;
+    observed = 0;
+    cancel = stop;
+    errno = 0;
+    assert (transfer (function, flags) == result);
+    assert (observed == bytes && calls == transfers);
+    cases++;
 }
+
+static void
+run_cases (void *data)
+{
+    const int again = -EAGAIN, failed = -EIO;
+    int function;
+
+    hev_task_io_set_observer (observer, &function);
+    for (function = RECV; function <= SENDMMSG; function++) {
+        const int peek = function % 2 ? 0 : MSG_PEEK;
+        const int batch = function >= RECVMMSG;
+
+        /* Nothing was transferred. */
+        check (function, 0, (int[4]){ failed }, 0, -1, 0, 0);
+        assert (errno == EIO);
+        check (function, MSG_DONTWAIT, (int[4]){ again }, 0, -1, 0, 0);
+        assert (errno == EAGAIN && !waits);
+        check (function, 0, (int[4]){ again }, 1, -2, 0, 0);
+        assert (waits == 1);
+        if (!batch) {
+            check (function, 0, (int[4]){ 0 }, 0, 0, 0, 0);
+            check (function, 0, (int[4]){ again, 6 }, 0, 6, 6, 1);
+            check (function, MSG_WAITALL, (int[4]){ 4, again, 6 }, 0, 10, 10,
+                   2);
+            /* What was transferred before a failure, end or cancellation. */
+            check (function, MSG_WAITALL, (int[4]){ 4, 3, failed }, 0, 7, 7, 2);
+            check (function, MSG_WAITALL, (int[4]){ 4, 0 }, 0, 4, 4, 1);
+            check (function, MSG_WAITALL, (int[4]){ 4, again }, 1, 4, 4, 1);
+            if (peek)
+                check (function, peek, (int[4]){ 3 }, 0, 3, 0, 0);
+            continue;
+        }
+#ifdef MSG_WAITFORONE
+        check (function, 0, (int[4]){ 3 }, 0, 3, 14, 2);
+        check (function, MSG_WAITALL, (int[4]){ 2, 2 }, 0, 4, 14, 2);
+        check (function, MSG_WAITALL, (int[4]){ 2, failed }, 0, 2, 7, 1);
+        check (function, MSG_WAITALL, (int[4]){ 2, again }, 1, 2, 7, 1);
+        if (peek)
+            check (function, peek, (int[4]){ 3 }, 0, 3, 0, 0);
+#else
+        check (function, 0, (int[4]){ 7 }, 0, 1, 7, 1);
+        check (function, MSG_WAITALL, (int[4]){ 0, 7, 5, 9 }, 0, 4, 21, 3);
+        check (function, MSG_WAITALL, (int[4]){ 0, 7, failed }, 0, 2, 7, 1);
+        check (function, MSG_WAITALL, (int[4]){ 0, 7, again }, 1, 2, 7, 1);
+        if (peek)
+            check (function, peek, (int[4]){ 7 }, 0, 1, 0, 0);
+#endif
+    }
+    hev_task_io_set_observer (NULL, NULL);
+    check (RECV, 0, (int[4]){ 6 }, 0, 6, 0, 0);
+    tasks_done++;
+}
+
+static void
+count_own (int fd, const struct sockaddr *addr, socklen_t addr_len,
+           size_t bytes, int writing, void *data)
+{
+    *(size_t *)data += bytes;
+}
+
+/* Tasks take turns, each has its own observer. */
+static void
+run_interleaved (void *data)
+{
+    int number = (int)(size_t)data;
+    size_t own = 0;
+
+    if (number)
+        hev_task_io_set_observer (count_own, &own);
+    for (int i = 0; i < 10; i++) {
+        position = 0;
+        script[0] = number + 1;
+        assert (transfer (RECV, 0) == number + 1);
+        hev_task_yield (HEV_TASK_YIELD);
+    }
+    assert (own == (number ? 10 * (size_t)(number + 1) : 0));
+    tasks_done++;
+}
+
 int
 main (void)
 {
-    unsigned cases = 0;
-    char b[32];
-    struct iovec iov = { b, 10 };
-    struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1 };
-    for (int wr = 0; wr < 2; wr++)
-        for (int vect = 0; vect < 2; vect++)
-            for (int stop = 0; stop < 2; stop++) {
-                reset (4, -EAGAIN, 3, 0);
-                cancel = stop;
-                ssize_t n = vect ? (wr ? hev_task_io_socket_sendmsg_observed (
-                                             99, &msg, MSG_WAITALL, yield, &pos,
-                                             observe, &pos) :
-                                         hev_task_io_socket_recvmsg_observed (
-                                             99, &msg, MSG_WAITALL, yield, &pos,
-                                             observe, &pos)) :
-                                   (wr ? hev_task_io_socket_send_observed (
-                                             99, b, 10, MSG_WAITALL, yield,
-                                             &pos, observe, &pos) :
-                                         hev_task_io_socket_recv_observed (
-                                             99, b, 10, MSG_WAITALL, yield,
-                                             &pos, observe, &pos));
-                assert (n == (stop ? 4 : 7) && accounted == (size_t)n &&
-                        yields == 1 && callbacks == (stop ? 1 : 2));
-                assert (writes == (wr ? callbacks : 0));
-                assert (errno == EAGAIN); /* Do not expose observer ERANGE. */
-                cases++;
-            }
-    reset (3, 0, 0, 0);
-    assert (hev_task_io_socket_recv_observed (99, b, 10, MSG_PEEK, yield, &pos,
-                                              observe, &pos) == 3);
-    assert (!callbacks);
-    cases++;
-    reset (-EAGAIN, 0, 0, 0);
-    assert (hev_task_io_socket_recv_observed (99, b, 10, MSG_DONTWAIT, yield,
-                                              &pos, observe, &pos) == -1);
-    assert (errno == EAGAIN && !callbacks && !yields);
-    cases++;
-    reset (35, 0, 0, 0);
-    assert (hev_task_io_socket_recv_observed (99, b, 10, MSG_TRUNC, yield, &pos,
-                                              observe, &pos) == 35);
-    assert (accounted == 10);
-    cases++;
-    reset (35, 0, 0, 0);
-    assert (hev_task_io_socket_recvmsg_observed (99, &msg, MSG_TRUNC, yield,
-                                                 &pos, observe, &pos) == 35);
-    assert (accounted == 10);
-    cases++;
-    for (int scenario = 0; scenario < 6; scenario++) {
-        int wr = scenario / 3, stop = scenario % 3;
-        struct mmsghdr mv[3] = { 0 };
-        for (int i = 0; i < 3; i++) {
-            mv[i].msg_hdr = msg;
-            mv[i].msg_len = 999;
-        }
-#ifndef MSG_WAITFORONE
-        reset (0, 7, stop ? -EAGAIN : -EIO, 0);
+    static const int one[4] = { 6 };
+
+    /* Threads without a task system may send with a yielder that never waits. */
+    check (SEND, 0, one, 0, 6, 0, 0);
+
+    assert (hev_task_system_init () == 0);
+    hev_task_run (hev_task_new (-1), run_cases, NULL);
+    hev_task_system_run ();
+    for (size_t i = 0; i < 3; i++)
+        hev_task_run (hev_task_new (-1), run_interleaved, (void *)i);
+    hev_task_system_run ();
+    hev_task_system_fini ();
+    assert (tasks_done == 4);
+    printf ("PASS socket observer: %d cases, %s\n", cases,
+#ifdef MSG_WAITFORONE
+            "native batches"
 #else
-        reset (2, stop ? -EAGAIN : -EIO, 0, 0);
+            "one message per call"
 #endif
-        /* A canceled wait after accepted messages returns the prefix count;
-         * only cancellation before any progress is observable as -2. */
-        if (stop == 2)
-            reset (-EAGAIN, 0, 0, 0);
-        cancel = stop;
-        int n = wr ? hev_task_io_socket_sendmmsg_observed (
-                         99, mv, 3, MSG_WAITALL, yield, &pos, observe, &pos) :
-                     hev_task_io_socket_recvmmsg_observed (
-                         99, mv, 3, MSG_WAITALL, yield, &pos, observe, &pos);
-        assert (n == (stop == 2 ? -2 : 2));
-        assert (accounted == (stop == 2 ? 0 : 7));
-        assert (callbacks == (stop == 2 ? 0 : 1));
-        assert (errno == (stop ? EAGAIN : EIO) && yields == !!stop);
-        cases++;
-    }
-    reset (4, -EIO, 0, 0);
-    assert (hev_task_io_socket_recv_observed (99, b, 10, MSG_WAITALL, yield,
-                                              &pos, NULL, NULL) == 4);
-    assert (!callbacks && errno == EIO);
-    cases++;
-    printf (
-        "PASS %u observed-helper groups: consuming bytes, partial/wait/cancel/error, errno, peeks, truncated copy, empty UDP, native/fallback prefixes\n",
-        cases);
+    );
     return 0;
 }

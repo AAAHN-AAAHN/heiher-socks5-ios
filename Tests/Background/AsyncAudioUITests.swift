@@ -1,99 +1,132 @@
 import XCTest
-import UIKit
 
-/// Uses the actual iOS27 audio APIs; Simulator success is not host/device certification.
+/// The audio switch on the actual audio APIs of an iOS Simulator. It does not show how a
+/// device, SideStore or LiveContainer behaves.
 final class AsyncAudioUITests: XCTestCase {
-    @MainActor func testAsyncSessionPlaybackAndOff() {
+    private let playing = "Playing silent WAV continuously"
+
+    /// Every test starts with audio and location Off, whatever an earlier one has stored.
+    @MainActor private func launch() -> XCUIApplication {
         continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
-        addTeardownBlock { @MainActor in
-            app.terminate()
-            XCUIDevice.shared.orientation = .portrait
+        addTeardownBlock { @MainActor in app.terminate() }
+        app.launch()
+        open("Background", app)
+        for name in ["Loop silent WAV", "Continuous location"] {
+            let setting = toggle(name, app)
+            XCTAssertTrue(waitUntil { setting.exists }, "\(name) is missing")
+            // A stored On may be applied a moment after the launch.
+            if waitUntil(2, { setting.value as? String == "1" }) { setting.tap() }
+            expectValue("0", of: setting)
         }
-        let audio = app.switches["Loop silent WAV"].switches.element(boundBy: 0)
-        let audioState = app.staticTexts["background.audioState"]
-        @MainActor func expectAudioState(_ value: String, timeout: TimeInterval = 5) {
-            XCTAssertTrue(audioState.waitForExistence(timeout: timeout))
-            if #available(iOS 27.0, *) {
-                let startedAt = ProcessInfo.processInfo.systemUptime
-                let reached = audioState.wait(for: \.label, toEqual: value, timeout: timeout)
-                let finishedAt = ProcessInfo.processInfo.systemUptime
-                if !reached {
-                    let details = """
-                        native_label_wait_result=false
-                        expected_label=\(value)
-                        timeout_seconds=\(timeout)
-                        started_system_uptime_seconds=\(startedAt)
-                        finished_system_uptime_seconds=\(finishedAt)
-                        post_wait_label_query=not_performed
-                        """
-                    let outcome = XCTAttachment(
-                        string: String(decoding: details.utf8.prefix(1024), as: UTF8.self))
-                    outcome.name = "async-audio-native-label-wait-failed"
-                    outcome.lifetime = .keepAlways
-                    add(outcome)
-                }
-                XCTAssertTrue(reached)
-            } else {
-                let expectation = XCTNSPredicateExpectation(
-                    predicate: NSPredicate(format: "label == %@", value), object: audioState)
-                XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed)
-            }
-        }
-        @MainActor func resetAudio() {
-            XCUIDevice.shared.orientation = .portrait
-            if app.state != .runningForeground { app.launch() }
-            XCTAssertTrue(app.tabBars.buttons["Background"].waitForExistence(timeout: 10))
-            app.tabBars.buttons["Background"].tap()
-            XCTAssertTrue(audio.waitForExistence(timeout: 5))
-            XCTAssertTrue(audio.isHittable)
-            if audio.value as? String == "1" { audio.tap() }
-            XCTAssertEqual(audio.value as? String, "0")
-            expectAudioState("Off")
-        }
-        addTeardownBlock { @MainActor in resetAudio() }
-        resetAudio()
+        expect("Off", app)
+        return app
+    }
+    /// Another version of the app may have other tabs, or none.
+    @MainActor private func open(_ name: String, _ app: XCUIApplication) {
+        let tab = app.tabBars.buttons[name]
+        if tab.waitForExistence(timeout: 10) { tab.tap() }
+    }
+    @MainActor private func toggle(_ name: String, _ app: XCUIApplication) -> XCUIElement {
+        app.switches[name].switches.element(boundBy: 0)
+    }
+    @MainActor private func expect(_ text: String, _ app: XCUIApplication, line: UInt = #line) {
+        let state = app.staticTexts["background.audioState"]
+        XCTAssertTrue(waitUntil { state.exists }, "The audio state is missing", line: line)
+        XCTAssertTrue(waitUntil { state.label == text }, "Audio shows \(state.label), not \(text)", line: line)
+    }
+    @MainActor private func expectValue(_ value: String, of setting: XCUIElement, line: UInt = #line) {
+        XCTAssertTrue(waitUntil { setting.value as? String == value }, "The switch does not show \(value)", line: line)
+    }
+
+    @MainActor func testSwitchStartsAndStopsPlayback() {
+        let app = launch(), audio = toggle("Loop silent WAV", app)
         for _ in 0..<3 {
             audio.tap()
-            XCTAssertEqual(audio.value as? String, "1")
-            expectAudioState("Playing silent WAV continuously", timeout: 10)
+            expectValue("1", of: audio)
+            expect(playing, app)
             audio.tap()
-            XCTAssertEqual(audio.value as? String, "0")
-            expectAudioState("Off")
+            expectValue("0", of: audio)
+            expect("Off", app)
         }
         audio.tap()
-        expectAudioState("Playing silent WAV continuously", timeout: 10)
-        // The old generic Off selector can match Location while audio is Playing.
-        XCTAssertTrue(app.staticTexts["Off"].firstMatch.exists)
-        XCTAssertNotEqual(audioState.label, "Off")
-        let playing = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        playing.name = "async-audio-playing"
-        playing.lifetime = .keepAlways
-        add(playing)
+        expect(playing, app)
+        XCTAssertEqual(toggle("Continuous location", app).value as? String, "0")
+        capture("background-audio-playing")
+        audio.tap()
+        expect("Off", app)
+    }
+
+    @MainActor func testLastOfManyChoicesHolds() {
+        let app = launch(), audio = toggle("Loop silent WAV", app)
+        for _ in 0..<5 { audio.tap() }
+        expectValue("1", of: audio)
+        expect(playing, app)
+        for _ in 0..<5 { audio.tap() }
+        expectValue("0", of: audio)
+        open("Server", app)
+        open("Background", app)
+        expect("Off", app)
+        XCTAssertEqual(audio.value as? String, "0")
+    }
+
+    @MainActor func testChoiceSurvivesRelaunch() {
+        let app = launch(), audio = toggle("Loop silent WAV", app)
+        audio.tap()
+        expect(playing, app)
+        capture("background-audio-before-relaunch")
         app.terminate()
         app.launch()
-        app.tabBars.buttons["Background"].tap()
-        // Integrated settings restore asynchronously after launch. Observe the
-        // existing playback predicate before asserting the restored switch value.
-        expectAudioState("Playing silent WAV continuously", timeout: 10)
+        open("Background", app)
+        expect(playing, app)
         XCTAssertEqual(audio.value as? String, "1")
         audio.tap()
-        XCTAssertEqual(audio.value as? String, "0")
-        // Rapid user intent changes must settle at the final explicit Off.
-        for _ in 0..<4 { audio.tap(); audio.tap() }
-        XCTAssertEqual(audio.value as? String, "0")
-        app.tabBars.buttons["Server"].tap()
-        app.tabBars.buttons["Background"].tap()
-        XCTAssertEqual(audio.value as? String, "0")
-        expectAudioState("Off")
-        let off = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        off.name = "async-audio-final-off"
-        off.lifetime = .keepAlways
-        add(off)
+        expect("Off", app)
+        capture("background-audio-off")
         app.terminate()
         app.launch()
-        app.tabBars.buttons["Background"].tap()
-        XCTAssertEqual(audio.value as? String, "0")
-        expectAudioState("Off")
+        open("Background", app)
+        expect("Off", app)
+        XCTAssertFalse(waitUntil(2) { audio.value as? String == "1" }, "A stored Off came back as On")
+    }
+
+    @MainActor func testPlaybackContinuesBehindTheHomeScreen() {
+        let app = launch(), audio = toggle("Loop silent WAV", app)
+        audio.tap()
+        expect(playing, app)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "The app did not stay in the background")
+        XCTAssertFalse(app.wait(for: .runningForeground, timeout: 5))
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        expect(playing, app)
+        XCTAssertEqual(audio.value as? String, "1")
+        audio.tap()
+        expect("Off", app)
+    }
+
+    @MainActor func testBestEffortIsNamedOnlyInsideAnotherApp() {
+        let app = launch(), audio = toggle("Loop silent WAV", app), limit = app.staticTexts["background.audioHost"]
+        XCTAssertFalse(limit.exists, "The app takes its own process for that of another app")
+        app.terminate()
+        app.launchEnvironment["LC_HOME_PATH"] = "/" // LiveContainer sets it for its guests.
+        app.launch()
+        open("Background", app)
+        XCTAssertTrue(waitUntil { limit.exists }, "The line about best effort is missing")
+        XCTAssertEqual(limit.label, "Running inside another app: playback is best effort.")
+        audio.tap()
+        expect(playing, app)
+        capture("background-audio-inside-another-app")
+        audio.tap()
+        expect("Off", app)
+    }
+
+    @MainActor func testLocationTextNamesIOSSettings() {
+        let app = launch()
+        let text = app.staticTexts["Allow location access in iOS Settings. Precise Location is not required."]
+        for _ in 0..<4 where !text.waitForExistence(timeout: 2) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(text.exists, "The text about iOS Settings is missing")
+        capture("background-location-text")
     }
 }

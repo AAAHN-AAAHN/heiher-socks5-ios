@@ -15,9 +15,7 @@ final class SocketIOWriter: @unchecked Sendable {
     func record(_ address: UnsafePointer<sockaddr>, length: socklen_t,
                 bytes: Int, sent: Bool) {
         guard bytes > 0 else { return }
-        hev_socks5_server_io_writer_record(handle, address, length,
-                                           sent ? numericCast(bytes) : 0,
-                                           sent ? 0 : numericCast(bytes))
+        hev_socks5_server_io_writer_record(handle, address, Int(length), sent ? bytes : 0, sent ? 0 : bytes)
     }
 
     deinit { hev_socks5_server_io_writer_free(handle) }

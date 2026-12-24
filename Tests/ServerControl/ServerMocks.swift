@@ -3,50 +3,42 @@ import Foundation
 // A blocking engine double with stop-before-start support; not a network simulation.
 enum EngineProbe {
     static let condition = NSCondition()
-    nonisolated(unsafe) static var stopped = false
-    nonisolated(unsafe) static var nextResult: Int32?
-    nonisolated(unsafe) static var starts = 0
-    nonisolated(unsafe) static var active = 0
-    nonisolated(unsafe) static var maximumActive = 0
-    nonisolated(unsafe) static var configurations: [String] = []
-    static func failNext(_ result: Int32) {
-        condition.lock(); defer { condition.unlock() }
-        nextResult = result
+    nonisolated(unsafe) private static var stopped = false
+    nonisolated(unsafe) private static var nextResult: Int32?
+    nonisolated(unsafe) private static var active = 0
+    nonisolated(unsafe) private static var maximumActive = 0
+    nonisolated(unsafe) private static var configurations: [String] = []
+
+    static var starts: Int { condition.withLock { configurations.count } }
+    static var overlapped: Bool { condition.withLock { maximumActive > 1 } }
+    static var lastConfiguration: String { condition.withLock { configurations.last ?? "" } }
+    /// The next invocation returns this result by itself, as after a bind failure.
+    static func failNext(_ result: Int32) { condition.withLock { nextResult = result } }
+
+    static func run(_ configuration: String) -> Int32 {
+        condition.withLock {
+            configurations.append(configuration)
+            active += 1
+            maximumActive = max(maximumActive, active)
+            defer { active -= 1 }
+            if let result = nextResult { nextResult = nil; return result }
+            while !stopped { condition.wait() }
+            stopped = false
+            return 0
+        }
     }
-    static func snapshot() -> (Int, Int, [String]) {
-        condition.lock(); defer { condition.unlock() }
-        return (starts, maximumActive, configurations)
+    static func quit() { condition.withLock { stopped = true; condition.broadcast() } }
+    static func prepare() {
+        condition.withLock {
+            precondition(active == 0, "Prepared while the previous invocation is active")
+            stopped = false
+        }
     }
-}
-func hev_socks5_server_main_from_str(_ value: String, _ count: UInt32) -> Int32 {
-    precondition(Int(count) == value.utf8.count)
-    EngineProbe.condition.lock()
-    EngineProbe.starts += 1
-    EngineProbe.active += 1
-    EngineProbe.maximumActive = max(EngineProbe.maximumActive, EngineProbe.active)
-    EngineProbe.configurations.append(value)
-    if let result = EngineProbe.nextResult {
-        EngineProbe.nextResult = nil
-        EngineProbe.active -= 1
-        EngineProbe.condition.unlock()
-        return result
-    }
-    while !EngineProbe.stopped { EngineProbe.condition.wait() }
-    EngineProbe.stopped = false
-    EngineProbe.active -= 1
-    EngineProbe.condition.unlock()
-    return 0
-}
-func hev_socks5_server_quit() {
-    EngineProbe.condition.lock()
-    EngineProbe.stopped = true
-    EngineProbe.condition.broadcast()
-    EngineProbe.condition.unlock()
 }
 
-func hev_socks5_server_prepare() {
-    EngineProbe.condition.lock()
-    precondition(EngineProbe.active == 0)
-    EngineProbe.stopped = false
-    EngineProbe.condition.unlock()
+func hev_socks5_server_main_from_str(_ value: String, _ count: UInt32) -> Int32 {
+    precondition(Int(count) == value.utf8.count)
+    return EngineProbe.run(value)
 }
+func hev_socks5_server_quit() { EngineProbe.quit() }
+func hev_socks5_server_prepare() { EngineProbe.prepare() }

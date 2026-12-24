@@ -1,37 +1,29 @@
 {
-  "build": {
-    "built_at_utc": "2026-11-12T14:41:19.348699+00:00",
-    "command": "bash build-apple.sh",
-    "framework_archive_sha256": "449468c63e3e9f71f527f54f937672d915d8e06abead4100cf40a2993d98a3a6",
-    "iphoneos_sdk": "27.1",
-    "maintenance_commit": "16dfd4c53ef800492ad3b3eb9efb2e2a35c0acce",
-    "patches": [],
-    "workflow_run": "43239408921",
-    "xcode": "Xcode 27.1\nBuild version 27A9275"
-  },
   "files": {
-    "Info.plist": "73b2ced9337330ca8a54f135016e0c54642280f13c05b5c65b5c6d7d010b8661",
-    "ios-arm64/Headers/hev-main.h": "5945613b7debba5217148aaa6db6eae589e1bd30b81564b10d9534bb323bf453",
+    "Info.plist": "5167b50a20a511c3c9368f4bdc1ae57967ffa46909be78fea7bfae2994a527e7",
+    "ios-arm64/Headers/hev-main.h": "65f14584bc68d16d5d0147acde16023328bbd443193afd41c916eba1e8508112",
     "ios-arm64/Headers/module.modulemap": "7c0cb52819fbd2b4be3d45e35fd8f81430225adb3d1f898ebc9ed820ac2b07ba",
-    "ios-arm64/libhev-socks5-server.a": "bc63c4f8b98e7079cb561a80b3b418c76004f68bd10fd5c246d1c9de5888f423",
-    "ios-arm64_x86_64-simulator/Headers/hev-main.h": "5945613b7debba5217148aaa6db6eae589e1bd30b81564b10d9534bb323bf453",
+    "ios-arm64/libhev-socks5-server.a": "f6b1f68b4292d56f79d0dad080e362ac5a04d1fe56bca4cf19be94226fa5703d",
+    "ios-arm64_x86_64-simulator/Headers/hev-main.h": "65f14584bc68d16d5d0147acde16023328bbd443193afd41c916eba1e8508112",
     "ios-arm64_x86_64-simulator/Headers/module.modulemap": "7c0cb52819fbd2b4be3d45e35fd8f81430225adb3d1f898ebc9ed820ac2b07ba",
-    "ios-arm64_x86_64-simulator/libhev-socks5-server.a": "2065a1b52ecfac189ea49ea36cca7973492a9721e53b08b62da306e69bdf2f32",
-    "macos-arm64_x86_64/Headers/hev-main.h": "5945613b7debba5217148aaa6db6eae589e1bd30b81564b10d9534bb323bf453",
+    "ios-arm64_x86_64-simulator/libhev-socks5-server.a": "16e135c7edf21ccb732c3129e14074c080fb4662f13259eae1efc40c0e9c1726",
+    "macos-arm64_x86_64/Headers/hev-main.h": "65f14584bc68d16d5d0147acde16023328bbd443193afd41c916eba1e8508112",
     "macos-arm64_x86_64/Headers/module.modulemap": "7c0cb52819fbd2b4be3d45e35fd8f81430225adb3d1f898ebc9ed820ac2b07ba",
-    "macos-arm64_x86_64/libhev-socks5-server.a": "989d0a28c5139cf424fc50db138dbfd3fe34ffcec3792865161325bc2b4c33f7",
-    "tvos-arm64/Headers/hev-main.h": "5945613b7debba5217148aaa6db6eae589e1bd30b81564b10d9534bb323bf453",
+    "macos-arm64_x86_64/libhev-socks5-server.a": "c0be3b31e38828ce178c8bb3afb5a67f428e988a8068d1fe9ac403faeaa8d6b2",
+    "tvos-arm64/Headers/hev-main.h": "65f14584bc68d16d5d0147acde16023328bbd443193afd41c916eba1e8508112",
     "tvos-arm64/Headers/module.modulemap": "7c0cb52819fbd2b4be3d45e35fd8f81430225adb3d1f898ebc9ed820ac2b07ba",
-    "tvos-arm64/libhev-socks5-server.a": "b1c8956b4051ad42ace4c02f716a5c4208b39e5b4509510bc0d711e4cf6d3f83",
-    "tvos-arm64_x86_64-simulator/Headers/hev-main.h": "5945613b7debba5217148aaa6db6eae589e1bd30b81564b10d9534bb323bf453",
+    "tvos-arm64/libhev-socks5-server.a": "26513eb21312ca628cdcfc4a75a8e06f5b0039b580835ec133305e5e53861598",
+    "tvos-arm64_x86_64-simulator/Headers/hev-main.h": "65f14584bc68d16d5d0147acde16023328bbd443193afd41c916eba1e8508112",
     "tvos-arm64_x86_64-simulator/Headers/module.modulemap": "7c0cb52819fbd2b4be3d45e35fd8f81430225adb3d1f898ebc9ed820ac2b07ba",
-    "tvos-arm64_x86_64-simulator/libhev-socks5-server.a": "669816ee87d567a3474fd2c171dfb233548a9393a37f9cd6f31d6812cf820226"
+    "tvos-arm64_x86_64-simulator/libhev-socks5-server.a": "104f20c4a4741d5651dbb56470688458692cbfed9bf5dbd791f2002fc485e797"
   },
+  "sdk": "iphoneos27.1",
+  "source": "20577a686c42b4179b35017061e4c277daf6fa1a",
   "sources": {
-    ".": "d23aaad702eb532ddb7c03be4598ed6f79cb79c1",
-    "src/core": "b43fa857fb39c854da01d13bc55eded66b4f4a3b",
-    "third-part/hev-task-system": "ded55c412b3951bc7decb5cb3b9135701e762998",
+    ".": "00e195e2ea9982e97e2450a7558237a1403460e9",
+    "src/core": "2c9c87f9e821f087a8acd5b8bfde2cf5dca7defe",
+    "third-part/hev-task-system": "8c47bfcc579e79a44117949bff2d46242093fa24",
     "third-part/yaml": "0c82efd10dc67b9e7f159d2c7f5d1dc3c1b5bc11"
   },
-  "upstream_app": "180012e8b9dbaa2002a68ebd2c75bccebcfb789c"
+  "xcode": "27A9275"
 }

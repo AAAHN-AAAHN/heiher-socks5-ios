@@ -1,23 +1,46 @@
-import argparse,json,time
+#!/usr/bin/env python3
+"""Restart the real server: the values and the order of the addresses begin again with each run.
+
+The order is that of the first byte. It is reversed in every second run, and one client connects
+before all others but sends its first byte last.
+"""
+import argparse
 from pathlib import Path
-from integration import Host
-p=argparse.ArgumentParser();p.add_argument('--host',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args()
-h=Host(a.host.resolve(),a.output,4,False);records=[]
-def generation():
- h.p.stdin.write('generation\n');h.p.stdin.flush();line=h.p.stdout.readline().split();assert line[0]=='GENERATION';return int(line[1])
-try:
- for cycle in range(3):
-  c=h.control('127.0.0.2');h.check('handshake before restart '+str(cycle));c.close();time.sleep(.05)
-  before=h.snapshot();old_generation=generation();assert all(before[1])
-  h.p.stdin.write('restart\n');h.p.stdin.flush();line=h.p.stdout.readline().split();assert line[0]=='STATS';assert list(map(int,line[1:]))==[0,0]
-  after=h.snapshot();assert after==({'Unattributed':[0,0]},[0,0]);assert generation()==old_generation+1
-  h.rows={};h.totals=[0,0]
-  records.append(dict(cycle=cycle,before=before,after=after,generation=old_generation+1))
-  for _ in range(100):
-   try:h.control('127.0.0.1').close();break
-   except ConnectionRefusedError:time.sleep(.01)
-  else:raise AssertionError('restart failed')
-  h.check('fresh handshake after restart '+str(cycle))
- a.output.mkdir(parents=True,exist_ok=True);(a.output/'restart.json').write_text(json.dumps(records,indent=2))
-finally:h.close()
-print('PASS: 3 actual native Stop/Start cycles reset totals and peer rows, advance generation once, and count fresh socket traffic')
+
+from integration import Host, same
+
+CLIENTS = ('127.0.0.2', '127.0.0.3', '127.0.0.4', '::1')
+
+
+def main(binary, out, cycles):
+    host = Host(binary, out)
+    try:
+        # The first connection fills the class tables of the engine without a lock, so it must be alone.
+        host.control(CLIENTS[0]).close()
+        same(host.command('restart'), ['READY'], 'restart after the first connection')
+        host.reset()
+        generation = int(host.command('generation')[1])
+        for cycle in range(cycles):
+            same(host.snapshot(), ({}, [0, 0]), f'cycle {cycle} before the first byte')
+            order = CLIENTS[::-1] if cycle % 2 else CLIENTS
+            with host.open(order[-1]) as last:
+                for source in order[:-1]:
+                    host.control(source).close()
+                host.negotiate(last, order[-1])
+                host.check(f'cycle {cycle}')
+                same(tuple(host.snapshot()[0]), order, f'order in cycle {cycle}')
+            same(host.command('restart'), ['READY'], f'restart after cycle {cycle}')
+            host.reset()
+            same(host.command('generation'), ['GENERATION', str(generation + cycle + 1)], 'number of the run')
+    finally:
+        host.close()
+    print(f'PASS restart: {cycles} runs with 4 workers')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--host', type=Path, required=True)
+    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--cycles', type=int, default=200)
+    options = parser.parse_args()
+    main(options.host.resolve(), options.out, options.cycles)

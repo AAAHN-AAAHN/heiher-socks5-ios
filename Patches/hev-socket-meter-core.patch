@@ -1,1075 +1,817 @@
 diff --git a/include/hev-socks5.h b/include/hev-socks5.h
-index 3e9d6486d0cf9d9e3ee2063f87d93b78f0337f2d..da8d1e61ba60d3334647c349418549894e705288 100644
+index e721b82..1588165 100644
 --- a/include/hev-socks5.h
 +++ b/include/hev-socks5.h
-@@ -47,6 +47,9 @@ struct _HevSocks5
-     HevObject base;
- 
-     int fd;
-+    void *io_peer;
-+    void *io_destination;
-+    void *io_udp_peer;
-     int timeout;
-     unsigned int type : 2;
+@@ -53,6 +53,11 @@ struct _HevSocks5
      unsigned int udp_associated : 1;
+     HevSocks5AddrFamily addr_family;
+     struct sockaddr_in6 udp_peer;
++
++    /* Traffic counters: those of the worker, and among them the ones for the
++     * peer of fd and for the peer of the other connected socket. */
++    struct _WmWorker *io_worker;
++    struct _WmPeer *io_peers[2];
+ };
+ 
+ struct _HevSocks5Class
+diff --git a/include/worker_meter.h b/include/worker_meter.h
+new file mode 100644
+index 0000000..fa81472
+--- /dev/null
++++ b/include/worker_meter.h
+@@ -0,0 +1,56 @@
++/*
++ ============================================================================
++ Name        : worker_meter.h
++ Description : Bytes per worker and peer address
++ ============================================================================
++ */
++
++#ifndef __WORKER_METER_H__
++#define __WORKER_METER_H__
++
++#include <stddef.h>
++#include <stdint.h>
++#include <hev-sys.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef struct _WmWorker WmWorker;
++typedef struct _WmPeer WmPeer;
++
++/* One address. @order ranks the addresses by their first byte in the session.
++ * The unattributed bytes have a zero @id and a zero @order. */
++typedef void (*WmVisit) (uint64_t id, uint64_t order, const char *address,
++                         uint64_t in, uint64_t out, void *context);
++
++/* A session is one server run. The bytes of the last session stay readable
++ * until wm_begin_session, which the server calls while none of its workers
++ * runs. */
++uint32_t wm_generation (void);
++void wm_begin_session (void);
++
++/* Each worker has a single writer at a time. */
++WmWorker *wm_worker_new (void);
++void wm_worker_release (WmWorker *self);
++
++/* The counter of an address, valid until the worker is released. An address
++ * that is unknown, unspecified or out of memory shares the unattributed one.
++ * Returns NULL only while a session begins, which no server worker can meet. */
++WmPeer *wm_peer (WmWorker *self, const struct sockaddr *addr, socklen_t len);
++
++/* @in: accepted by the OS towards the peer, @out: consumed from the peer. */
++void wm_add (WmPeer *self, size_t in, size_t out);
++
++/* Merges all workers without stopping them and returns the number of rows. An
++ * address that appears meanwhile is left out, otherwise an earlier one could be
++ * missing. Returns SIZE_MAX if a counter was being written or a session began:
++ * every visited row of the attempt is invalid, @in and @out are unchanged. */
++size_t wm_try_snapshot (WmVisit visit, void *context, uint64_t *in,
++                        uint64_t *out);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* __WORKER_METER_H__ */
 diff --git a/src/hev-socks5-meter.c b/src/hev-socks5-meter.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..6cb94b53b8a3adc19564d0d13a19a18fed25b66a
+index 0000000..cc5f9d0
 --- /dev/null
 +++ b/src/hev-socks5-meter.c
-@@ -0,0 +1,183 @@
-+/* Server-session/socket metric. Workers own writes; readers only sample. */
-+#include <errno.h>
-+#include <pthread.h>
-+#include "hev-socks5.h"
-+#include "hev-socks5-meter.h"
-+#include "worker_meter.h"
+@@ -0,0 +1,66 @@
++/*
++ ============================================================================
++ Name        : hev-socks5-meter.c
++ Description : Socks5 socket bytes per peer address
++ ============================================================================
++ */
 +
-+static pthread_key_t meter_key;
-+/* The single engine initializes this before creating any worker threads. */
-+static int meter_key_ready;
-+static void
-+meter_release (void *p)
-+{
-+    wm_worker_release (p);
-+}
-+
-+int
-+hev_meter_prepare (void)
-+{
-+    /* The single-engine caller can reject exhaustion through its init result.
-+     * Preparing, bind failure, and a pre-start Stop must retain the old data. */
-+    if (!wm_session_available ())
-+        return -1;
-+    if (meter_key_ready)
-+        return 0;
-+    if (pthread_key_create (&meter_key, meter_release))
-+        return -1;
-+    meter_key_ready = 1;
-+    return 0;
-+}
-+
-+int
-+hev_meter_begin_session (void)
-+{
-+    return wm_begin_session ();
-+}
-+
-+uint32_t
-+hev_meter_generation (void)
-+{
-+    return wm_generation ();
-+}
-+
-+int
-+hev_meter_worker_enter (void)
-+{
-+    WmWorker *worker = pthread_getspecific (meter_key);
-+    if (worker)
-+        return 0;
-+    worker = wm_worker_new ();
-+    if (!worker)
-+        return -1;
-+    if (pthread_setspecific (meter_key, worker)) {
-+        wm_worker_release (worker);
-+        return -1;
-+    }
-+    return 0;
-+}
-+
-+void
-+hev_meter_worker_leave (void)
-+{
-+    WmWorker *worker = pthread_getspecific (meter_key);
-+    /* If clearing fails, keep ownership until the thread-key destructor. */
-+    if (!pthread_setspecific (meter_key, NULL))
-+        wm_worker_release (worker);
-+}
-+
-+void *
-+hev_meter_peer (const struct sockaddr *address, socklen_t length)
-+{
-+    int error = errno;
-+    void *peer = wm_peer (pthread_getspecific (meter_key), address, length);
-+    errno = error;
-+    return peer;
-+}
-+
-+void *
-+hev_meter_fd (int fd)
-+{
-+    struct sockaddr_storage address = { 0 };
-+    socklen_t length = sizeof (address);
-+    int error = errno;
-+    void *peer = getpeername (fd, (struct sockaddr *)&address, &length) < 0 ?
-+                     NULL :
-+                     hev_meter_peer ((struct sockaddr *)&address, length);
-+    errno = error;
-+    return peer;
-+}
-+
-+void
-+hev_meter_add (void *peer, size_t in, size_t out)
-+{
-+    if (!peer)
-+        peer = wm_unknown (pthread_getspecific (meter_key));
-+    wm_add (peer, in, out);
-+}
-+
-+void
-+hev_meter_totals (uint64_t *in, uint64_t *out)
-+{
-+    wm_snapshot (NULL, NULL, in, out);
-+}
-+
-+size_t
-+hev_meter_rows (HevMeterRow callback, void *context)
-+{
-+    return wm_snapshot (callback, context, NULL, NULL);
-+}
-+
-+void
-+hev_meter_stream (const size_t bytes[4], void *context)
-+{
-+    void **endpoints = context;
-+    hev_meter_add (endpoints[0], bytes[1], bytes[0]);
-+    hev_meter_add (endpoints[1], bytes[3], bytes[2]);
-+}
-+
-+static void
-+socket_observer (int fd, const struct msghdr *msg, size_t bytes, int writing,
-+                 void *context)
-+{
-+    HevSocks5 *self = context;
-+    void *peer = self->io_peer;
-+    if (fd != self->fd && self->type == HEV_SOCKS5_TYPE_UDP_IN_UDP)
-+        peer = self->io_udp_peer;
-+    if (msg && msg->msg_name)
-+        peer = hev_meter_peer (msg->msg_name, msg->msg_namelen);
-+    /* Connected UDP relay writes may target a different IP from the control
-+     * stream. Receives provide the actual message sender before filtering. */
-+    hev_meter_add (peer, writing ? bytes : 0, writing ? 0 : bytes);
-+}
-+
-+/* Preserve the parent's timeout, short I/O, cancellation and errno behaviour. */
-+ssize_t
-+hev_meter_recv (int fd, void *buf, size_t len, int flags,
-+                HevTaskIOYielder yielder, void *self)
-+{
-+    return hev_task_io_socket_recv_observed (fd, buf, len, flags, yielder, self,
-+                                             socket_observer, self);
-+}
-+ssize_t
-+hev_meter_send (int fd, const void *buf, size_t len, int flags,
-+                HevTaskIOYielder yielder, void *self)
-+{
-+    return hev_task_io_socket_send_observed (fd, buf, len, flags, yielder, self,
-+                                             socket_observer, self);
-+}
-+ssize_t
-+hev_meter_recvmsg (int fd, struct msghdr *msg, int flags,
-+                   HevTaskIOYielder yielder, void *self)
-+{
-+    return hev_task_io_socket_recvmsg_observed (fd, msg, flags, yielder, self,
-+                                                socket_observer, self);
-+}
-+ssize_t
-+hev_meter_sendmsg (int fd, const struct msghdr *msg, int flags,
-+                   HevTaskIOYielder yielder, void *self)
-+{
-+    return hev_task_io_socket_sendmsg_observed (fd, msg, flags, yielder, self,
-+                                                socket_observer, self);
-+}
-+int
-+hev_meter_recvmmsg (int fd, void *messages, unsigned int count, int flags,
-+                    HevTaskIOYielder yielder, void *self)
-+{
-+    return hev_task_io_socket_recvmmsg_observed (
-+        fd, messages, count, flags, yielder, self, socket_observer, self);
-+}
-+int
-+hev_meter_sendmmsg (int fd, void *messages, unsigned int count, int flags,
-+                    HevTaskIOYielder yielder, void *self)
-+{
-+    return hev_task_io_socket_sendmmsg_observed (
-+        fd, messages, count, flags, yielder, self, socket_observer, self);
-+}
-+
-+size_t
-+hev_meter_try_snapshot (WmVisit callback, void *context, uint64_t *in,
-+                        uint64_t *out)
-+{
-+    return wm_try_snapshot (callback, context, in, out);
-+}
-diff --git a/src/hev-socks5-meter.h b/src/hev-socks5-meter.h
-new file mode 100644
-index 0000000000000000000000000000000000000000..5c52d6bff1fb627ea8cb2a5d414ad7569c552336
---- /dev/null
-+++ b/src/hev-socks5-meter.h
-@@ -0,0 +1,41 @@
-+/* Program/socket boundary accounting; not IP packet or interface counters. */
-+#ifndef HEV_SOCKS5_METER_H
-+#define HEV_SOCKS5_METER_H
-+#include <stdint.h>
-+#include <stddef.h>
-+#include <sys/socket.h>
 +#include <hev-task.h>
 +#include <hev-task-io.h>
 +#include <hev-task-io-socket.h>
 +
-+/* Rows are remote endpoints: In = OS accepted bytes TO peer;
-+ * Out = bytes consumed FROM peer. Callback addresses are borrowed for the call. */
-+typedef void (*HevMeterRow) (uint64_t id, const char *address, uint64_t in,
-+                             uint64_t out, void *context);
-+int hev_meter_prepare (void);
-+int hev_meter_begin_session (void);
-+uint32_t hev_meter_generation (void);
-+int hev_meter_worker_enter (void);
-+void hev_meter_worker_leave (void);
-+void *hev_meter_peer (const struct sockaddr *address, socklen_t length);
-+void *hev_meter_fd (int fd);
-+void hev_meter_add (void *peer, size_t in, size_t out);
-+void hev_meter_totals (uint64_t *in, uint64_t *out);
-+size_t hev_meter_rows (HevMeterRow callback, void *context);
-+void hev_meter_stream (const size_t bytes[4], void *context);
++#include "worker_meter.h"
 +
-+ssize_t hev_meter_recv (int fd, void *buf, size_t len, int flags,
-+                        HevTaskIOYielder yielder, void *self);
-+ssize_t hev_meter_send (int fd, const void *buf, size_t len, int flags,
-+                        HevTaskIOYielder yielder, void *self);
-+ssize_t hev_meter_recvmsg (int fd, struct msghdr *msg, int flags,
-+                           HevTaskIOYielder yielder, void *self);
-+ssize_t hev_meter_sendmsg (int fd, const struct msghdr *msg, int flags,
-+                           HevTaskIOYielder yielder, void *self);
-+int hev_meter_recvmmsg (int fd, void *messages, unsigned int count, int flags,
-+                        HevTaskIOYielder yielder, void *self);
-+int hev_meter_sendmmsg (int fd, void *messages, unsigned int count, int flags,
-+                        HevTaskIOYielder yielder, void *self);
-+size_t hev_meter_try_snapshot (HevMeterRow callback, void *context,
-+                               uint64_t *in, uint64_t *out);
++#include "hev-socks5-meter.h"
++
++static WmPeer *
++meter_connected_peer (HevSocks5 *self, int fd)
++{
++    struct sockaddr_storage addr;
++    socklen_t len = sizeof (addr);
++
++    if (hev_task_io_socket_getpeername (fd, (struct sockaddr *)&addr, &len) < 0)
++        return NULL;
++
++    return wm_peer (self->io_worker, (struct sockaddr *)&addr, len);
++}
++
++static void
++meter_observer (int fd, const struct sockaddr *addr, socklen_t addr_len,
++                size_t bytes, int writing, void *data)
++{
++    HevSocks5 *self = data;
++    WmPeer *peer;
++
++    if (addr) {
++        peer = wm_peer (self->io_worker, addr, addr_len);
++    } else if (fd == self->fd) {
++        peer = self->io_peers[0];
++    } else {
++        if (!self->io_peers[1])
++            self->io_peers[1] = meter_connected_peer (self, fd);
++        peer = self->io_peers[1];
++    }
++
++    if (!peer)
++        peer = wm_peer (self->io_worker, NULL, 0);
++
++    wm_add (peer, writing ? bytes : 0, writing ? 0 : bytes);
++}
++
++void
++hev_socks5_meter_run (HevSocks5 *self)
++{
++    hev_task_io_set_observer (meter_observer, self);
++}
++
++void
++hev_socks5_meter_connected (HevSocks5 *self, int fd,
++                            const struct sockaddr *addr, socklen_t addr_len)
++{
++    /* The OS turns an unspecified address into a real one. It forgets the peer
++     * when the connection was reset already. */
++    self->io_peers[1] = meter_connected_peer (self, fd);
++    if (!self->io_peers[1])
++        self->io_peers[1] = wm_peer (self->io_worker, addr, addr_len);
++}
+diff --git a/src/hev-socks5-meter.h b/src/hev-socks5-meter.h
+new file mode 100644
+index 0000000..c1c732e
+--- /dev/null
++++ b/src/hev-socks5-meter.h
+@@ -0,0 +1,30 @@
++/*
++ ============================================================================
++ Name        : hev-socks5-meter.h
++ Description : Socks5 socket bytes per peer address
++ ============================================================================
++ */
++
++#ifndef __HEV_SOCKS5_METER_H__
++#define __HEV_SOCKS5_METER_H__
++
++#include "hev-socks5.h"
++
++#ifdef __cplusplus
++extern "C" {
 +#endif
++
++/* Count what the current task transfers through the sockets of the session. The
++ * bytes belong to the address of each message, or else to the connected peer. */
++void hev_socks5_meter_run (HevSocks5 *self);
++
++/* The other socket of the session is connected to the requested @addr. */
++void hev_socks5_meter_connected (HevSocks5 *self, int fd,
++                                 const struct sockaddr *addr,
++                                 socklen_t addr_len);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* __HEV_SOCKS5_METER_H__ */
 diff --git a/src/hev-socks5-server.c b/src/hev-socks5-server.c
-index 6dd2c7edf9a7231a45465d1bd47ac11f91458fea..2175d26d8e3b75ceca79beae49b6f2e95237ae7b 100644
+index 0e6dcbd..1f89d28 100644
 --- a/src/hev-socks5-server.c
 +++ b/src/hev-socks5-server.c
-@@ -20,6 +20,7 @@
- #include "hev-socks5-logger-priv.h"
+@@ -16,6 +16,7 @@
+ #include <hev-task-io-socket.h>
+ #include <hev-memory-allocator.h>
  
- #include "hev-socks5-server.h"
 +#include "hev-socks5-meter.h"
- 
- #define task_io_yielder hev_socks5_task_io_yielder
- 
-@@ -64,8 +65,8 @@ hev_socks5_server_read_auth_method (HevSocks5Server *self)
- 
-     LOG_D ("%p socks5 server read auth method", self);
- 
--    res = hev_task_io_socket_recv (HEV_SOCKS5 (self)->fd, &auth, 2, MSG_WAITALL,
--                                   task_io_yielder, self);
-+    res = hev_meter_recv (HEV_SOCKS5 (self)->fd, &auth, 2, MSG_WAITALL,
-+                          task_io_yielder, self);
-     if (res != 2) {
-         LOG_I ("%p socks5 server read auth method", self);
-         return -1;
-@@ -76,9 +77,8 @@ hev_socks5_server_read_auth_method (HevSocks5Server *self)
-         return -1;
-     }
- 
--    res = hev_task_io_socket_recv (HEV_SOCKS5 (self)->fd, &auth.methods,
--                                   auth.method_len, MSG_WAITALL,
--                                   task_io_yielder, self);
-+    res = hev_meter_recv (HEV_SOCKS5 (self)->fd, &auth.methods, auth.method_len,
-+                          MSG_WAITALL, task_io_yielder, self);
-     if (res != auth.method_len) {
-         LOG_I ("%p socks5 server read auth methods", self);
-         return -1;
-@@ -111,8 +111,8 @@ hev_socks5_server_write_auth_method (HevSocks5Server *self, int auth_method)
-     auth.ver = HEV_SOCKS5_VERSION_5;
-     auth.method = auth_method;
- 
--    res = hev_task_io_socket_send (HEV_SOCKS5 (self)->fd, &auth, 2, MSG_WAITALL,
--                                   task_io_yielder, self);
-+    res = hev_meter_send (HEV_SOCKS5 (self)->fd, &auth, 2, MSG_WAITALL,
-+                          task_io_yielder, self);
-     if (res != 2) {
-         LOG_I ("%p socks5 server write auth method", self);
-         return -1;
-@@ -133,8 +133,8 @@ hev_socks5_server_read_auth_user (HevSocks5Server *self)
- 
-     LOG_D ("%p socks5 server read auth user", self);
- 
--    res = hev_task_io_socket_recv (HEV_SOCKS5 (self)->fd, head, 2, MSG_WAITALL,
--                                   task_io_yielder, self);
-+    res = hev_meter_recv (HEV_SOCKS5 (self)->fd, head, 2, MSG_WAITALL,
-+                          task_io_yielder, self);
-     if (res != 2) {
-         LOG_I ("%p socks5 server read auth user.ver", self);
-         return -1;
-@@ -151,8 +151,8 @@ hev_socks5_server_read_auth_user (HevSocks5Server *self)
-         return -1;
-     }
- 
--    res = hev_task_io_socket_recv (HEV_SOCKS5 (self)->fd, name, nlen + 1,
--                                   MSG_WAITALL, task_io_yielder, self);
-+    res = hev_meter_recv (HEV_SOCKS5 (self)->fd, name, nlen + 1, MSG_WAITALL,
-+                          task_io_yielder, self);
-     if (res != (nlen + 1)) {
-         LOG_I ("%p socks5 server read auth user.name", self);
-         return -1;
-@@ -164,8 +164,8 @@ hev_socks5_server_read_auth_user (HevSocks5Server *self)
-         return -1;
-     }
- 
--    res = hev_task_io_socket_recv (HEV_SOCKS5 (self)->fd, pass, plen,
--                                   MSG_WAITALL, task_io_yielder, self);
-+    res = hev_meter_recv (HEV_SOCKS5 (self)->fd, pass, plen, MSG_WAITALL,
-+                          task_io_yielder, self);
-     if (res != plen) {
-         LOG_I ("%p socks5 server read auth user.pass", self);
-         return -1;
-@@ -204,8 +204,8 @@ hev_socks5_server_write_auth_user (HevSocks5Server *self, int auth_res)
-     buf[0] = 1;
-     buf[1] = auth_res;
- 
--    res = hev_task_io_socket_send (HEV_SOCKS5 (self)->fd, buf, 2, MSG_WAITALL,
--                                   task_io_yielder, self);
-+    res = hev_meter_send (HEV_SOCKS5 (self)->fd, buf, 2, MSG_WAITALL,
-+                          task_io_yielder, self);
-     if (res != 2) {
-         LOG_I ("%p socks5 server write auth user", self);
-         return -1;
-@@ -256,8 +256,8 @@ hev_socks5_server_read_request (HevSocks5Server *self, int *cmd, int *rep,
- 
-     LOG_D ("%p socks5 server read request", self);
- 
--    res = hev_task_io_socket_recv (HEV_SOCKS5 (self)->fd, &req, 5, MSG_WAITALL,
--                                   task_io_yielder, self);
-+    res = hev_meter_recv (HEV_SOCKS5 (self)->fd, &req, 5, MSG_WAITALL,
-+                          task_io_yielder, self);
-     if (res != 5) {
-         LOG_I ("%p socks5 server read request", self);
-         return -1;
-@@ -286,8 +286,8 @@ hev_socks5_server_read_request (HevSocks5Server *self, int *cmd, int *rep,
-         return 0;
-     }
- 
--    res = hev_task_io_socket_recv (HEV_SOCKS5 (self)->fd, req.addr.domain.addr,
--                                   addrlen, MSG_WAITALL, task_io_yielder, self);
-+    res = hev_meter_recv (HEV_SOCKS5 (self)->fd, req.addr.domain.addr, addrlen,
-+                          MSG_WAITALL, task_io_yielder, self);
-     if (res != addrlen) {
-         *rep = HEV_SOCKS5_RES_REP_ADDR;
-         LOG_I ("%p socks5 server read addr", self);
-@@ -344,8 +344,8 @@ hev_socks5_server_write_response (HevSocks5Server *self, int rep,
-     res.rsv = 0;
- 
-     len = 3 + hev_socks5_addr_from_sockaddr6 (&res.addr, addr);
--    ret = hev_task_io_socket_send (HEV_SOCKS5 (self)->fd, &res, len,
--                                   MSG_WAITALL, task_io_yielder, self);
-+    ret = hev_meter_send (HEV_SOCKS5 (self)->fd, &res, len, MSG_WAITALL,
-+                          task_io_yielder, self);
-     if (ret != len) {
-         LOG_I ("%p socks5 server write response", self);
-         return -1;
-@@ -395,6 +395,10 @@ hev_socks5_server_connect (HevSocks5Server *self, struct sockaddr_in6 *addr)
+ #include "hev-socks5-proto.h"
+ #include "hev-socks5-misc-priv.h"
+ #include "hev-socks5-logger-priv.h"
+@@ -389,6 +390,8 @@ hev_socks5_server_connect (HevSocks5Server *self, struct sockaddr_in6 *addr)
      hev_socks5_set_timeout (HEV_SOCKS5 (self), timeout);
  
      self->fds[0] = fd;
-+    HEV_SOCKS5 (self)->io_destination = hev_meter_fd (fd);
-+    if (!HEV_SOCKS5 (self)->io_destination)
-+        HEV_SOCKS5 (self)->io_destination =
-+            hev_meter_peer ((struct sockaddr *)addr, sizeof (*addr));
++    hev_socks5_meter_connected (HEV_SOCKS5 (self), fd, (struct sockaddr *)addr,
++                                sizeof (*addr));
  
      return 0;
  }
-@@ -626,6 +630,7 @@ hev_socks5_server_construct (HevSocks5Server *self, int fd)
-     HEV_OBJECT (self)->klass = HEV_SOCKS5_SERVER_TYPE;
+@@ -499,10 +502,13 @@ hev_socks5_server_udp_drain (int fd)
+     char buf;
  
-     HEV_SOCKS5 (self)->fd = fd;
-+    HEV_SOCKS5 (self)->io_peer = hev_meter_fd (fd);
- 
-     self->fds[0] = -1;
-     self->fds[1] = -1;
-diff --git a/src/hev-socks5-tcp.c b/src/hev-socks5-tcp.c
-index c947402b4dcf215fa00ed25b46b069ddb3542e63..813ee773f1a1dbdfe9646b701f641565dafd27bc 100644
---- a/src/hev-socks5-tcp.c
-+++ b/src/hev-socks5-tcp.c
-@@ -12,6 +12,7 @@
- #include "hev-socks5-logger-priv.h"
- 
- #include "hev-socks5-tcp.h"
-+#include "hev-socks5-meter.h"
- 
- #define task_io_yielder hev_socks5_task_io_yielder
- 
-@@ -32,7 +33,10 @@ hev_socks5_tcp_splicer (HevSocks5TCP *self, int fd)
-     if (res < 0 && hev_task_mod_fd (task, fd, POLLIN | POLLOUT) < 0)
-         return -1;
- 
--    hev_task_io_splice (cfd, cfd, fd, fd, 8192, task_io_yielder, self);
-+    void *peers[2] = { HEV_SOCKS5 (self)->io_peer,
-+                       HEV_SOCKS5 (self)->io_destination };
-+    hev_task_io_splice_observed (cfd, cfd, fd, fd, 8192, task_io_yielder, self,
-+                                 hev_meter_stream, peers);
- 
-     return 0;
- }
-diff --git a/src/hev-socks5-udp.c b/src/hev-socks5-udp.c
-index 0900acd9c1e48ad6169302bd6459b35e88f9d407..c2867fdfd440428f5d87e801839ecfcb0a942439 100644
---- a/src/hev-socks5-udp.c
-+++ b/src/hev-socks5-udp.c
-@@ -30,6 +30,7 @@
- #include "hev-socks5-logger-priv.h"
- 
- #include "hev-socks5-udp.h"
-+#include "hev-socks5-meter.h"
- 
- #define UDP_BUF_SIZE 1500
- 
-@@ -388,8 +389,8 @@ udp_buffer_recvmmsg (HevSocks5UDP *self, int fd, struct mmsghdr *messages,
-     unsigned int i;
- 
-     if (!buffers)
--        return hev_task_io_socket_recvmmsg (fd, messages, num, flags,
--                                            task_io_yielder, self);
-+        return hev_meter_recvmmsg (fd, messages, num, flags, task_io_yielder,
-+                                   self);
-     for (i = 0; i < num; i++) {
-         struct msghdr *msg = &messages[i].msg_hdr;
-         ssize_t needed;
-@@ -414,8 +415,8 @@ udp_buffer_recvmmsg (HevSocks5UDP *self, int fd, struct mmsghdr *messages,
-         msg->msg_iov[0].iov_len = buffers[i].capacity;
-         msg->msg_flags = 0;
-         do {
--            res = hev_task_io_socket_recvmmsg (
--                fd, &messages[i], 1, MSG_DONTWAIT, task_io_yielder, self);
-+            res = hev_meter_recvmmsg (fd, &messages[i], 1, MSG_DONTWAIT,
-+                                      task_io_yielder, self);
-         } while (res == -1 && errno == EINTR);
-         if (res <= 0)
-             return i ? (int)i : res;
-@@ -459,6 +460,8 @@ udp_control_check (HevSocks5 *self)
-         do {
-             res = recv (self->fd, &buf, sizeof (buf), 0);
-         } while (res == -1 && errno == EINTR);
-+        if (res > 0)
-+            hev_meter_add (self->io_peer, 0, res);
-         if ((res == 0) || ((res < 0) && (errno != EAGAIN))) {
-             hev_socks5_set_timeout (self, 0);
-             return -1;
-@@ -551,8 +554,8 @@ udp_sendmmsg (HevSocks5UDP *self, int fd, struct mmsghdr *messages,
- #endif
- 
-     do {
--        res = hev_task_io_socket_sendmmsg (fd, messages + done, num - done,
--                                           MSG_WAITALL, task_io_yielder, self);
-+        res = hev_meter_sendmmsg (fd, messages + done, num - done, MSG_WAITALL,
-+                                  task_io_yielder, self);
-         if (res > 0)
-             done += res;
- #if defined(__APPLE__)
-@@ -637,8 +640,8 @@ hev_socks5_udp_sendmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
-         mh.msg_iovlen = chunk * 3;
-         for (size_t j = 0; j < mh.msg_iovlen; j++)
-             bytes += mh.msg_iov[j].iov_len;
--        res = hev_task_io_socket_sendmsg (hev_socks5_udp_get_fd (self), &mh,
--                                          MSG_WAITALL, task_io_yielder, self);
-+        res = hev_meter_sendmsg (hev_socks5_udp_get_fd (self), &mh, MSG_WAITALL,
-+                                 task_io_yielder, self);
-         if (res < 0 || (size_t)res != bytes) {
-             /* A partial frame cannot be followed by a new frame on this stream. */
-             hev_socks5_set_timeout (HEV_SOCKS5 (self), 0);
-@@ -857,12 +860,10 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
-         int addrlen;
+     for (;;) {
++        struct sockaddr_in6 addr;
++        socklen_t alen = sizeof (addr);
          ssize_t res;
  
--        res = hev_task_io_socket_recv (fd, &udp, 5, nonblock, task_io_yielder,
--                                       self);
-+        res = hev_meter_recv (fd, &udp, 5, nonblock, task_io_yielder, self);
-         if (res > 0 && res < 5) {
--            ssize_t tail = hev_task_io_socket_recv (fd, (char *)&udp + res,
--                                                    5 - res, MSG_WAITALL,
--                                                    task_io_yielder, self);
-+            ssize_t tail = hev_meter_recv (fd, (char *)&udp + res, 5 - res,
-+                                           MSG_WAITALL, task_io_yielder, self);
-             if (tail != 5 - res) {
-                 if (tail >= 0)
-                     errno = EPIPE;
-@@ -913,8 +914,7 @@ hev_socks5_udp_recvmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
-         iov[1].iov_base = msgv[i].buf + addrlen;
-         iov[1].iov_len = udp.datlen;
- 
--        res = hev_task_io_socket_recvmsg (fd, &mh, MSG_WAITALL, task_io_yielder,
--                                          self);
-+        res = hev_meter_recvmsg (fd, &mh, MSG_WAITALL, task_io_yielder, self);
-         if (res != (addrlen - 2 + udp.datlen)) {
-             LOG_D ("%p socks5 udp read udp data", self);
-             if (res >= 0)
-@@ -1019,6 +1019,8 @@ retry:
-                 return -1;
-             peer = taddr[i];
-             HEV_SOCKS5 (self)->udp_associated = 1;
-+            HEV_SOCKS5 (self)->io_udp_peer =
-+                hev_meter_peer ((struct sockaddr *)&peer, sizeof (peer));
-         }
- 
-         msgv[count].addr = &udp->addr;
-@@ -1297,6 +1299,10 @@ hev_socks5_udp_splicer (HevSocks5UDP *self, int fd_b)
-         buffers.slots[i].owner = &buffers;
+-        res = hev_task_io_socket_recv (fd, &buf, sizeof (buf), MSG_DONTWAIT,
+-                                       NULL, NULL);
++        res = hev_task_io_socket_recvfrom (fd, &buf, sizeof (buf), MSG_DONTWAIT,
++                                           (struct sockaddr *)&addr, &alen,
++                                           NULL, NULL);
+         if (res < 0 && errno != EMSGSIZE)
+             break;
      }
+@@ -635,6 +641,8 @@ hev_socks5_server_run (HevSocks5Server *self)
  
-+    if (HEV_SOCKS5 (self)->type == HEV_SOCKS5_TYPE_UDP_IN_UDP &&
-+        HEV_SOCKS5 (self)->udp_associated)
-+        HEV_SOCKS5 (self)->io_udp_peer = hev_meter_fd (fd_a);
+     LOG_D ("%p socks5 server run", self);
+ 
++    hev_socks5_meter_run (HEV_SOCKS5 (self));
 +
-     for (;;) {
-         HevTaskYieldType type;
- 
-diff --git a/src/hev-socks5.c b/src/hev-socks5.c
-index d8ab77e7ced153deb54dc26e37ea02716a84f0fa..f7d96f35c9eb32be17041ef2fa1d9211fbd97ed0 100644
---- a/src/hev-socks5.c
-+++ b/src/hev-socks5.c
-@@ -66,6 +66,9 @@ hev_socks5_construct (HevSocks5 *self, HevSocks5Type type)
-     HEV_OBJECT (self)->klass = HEV_SOCKS5_TYPE;
- 
-     self->fd = -1;
-+    self->io_peer = NULL;
-+    self->io_destination = NULL;
-+    self->io_udp_peer = NULL;
-     self->timeout = -1;
-     self->type = type;
-     self->addr_family = HEV_SOCKS5_ADDR_FAMILY_UNSPEC;
+     fd = HEV_SOCKS5 (self)->fd;
+     res = hev_task_add_fd (task, fd, POLLIN | POLLOUT);
+     if (res < 0)
 diff --git a/src/worker_meter.c b/src/worker_meter.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..83c2004bdee207404498ba653540b9290b4c030a
+index 0000000..7928d1f
 --- /dev/null
 +++ b/src/worker_meter.c
-@@ -0,0 +1,492 @@
-+#include "worker_meter.h"
-+#include <stdatomic.h>
+@@ -0,0 +1,579 @@
++/*
++ ============================================================================
++ Name        : worker_meter.c
++ Description : Bytes per worker and peer address
++ ============================================================================
++ */
++
++#include <stdio.h>
++#include <limits.h>
 +#include <stdlib.h>
 +#include <string.h>
-+#include <stdio.h>
-+#include <arpa/inet.h>
-+#include <netinet/in.h>
-+#include <limits.h>
-+#include <sched.h>
-+#include <time.h>
++#include <stdatomic.h>
 +
-+/* No mutex, compiler TLS, atomic uint64_t, or per-I/O shared RMW. */
++#include "worker_meter.h"
++
++#define BUCKETS 4096
++#define COLLECTING UINT_MAX
++
++typedef struct _Address Address;
++typedef struct _Counter Counter;
++typedef struct _Identity Identity;
++
 +_Static_assert (sizeof (unsigned) >= 4, "32-bit unsigned required");
-+typedef struct Identity Identity;
-+typedef struct
++
++enum
 +{
-+    _Atomic unsigned sequence, epoch, generation, in_lo, in_hi, out_lo, out_hi;
-+    unsigned version, epoch_value, generation_value;
-+    uint64_t in, out; /* Written exclusively by the owning worker. */
-+} Counter;
-+struct WmPeer
++    WORKER_VACANT,
++    WORKER_OWNED,
++    WORKER_RETIRED, /* keeps the bytes of its peers for the last session */
++};
++
++struct _Address
 +{
-+    struct WmPeer *bucket_next, *identity_next;
++    int family;
++    uint32_t scope;
++    unsigned char ip[16];
++};
++
++/* A sequence lock over 32-bit atomics, not every platform has 64-bit ones.
++ * The plain fields belong to the writer. */
++struct _Counter
++{
++    _Atomic unsigned sequence;
++    _Atomic unsigned epoch;
++    _Atomic unsigned session;
++    _Atomic unsigned order;
++    _Atomic unsigned in_lo;
++    _Atomic unsigned in_hi;
++    _Atomic unsigned out_lo;
++    _Atomic unsigned out_hi;
++
++    unsigned last_sequence;
++    unsigned last_epoch;
++    unsigned last_session;
++    uint64_t in;
++    uint64_t out;
++};
++
++struct _WmPeer
++{
++    WmPeer *bucket_next;
++    WmPeer *identity_next;
 +    Identity *identity;
 +    Counter counter;
 +};
-+struct Identity
++
++struct _Identity
 +{
 +    Identity *next;
 +    _Atomic (WmPeer *) parts;
-+    _Atomic unsigned generation;
++    _Atomic unsigned session;
 +    uint64_t id;
-+    uint32_t scope;
-+    int family;
-+    unsigned char ip[16];
++    Address key;
 +    char address[64];
 +};
-+struct WmWorker
++
++struct _WmWorker
 +{
-+    struct WmWorker *next;
-+    _Atomic unsigned owned;
-+    unsigned collected_generation;
-+    WmPeer *buckets[256];
++    WmWorker *next;
++    _Atomic unsigned state;
++    int has_peers;
++    WmPeer *buckets[BUCKETS];
 +    WmPeer unknown;
 +};
++
 +static _Atomic (WmWorker *) worker_pool;
-+static _Atomic (Identity *) identities[256];
++static _Atomic (Identity *) identities[BUCKETS];
++static Identity unknown = { .address = "Unattributed" };
++static _Atomic unsigned session_generation = 1;
 +static _Atomic unsigned serial;
-+static _Atomic unsigned session_generation;
-+/* Registry lifetime gate: shared only during registration/snapshot, never
-+ * during a counter write. Reclamation is opportunistic and never waits. */
++
++/* Registrations and snapshots in progress, counting never touches it. */
 +static _Atomic unsigned registry_users;
-+static void
++
++static int
 +registry_enter (void)
 +{
-+    for (;;) {
-+        unsigned n =
-+            atomic_load_explicit (&registry_users, memory_order_relaxed);
-+        if (n < UINT_MAX - 1 && atomic_compare_exchange_weak_explicit (
-+                                    &registry_users, &n, n + 1,
-+                                    memory_order_acquire, memory_order_relaxed))
-+            return;
-+        sched_yield ();
++    unsigned n = atomic_load_explicit (&registry_users, memory_order_relaxed);
++
++    while (n != COLLECTING) {
++        if (atomic_compare_exchange_weak_explicit (&registry_users, &n, n + 1,
++                                                   memory_order_acquire,
++                                                   memory_order_relaxed))
++            return 1;
 +    }
++
++    return 0;
 +}
++
 +static void
 +registry_leave (void)
 +{
 +    atomic_fetch_sub_explicit (&registry_users, 1, memory_order_release);
 +}
-+static void registry_collect (WmWorker *only);
-+static Identity unknown = { .address = "Unattributed" };
++
++static void
++part_link (WmPeer *self, Identity *identity)
++{
++    WmPeer *head;
++
++    self->identity = identity;
++    head = atomic_load_explicit (&identity->parts, memory_order_relaxed);
++    do {
++        self->identity_next = head;
++    } while (!atomic_compare_exchange_weak_explicit (&identity->parts, &head,
++                                                     self, memory_order_release,
++                                                     memory_order_relaxed));
++}
++
++static void
++part_unlink (WmPeer *self)
++{
++    Identity *identity = self->identity;
++    WmPeer *peer;
++
++    peer = atomic_load_explicit (&identity->parts, memory_order_relaxed);
++    if (peer == self) {
++        atomic_store_explicit (&identity->parts, self->identity_next,
++                               memory_order_relaxed);
++        return;
++    }
++
++    while (peer->identity_next != self)
++        peer = peer->identity_next;
++    peer->identity_next = self->identity_next;
++}
++
++static void
++registry_collect (void)
++{
++    WmWorker *worker;
++    int i;
++
++    worker = atomic_load_explicit (&worker_pool, memory_order_acquire);
++    for (; worker; worker = worker->next) {
++        if (atomic_load_explicit (&worker->state, memory_order_acquire) !=
++            WORKER_RETIRED)
++            continue;
++
++        for (i = 0; i < BUCKETS; i++) {
++            while (worker->buckets[i]) {
++                WmPeer *peer = worker->buckets[i];
++
++                worker->buckets[i] = peer->bucket_next;
++                part_unlink (peer);
++                free (peer);
++            }
++        }
++
++        worker->has_peers = 0;
++        atomic_store_explicit (&worker->state, WORKER_VACANT,
++                               memory_order_release);
++    }
++
++    for (i = 0; i < BUCKETS; i++) {
++        Identity *head;
++        Identity **link = &head;
++
++        head = atomic_load_explicit (&identities[i], memory_order_relaxed);
++        while (*link) {
++            Identity *identity = *link;
++
++            if (atomic_load_explicit (&identity->parts, memory_order_relaxed)) {
++                link = &identity->next;
++                continue;
++            }
++
++            *link = identity->next;
++            free (identity);
++        }
++        atomic_store_explicit (&identities[i], head, memory_order_relaxed);
++    }
++}
 +
 +uint32_t
 +wm_generation (void)
 +{
 +    return atomic_load_explicit (&session_generation, memory_order_acquire);
 +}
-+int
-+wm_session_available (void)
-+{
-+    return wm_generation () < UINT32_MAX;
-+}
-+int
++
++void
 +wm_begin_session (void)
 +{
-+    unsigned previous = wm_generation ();
-+    do {
-+        if (previous == UINT32_MAX)
-+            return -1;
-+    } while (!atomic_compare_exchange_weak_explicit (
-+        &session_generation, &previous, previous + 1, memory_order_release,
-+        memory_order_relaxed));
-+    registry_collect (NULL);
-+    return 0;
++    unsigned users = 0;
++    int idle;
++
++    /* A snapshot or an external writer in the registry leaves the memory of the
++     * retired workers to the next session. */
++    idle = atomic_compare_exchange_strong_explicit (&registry_users, &users,
++                                                    COLLECTING,
++                                                    memory_order_acquire,
++                                                    memory_order_relaxed);
++    if (idle)
++        registry_collect ();
++
++    atomic_fetch_add_explicit (&session_generation, 1, memory_order_release);
++
++    if (idle)
++        atomic_store_explicit (&registry_users, 0, memory_order_release);
 +}
-+static void
-+counter_init (Counter *c)
-+{
-+    atomic_init (&c->sequence, 0);
-+    atomic_init (&c->epoch, 0);
-+    atomic_init (&c->generation, 0);
-+    atomic_init (&c->in_lo, 0);
-+    atomic_init (&c->in_hi, 0);
-+    atomic_init (&c->out_lo, 0);
-+    atomic_init (&c->out_hi, 0);
-+}
-+static void
-+publish_part (WmPeer *p, Identity *identity)
-+{
-+    p->identity = identity;
-+    WmPeer *head =
-+        atomic_load_explicit (&identity->parts, memory_order_relaxed);
-+    do {
-+        p->identity_next = head;
-+    } while (!atomic_compare_exchange_weak_explicit (&identity->parts, &head, p,
-+                                                     memory_order_release,
-+                                                     memory_order_relaxed));
-+}
-+static WmWorker *
-+worker_new (void)
-+{
-+    WmWorker *head = atomic_load_explicit (&worker_pool, memory_order_acquire);
-+    for (WmWorker *p = head; p; p = p->next) {
-+        unsigned vacant = 0;
-+        if (atomic_compare_exchange_strong_explicit (&p->owned, &vacant, 1,
-+                                                     memory_order_acquire,
-+                                                     memory_order_relaxed))
-+            return p;
-+    }
-+    WmWorker *w = calloc (1, sizeof (*w));
-+    if (!w)
-+        return NULL;
-+    atomic_init (&w->owned, 1);
-+    w->collected_generation = wm_generation ();
-+    counter_init (&w->unknown.counter);
-+    publish_part (&w->unknown, &unknown);
-+    do {
-+        w->next = head;
-+    } while (!atomic_compare_exchange_weak_explicit (
-+        &worker_pool, &head, w, memory_order_release, memory_order_relaxed));
-+    return w;
-+}
++
 +WmWorker *
 +wm_worker_new (void)
 +{
-+    registry_enter ();
-+    WmWorker *w = worker_new ();
-+    registry_leave ();
-+    return w;
-+}
-+void
-+wm_worker_release (WmWorker *w)
-+{
-+    if (w) {
-+        int collect = w->collected_generation != wm_generation ();
-+        atomic_store_explicit (&w->owned, 0, memory_order_release);
-+        if (collect)
-+            registry_collect (w);
-+    }
-+}
-+WmPeer *
-+wm_unknown (WmWorker *w)
-+{
-+    return w ? &w->unknown : NULL;
-+}
-+static int
-+same (const Identity *id, int family, uint32_t scope,
-+      const unsigned char ip[16])
-+{
-+    return id->family == family && id->scope == scope &&
-+           !memcmp (id->ip, ip, 16);
-+}
-+WmPeer *
-+wm_peer (WmWorker *w, const struct sockaddr *addr, socklen_t length)
-+{
-+    unsigned char ip[16] = { 0 };
-+    uint32_t scope = 0, hash = 2166136261u;
-+    int family;
-+    if (!w)
-+        return NULL;
-+    if (!addr || length < offsetof (struct sockaddr, sa_family) +
-+                              sizeof (addr->sa_family))
-+        return &w->unknown;
-+    family = addr->sa_family;
-+    if (family == AF_INET && length >= sizeof (struct sockaddr_in)) {
-+        memcpy (ip, &((const struct sockaddr_in *)addr)->sin_addr, 4);
-+    } else if (family == AF_INET6 && length >= sizeof (struct sockaddr_in6)) {
-+        const struct sockaddr_in6 *v6 = (const struct sockaddr_in6 *)addr;
-+        if (IN6_IS_ADDR_V4MAPPED (&v6->sin6_addr)) {
-+            family = AF_INET;
-+            memcpy (ip, v6->sin6_addr.s6_addr + 12, 4);
-+        } else {
-+            memcpy (ip, &v6->sin6_addr, 16);
-+            scope = v6->sin6_scope_id;
-+        }
-+    } else
-+        return &w->unknown;
-+    /* Unspecified addresses do not identify the peer chosen by the OS. */
-+    if (!memcmp (ip, (const unsigned char[16]){ 0 }, sizeof (ip)))
-+        return &w->unknown;
-+    for (unsigned i = 0; i < 16; i++)
-+        hash = (hash ^ ip[i]) * 16777619u;
-+    hash = (hash ^ scope ^ (unsigned)family) & 255u;
-+    for (WmPeer *p = w->buckets[hash]; p; p = p->bucket_next)
-+        if (same (p->identity, family, scope, ip))
-+            return p;
-+    registry_enter ();
-+    Identity *id;
-+    for (;;) {
-+        Identity *head =
-+            atomic_load_explicit (&identities[hash], memory_order_acquire);
-+        for (id = head; id; id = id->next)
-+            if (same (id, family, scope, ip))
-+                break;
-+        if (id)
-+            break;
-+        Identity *fresh = calloc (1, sizeof (*fresh));
-+        if (!fresh) {
-+            registry_leave ();
-+            return &w->unknown;
-+        }
-+        char text[INET6_ADDRSTRLEN];
-+        if (!inet_ntop (family, ip, text, sizeof (text))) {
-+            free (fresh);
-+            {
-+                registry_leave ();
-+                return &w->unknown;
-+            }
-+        }
-+        /* IDs may have holes after a lost insertion race; snapshots never index
-+         * the caller's array by ID. No ID wrap may silently alias an older IP. */
-+        unsigned n = atomic_load_explicit (&serial, memory_order_relaxed);
-+        do {
-+            if (n == UINT_MAX) {
-+                free (fresh);
-+                {
-+                    registry_leave ();
-+                    return &w->unknown;
-+                }
-+            }
-+        } while (!atomic_compare_exchange_weak_explicit (
-+            &serial, &n, n + 1, memory_order_relaxed, memory_order_relaxed));
-+        fresh->id = (uint64_t)n + 1;
-+        fresh->family = family;
-+        fresh->scope = scope;
-+        memcpy (fresh->ip, ip, 16);
-+        if (scope)
-+            snprintf (fresh->address, sizeof (fresh->address), "%s%%%u", text,
-+                      scope);
-+        else
-+            snprintf (fresh->address, sizeof (fresh->address), "%s", text);
-+        atomic_init (&fresh->parts, NULL);
-+        atomic_init (&fresh->generation, 0);
-+        fresh->next = head;
++    WmWorker *head;
++    WmWorker *self;
++
++    head = atomic_load_explicit (&worker_pool, memory_order_acquire);
++    for (self = head; self; self = self->next) {
++        unsigned state = WORKER_VACANT;
++
 +        if (atomic_compare_exchange_strong_explicit (
-+                &identities[hash], &head, fresh, memory_order_release,
-+                memory_order_relaxed)) {
-+            id = fresh;
-+            break;
-+        }
-+        free (fresh);
++                &self->state, &state, WORKER_OWNED, memory_order_acquire,
++                memory_order_relaxed))
++            return self;
 +    }
-+    WmPeer *p = calloc (1, sizeof (*p));
-+    if (!p) {
-+        registry_leave ();
-+        return &w->unknown;
-+    }
-+    counter_init (&p->counter);
-+    p->bucket_next = w->buckets[hash];
-+    w->buckets[hash] = p;
-+    publish_part (p, id);
-+    registry_leave ();
-+    return p;
++
++    self = calloc (1, sizeof (WmWorker));
++    if (!self)
++        return NULL;
++
++    atomic_init (&self->state, WORKER_OWNED);
++    part_link (&self->unknown, &unknown);
++    do {
++        self->next = head;
++    } while (!atomic_compare_exchange_weak_explicit (
++        &worker_pool, &head, self, memory_order_release, memory_order_relaxed));
++
++    return self;
 +}
-+static void
-+registry_collect (WmWorker *only)
++
++void
++wm_worker_release (WmWorker *self)
 +{
-+    unsigned empty = 0;
-+    if (!atomic_compare_exchange_strong_explicit (
-+            &registry_users, &empty, UINT_MAX, memory_order_acquire,
-+            memory_order_relaxed))
-+        return;
-+    unsigned generation = wm_generation ();
-+    for (WmWorker *w = atomic_load (&worker_pool); w; w = w->next) {
-+        if ((only && only != w) ||
-+            atomic_load_explicit (&w->owned, memory_order_acquire))
-+            continue;
-+        w->collected_generation = generation;
-+        for (unsigned i = 0; i < 256; i++) {
-+            WmPeer **link = &w->buckets[i];
-+            while (*link) {
-+                WmPeer *p = *link;
-+                if (atomic_load (&p->counter.generation) >= generation) {
-+                    link = &p->bucket_next;
-+                    continue;
-+                }
-+                WmPeer *head = atomic_load (&p->identity->parts);
-+                if (head == p)
-+                    atomic_store (&p->identity->parts, p->identity_next);
-+                else {
-+                    WmPeer *previous = head;
-+                    while (previous->identity_next != p)
-+                        previous = previous->identity_next;
-+                    previous->identity_next = p->identity_next;
-+                }
-+                *link = p->bucket_next;
-+                free (p);
++    unsigned state = self->has_peers ? WORKER_RETIRED : WORKER_VACANT;
++
++    atomic_store_explicit (&self->state, state, memory_order_release);
++}
++
++static int
++address_parse (Address *self, const struct sockaddr *addr, socklen_t len)
++{
++    static const unsigned char any[16];
++
++    memset (self, 0, sizeof (Address));
++
++    if (!addr ||
++        len < offsetof (struct sockaddr, sa_family) + sizeof (addr->sa_family))
++        return -1;
++
++    self->family = addr->sa_family;
++    if (self->family == AF_INET && len >= sizeof (struct sockaddr_in)) {
++        memcpy (self->ip, &((const struct sockaddr_in *)addr)->sin_addr, 4);
++    } else if (self->family == AF_INET6 &&
++               len >= sizeof (struct sockaddr_in6)) {
++        const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)addr;
++
++        if (IN6_IS_ADDR_V4MAPPED (&in6->sin6_addr)) {
++            self->family = AF_INET;
++            memcpy (self->ip, &in6->sin6_addr.s6_addr[12], 4);
++        } else {
++            memcpy (self->ip, &in6->sin6_addr, 16);
++            self->scope = in6->sin6_scope_id;
++        }
++    } else {
++        return -1;
++    }
++
++    return memcmp (self->ip, any, sizeof (any)) ? 0 : -1;
++}
++
++static unsigned
++address_hash (const Address *self)
++{
++    const unsigned char *bytes = (const unsigned char *)self;
++    unsigned hash = 2166136261u;
++    size_t i;
++
++    for (i = 0; i < sizeof (Address); i++)
++        hash = (hash ^ bytes[i]) * 16777619u;
++
++    return hash % BUCKETS;
++}
++
++static Identity *
++identity_new (const Address *key)
++{
++    char ip[INET6_ADDRSTRLEN];
++    Identity *self;
++
++    if (!inet_ntop (key->family, key->ip, ip, sizeof (ip)))
++        return NULL;
++
++    self = calloc (1, sizeof (Identity));
++    if (!self)
++        return NULL;
++
++    self->id = atomic_fetch_add_explicit (&serial, 1, memory_order_relaxed) + 1;
++    self->key = *key;
++    if (key->scope)
++        snprintf (self->address, sizeof (self->address), "%s%%%u", ip,
++                  (unsigned)key->scope);
++    else
++        snprintf (self->address, sizeof (self->address), "%s", ip);
++
++    return self;
++}
++
++static Identity *
++identity_get (_Atomic (Identity *) *bucket, const Address *key)
++{
++    Identity *head = atomic_load_explicit (bucket, memory_order_acquire);
++    Identity *searched = NULL;
++    Identity *self = NULL;
++
++    for (;;) {
++        Identity *identity;
++
++        for (identity = head; identity != searched; identity = identity->next) {
++            if (!memcmp (&identity->key, key, sizeof (Address))) {
++                free (self);
++                return identity;
 +            }
 +        }
-+    }
-+    for (unsigned i = 0; i < 256; i++) {
-+        Identity *head = atomic_load (&identities[i]);
-+        Identity **link = &head;
-+        while (*link) {
-+            Identity *id = *link;
-+            if (!atomic_load (&id->parts) &&
-+                atomic_load (&id->generation) < generation) {
-+                *link = id->next;
-+                free (id);
-+            } else
-+                link = &id->next;
++
++        if (!self) {
++            self = identity_new (key);
++            if (!self)
++                return NULL;
 +        }
-+        atomic_store (&identities[i], head);
++
++        self->next = searched = head;
++        if (atomic_compare_exchange_strong_explicit (bucket, &head, self,
++                                                     memory_order_release,
++                                                     memory_order_acquire))
++            return self;
 +    }
-+    atomic_store_explicit (&registry_users, 0, memory_order_release);
 +}
-+void
-+wm_add (WmPeer *peer, size_t in, size_t out)
++
++WmPeer *
++wm_peer (WmWorker *self, const struct sockaddr *addr, socklen_t len)
 +{
-+    if (!peer || (!in && !out))
++    Identity *identity;
++    WmPeer *peer;
++    Address key;
++    unsigned i;
++
++    if (!self)
++        return NULL;
++
++    if (address_parse (&key, addr, len) < 0)
++        return &self->unknown;
++
++    i = address_hash (&key);
++    for (peer = self->buckets[i]; peer; peer = peer->bucket_next) {
++        if (!memcmp (&peer->identity->key, &key, sizeof (Address)))
++            return peer;
++    }
++
++    if (!registry_enter ())
++        return NULL;
++
++    peer = calloc (1, sizeof (WmPeer));
++    identity = peer ? identity_get (&identities[i], &key) : NULL;
++    if (identity) {
++        part_link (peer, identity);
++        peer->bucket_next = self->buckets[i];
++        self->buckets[i] = peer;
++        self->has_peers = 1;
++    } else {
++        free (peer);
++        peer = &self->unknown;
++    }
++
++    registry_leave ();
++
++    return peer;
++}
++
++/* A late writer of an earlier session must not hide the newer one. */
++static void
++identity_activate (Identity *self, unsigned session)
++{
++    unsigned last = atomic_load_explicit (&self->session, memory_order_relaxed);
++
++    while (last < session) {
++        if (atomic_compare_exchange_weak_explicit (
++                &self->session, &last, session, memory_order_release,
++                memory_order_relaxed))
++            break;
++    }
++}
++
++void
++wm_add (WmPeer *self, size_t in, size_t out)
++{
++    unsigned session;
++    Counter *c;
++    int first;
++
++    if (!self || (!in && !out))
 +        return;
-+    /* The generation load assigns this record to one server session. A writer
-+     * already in flight may publish later; readers still exclude its old tag. */
-+    unsigned generation = wm_generation ();
-+    Counter *c = &peer->counter;
-+    int first = c->generation_value != generation;
++
++    c = &self->counter;
++    session = wm_generation ();
++    first = c->last_session != session;
 +    if (first) {
-+        c->in = c->out = 0;
-+        c->generation_value = generation;
++        c->last_session = session;
++        c->in = 0;
++        c->out = 0;
 +    }
 +    c->in += in;
 +    c->out += out;
-+    atomic_store_explicit (&c->sequence, ++c->version, memory_order_relaxed);
++
++    atomic_store_explicit (&c->sequence, ++c->last_sequence,
++                           memory_order_relaxed);
 +    atomic_thread_fence (memory_order_release);
-+    atomic_store_explicit (&c->in_lo, (unsigned)(uint32_t)c->in,
-+                           memory_order_relaxed);
-+    atomic_store_explicit (&c->in_hi, (unsigned)(c->in >> 32),
-+                           memory_order_relaxed);
-+    atomic_store_explicit (&c->out_lo, (unsigned)(uint32_t)c->out,
-+                           memory_order_relaxed);
-+    atomic_store_explicit (&c->out_hi, (unsigned)(c->out >> 32),
-+                           memory_order_relaxed);
-+    atomic_store_explicit (&c->generation, generation, memory_order_relaxed);
-+    if (++c->version == 0)
-+        atomic_store_explicit (&c->epoch, ++c->epoch_value,
-+                               memory_order_release);
-+    atomic_store_explicit (&c->sequence, c->version, memory_order_release);
 +    if (first) {
-+        /* A late old-session writer must not hide a newer active peer row. */
-+        unsigned active = atomic_load_explicit (&peer->identity->generation,
-+                                                memory_order_relaxed);
-+        while (active < generation &&
-+               !atomic_compare_exchange_weak_explicit (
-+                   &peer->identity->generation, &active, generation,
-+                   memory_order_release, memory_order_relaxed)) {
-+        }
++        unsigned order;
++
++        /* Visible before it has a rank. So a snapshot that has read the serial
++         * finds all addresses with the ranks up to there. */
++        atomic_store_explicit (&c->session, session, memory_order_relaxed);
++        identity_activate (self->identity, session);
++        order = atomic_fetch_add_explicit (&serial, 1, memory_order_release);
++        atomic_store_explicit (&c->order, order + 1, memory_order_relaxed);
 +    }
-+}
-+static int
-+counter_try_read (const Counter *c, unsigned session, uint64_t *in,
-+                  uint64_t *out)
-+{
-+    *in = *out = 0;
-+    {
-+        /* Neither a new snapshot nor an obsolete one waits for a suspended
-+         * writer from a previous server session to finish publication. */
-+        if (wm_generation () != session ||
-+            atomic_load_explicit (&c->generation, memory_order_acquire) !=
-+                session)
-+            return 1;
-+        /* A new epoch must order the following sequence read after wrap. */
-+        unsigned epoch = atomic_load_explicit (&c->epoch, memory_order_acquire);
-+        unsigned before =
-+            atomic_load_explicit (&c->sequence, memory_order_acquire);
-+        if (before & 1u) {
-+            return 0;
-+        }
-+        unsigned il = atomic_load_explicit (&c->in_lo, memory_order_relaxed);
-+        unsigned ih = atomic_load_explicit (&c->in_hi, memory_order_relaxed);
-+        unsigned ol = atomic_load_explicit (&c->out_lo, memory_order_relaxed);
-+        unsigned oh = atomic_load_explicit (&c->out_hi, memory_order_relaxed);
-+        unsigned generation =
-+            atomic_load_explicit (&c->generation, memory_order_relaxed);
-+        atomic_thread_fence (memory_order_acquire);
-+        /* Acquire a wrapped sequence before checking its epoch. */
-+        if (before !=
-+                atomic_load_explicit (&c->sequence, memory_order_acquire) ||
-+            epoch != atomic_load_explicit (&c->epoch, memory_order_relaxed))
-+            return 0;
-+        if (generation != session)
-+            return 1;
-+        *in = ((uint64_t)ih << 32) | il;
-+        *out = ((uint64_t)oh << 32) | ol;
-+        return 1;
-+    }
++    atomic_store_explicit (&c->in_lo, (uint32_t)c->in, memory_order_relaxed);
++    atomic_store_explicit (&c->in_hi, c->in >> 32, memory_order_relaxed);
++    atomic_store_explicit (&c->out_lo, (uint32_t)c->out, memory_order_relaxed);
++    atomic_store_explicit (&c->out_hi, c->out >> 32, memory_order_relaxed);
++    if (++c->last_sequence == 0)
++        atomic_store_explicit (&c->epoch, ++c->last_epoch,
++                               memory_order_release);
++    atomic_store_explicit (&c->sequence, c->last_sequence,
++                           memory_order_release);
 +}
 +
-+static void
-+counter_read (const Counter *c, unsigned session, uint64_t *in, uint64_t *out)
-+{
-+    while (!counter_try_read (c, session, in, out)) {
-+        struct timespec pause = { 0, 1000000 };
-+        nanosleep (&pause, NULL);
-+    }
-+}
 +static int
-+identity_read (Identity *id, unsigned generation, WmVisit visit, void *context,
-+               uint64_t *in, uint64_t *out, int bounded)
++counter_try_add_to (const Counter *self, unsigned session, uint64_t *in,
++                    uint64_t *out, uint64_t *order)
 +{
-+    uint64_t a = 0, b = 0;
-+    for (WmPeer *p = atomic_load_explicit (&id->parts, memory_order_acquire); p;
-+         p = p->identity_next) {
-+        uint64_t x, y;
-+        if (bounded) {
-+            if (!counter_try_read (&p->counter, generation, &x, &y))
-+                return 0;
-+        } else
-+            counter_read (&p->counter, generation, &x, &y);
-+        a += x;
-+        b += y;
++    unsigned sequence, epoch, rank;
++    unsigned il, ih, ol, oh;
++
++    /* Checked first: a writer that hangs in an earlier session blocks nobody. */
++    if (atomic_load_explicit (&self->session, memory_order_acquire) != session)
++        return 0;
++
++    epoch = atomic_load_explicit (&self->epoch, memory_order_acquire);
++    sequence = atomic_load_explicit (&self->sequence, memory_order_acquire);
++    if (sequence & 1)
++        return -1;
++
++    il = atomic_load_explicit (&self->in_lo, memory_order_relaxed);
++    ih = atomic_load_explicit (&self->in_hi, memory_order_relaxed);
++    ol = atomic_load_explicit (&self->out_lo, memory_order_relaxed);
++    oh = atomic_load_explicit (&self->out_hi, memory_order_relaxed);
++    rank = atomic_load_explicit (&self->order, memory_order_relaxed);
++    atomic_thread_fence (memory_order_acquire);
++    /* The epoch changes before a wrapped sequence can repeat. */
++    if (sequence !=
++            atomic_load_explicit (&self->sequence, memory_order_acquire) ||
++        epoch != atomic_load_explicit (&self->epoch, memory_order_relaxed))
++        return -1;
++
++    *in += ((uint64_t)ih << 32) | il;
++    *out += ((uint64_t)oh << 32) | ol;
++    if (!*order || rank < *order)
++        *order = rank;
++
++    return 0;
++}
++
++static int
++identity_try_visit (Identity *self, unsigned session, unsigned last,
++                    WmVisit visit, void *context, uint64_t *in, uint64_t *out)
++{
++    uint64_t order = 0, i = 0, o = 0;
++    WmPeer *peer;
++
++    peer = atomic_load_explicit (&self->parts, memory_order_acquire);
++    for (; peer; peer = peer->identity_next) {
++        if (counter_try_add_to (&peer->counter, session, &i, &o, &order) < 0)
++            return -1;
 +    }
-+    *in += a;
-+    *out += b;
++
++    if (!self->id)
++        order = 0;
++    /* It came after the snapshot had begun, and an earlier one could be in a
++     * bucket that is already visited. */
++    if (order > last)
++        return 0;
++
++    *in += i;
++    *out += o;
 +    if (visit)
-+        visit (id->id, id->address, a, b, context);
++        visit (self->id, order, self->address, i, o, context);
++
 +    return 1;
 +}
++
 +static size_t
-+snapshot (WmVisit visit, void *context, uint64_t *in, uint64_t *out,
-+          int bounded)
++registry_try_visit (WmVisit visit, void *context, uint64_t *in, uint64_t *out)
 +{
-+    uint64_t a = 0, b = 0;
-+    unsigned generation = wm_generation ();
++    unsigned session = wm_generation ();
++    unsigned last = atomic_load_explicit (&serial, memory_order_acquire);
++    uint64_t total_in = 0, total_out = 0;
++    int only_count = !visit && !in && !out;
 +    size_t count = 1;
-+    if ((visit || in || out) &&
-+        !identity_read (&unknown, generation, visit, context, &a, &b, bounded))
++    int i;
++
++    if (!only_count && identity_try_visit (&unknown, session, last, visit,
++                                           context, &total_in, &total_out) < 0)
 +        return SIZE_MAX;
-+    for (unsigned i = 0; i < 256; i++)
-+        for (Identity *id =
-+                 atomic_load_explicit (&identities[i], memory_order_acquire);
-+             id; id = id->next) {
-+            if (atomic_load_explicit (&id->generation, memory_order_acquire) !=
-+                generation)
++
++    for (i = 0; i < BUCKETS; i++) {
++        Identity *identity;
++
++        identity = atomic_load_explicit (&identities[i], memory_order_acquire);
++        for (; identity; identity = identity->next) {
++            int res = 1;
++
++            if (atomic_load_explicit (&identity->session,
++                                      memory_order_acquire) != session)
 +                continue;
-+            if ((visit || in || out) &&
-+                !identity_read (id, generation, visit, context, &a, &b,
-+                                bounded))
++            if (!only_count)
++                res = identity_try_visit (identity, session, last, visit,
++                                          context, &total_in, &total_out);
++            if (res < 0)
 +                return SIZE_MAX;
-+            ++count;
++            count += res;
 +        }
-+    if (bounded && generation != wm_generation ())
++    }
++
++    if (session != wm_generation ())
 +        return SIZE_MAX;
++
 +    if (in)
-+        *in = a;
++        *in = total_in;
 +    if (out)
-+        *out = b;
++        *out = total_out;
++
 +    return count;
 +}
 +
-+size_t
-+wm_snapshot (WmVisit visit, void *context, uint64_t *in, uint64_t *out)
-+{
-+    registry_enter ();
-+    size_t count = snapshot (visit, context, in, out, 0);
-+    registry_leave ();
-+    return count;
-+}
-+/* SIZE_MAX means every row and total from this attempt must be discarded.
-+ * No busy counter is silently counted as zero. Readers may retry next tick. */
 +size_t
 +wm_try_snapshot (WmVisit visit, void *context, uint64_t *in, uint64_t *out)
 +{
-+    unsigned n = atomic_load_explicit (&registry_users, memory_order_relaxed);
-+    if (n >= UINT_MAX - 1 || !atomic_compare_exchange_strong_explicit (
-+                                 &registry_users, &n, n + 1,
-+                                 memory_order_acquire, memory_order_relaxed))
++    size_t count;
++
++    if (!registry_enter ())
 +        return SIZE_MAX;
-+    size_t count = snapshot (visit, context, in, out, 1);
++
++    count = registry_try_visit (visit, context, in, out);
 +    registry_leave ();
++
 +    return count;
 +}
-diff --git a/src/worker_meter.h b/src/worker_meter.h
-new file mode 100644
-index 0000000000000000000000000000000000000000..b4ae21a4be4915c210177603affd769db36ed62d
---- /dev/null
-+++ b/src/worker_meter.h
-@@ -0,0 +1,30 @@
-+#ifndef WORKER_METER_H
-+#define WORKER_METER_H
-+#include <stddef.h>
-+#include <stdint.h>
-+#include <sys/socket.h>
-+
-+typedef struct WmWorker WmWorker;
-+typedef struct WmPeer WmPeer;
-+typedef void (*WmVisit) (uint64_t id, const char *address, uint64_t in,
-+                         uint64_t out, void *context);
-+/* One writer per worker. Create/register workers before their first socket I/O.
-+ * Peer references remain valid until their owning worker is released. No callback yields.
-+ * Each worker part is coherent; rows merge parts read at different times.
-+ * A session begins just before native workers run. Released old-session parts
-+ * are reclaimed only with no registry readers/registration in flight. Active
-+ * writers retain their references and reset lazily on their first new record.
-+ * Generation zero covers records before the first server start. */
-+uint32_t wm_generation (void);
-+int wm_session_available (void);
-+int wm_begin_session (void);
-+WmWorker *wm_worker_new (void);
-+void wm_worker_release (WmWorker *);
-+WmPeer *wm_peer (WmWorker *, const struct sockaddr *, socklen_t);
-+WmPeer *wm_unknown (WmWorker *);
-+void wm_add (WmPeer *, size_t accepted_write, size_t consumed_read);
-+size_t wm_snapshot (WmVisit, void *, uint64_t *in, uint64_t *out);
-+/* SIZE_MAX rejects the entire attempt, including callback rows. Totals are
-+ * unchanged on rejection. A successful read preserves coherent worker parts. */
-+size_t wm_try_snapshot (WmVisit, void *, uint64_t *in, uint64_t *out);
-+#endif

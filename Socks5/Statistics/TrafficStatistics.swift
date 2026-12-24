@@ -25,6 +25,9 @@ struct TrafficStatistics {
         sampledAt = time
     }
 
+    /// The next sample is the new base of the speeds. The values stay until then.
+    mutating func resetSpeedBase() { sampledAt = nil }
+
     static func capacity(_ bytes: Double) -> String {
         scaled(bytes, units: ["KB", "MB", "GB", "TB", "PB"])
     }
@@ -47,8 +50,7 @@ struct TrafficStatistics {
     }
 }
 
-/// The native registry owns attribution and lifetime; this is only a visible-tab
-/// sampler. Stable IDs combine both roles for the same normalized peer IP.
+/// One entry per peer IP. An address that appears later is appended.
 struct EndpointTrafficStatistics {
     struct Entry: Identifiable {
         let id: UInt64
@@ -56,18 +58,27 @@ struct EndpointTrafficStatistics {
         var traffic = TrafficStatistics()
     }
 
-    private(set) var entries: [UInt64: Entry] = [:]
+    private var entries: [Entry] = []
+    private var positions: [UInt64: Int] = [:]
 
+    /// Bytes of unknown peers have the ID 0 and are shown only if there are any.
     var rows: [Entry] {
-        entries.values.filter {
-            $0.id != 0 || $0.traffic.received != 0 || $0.traffic.sent != 0
-        }.sorted { $0.id < $1.id }
+        entries.filter { $0.id != 0 || $0.traffic.received != 0 || $0.traffic.sent != 0 }
     }
+
+    func contains(id: UInt64) -> Bool { positions[id] != nil }
 
     mutating func sample(id: UInt64, address: @autoclosure () -> String, received: UInt64,
                          sent: UInt64, at time: TimeInterval) {
-        var entry = entries[id] ?? Entry(id: id, address: address())
-        entry.traffic.sample(received: received, sent: sent, at: time)
-        entries[id] = entry
+        let position = positions[id, default: entries.count]
+        if position == entries.count {
+            positions[id] = position
+            entries.append(Entry(id: id, address: address()))
+        }
+        entries[position].traffic.sample(received: received, sent: sent, at: time)
+    }
+
+    mutating func resetSpeedBase() {
+        for position in entries.indices { entries[position].traffic.resetSpeedBase() }
     }
 }

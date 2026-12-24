@@ -9,10 +9,10 @@ struct AppSettings: Codable, Equatable, Sendable {
             var destinations = "1.1.1.1"
             var period = "1000"
 
+            /// Byte for byte. Through Data this is quick also for the longest destination list.
             static func == (lhs: Self, rhs: Self) -> Bool {
-                lhs.enabled == rhs.enabled &&
-                    lhs.destinations.utf8.elementsEqual(rhs.destinations.utf8) &&
-                    lhs.period.utf8.elementsEqual(rhs.period.utf8)
+                lhs.enabled == rhs.enabled && Data(lhs.destinations.utf8) == Data(rhs.destinations.utf8) &&
+                    Data(lhs.period.utf8) == Data(rhs.period.utf8)
             }
         }
 
@@ -63,6 +63,8 @@ struct AppSettings: Codable, Equatable, Sendable {
 
 enum SettingsError: LocalizedError {
     case invalid(String)
+    static let superseded = invalid("The import was cancelled because another setting was changed. " +
+        "Import the file again to apply it.")
     var errorDescription: String? {
         switch self { case .invalid(let message): return message }
     }
