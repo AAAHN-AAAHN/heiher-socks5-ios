@@ -61,6 +61,7 @@ main (void)
     printf ("grow and fill %.0f ns, shrink %.0f ns, release %.0f ns, "
             "cleanup check without a buffer %.1f ns\n",
             grow / ROUNDS, shrink / ROUNDS, release / ROUNDS, idle / ROUNDS);
+    fflush (stdout);
     assert ((grow + shrink + release) / ROUNDS < LIMIT);
     puts ("PASS: cost of growing and shrinking");
 

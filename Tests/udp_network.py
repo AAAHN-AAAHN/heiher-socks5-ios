@@ -54,25 +54,26 @@ def frames(server, host, name=False):
 
 
 def bad_frames(server):
-    """A malformed or incomplete frame reaches nobody and ends the association, also behind a good one."""
+    """A malformed or incomplete frame reaches nobody and ends the association, but the frames before it arrive."""
     with datagram(IPV4) as destination:
         address = encode(*destination.getsockname())
-        for data, used in itertools.product((
+        for data, used, good in itertools.product((
                 b'\0\x08', struct.pack('!HB', 4, 9) + address + b'data', b'\0\1\5\x7f\0x',
-                struct.pack('!HB', 2048, 10) + address + b'short'), (False, True)):
+                struct.pack('!HB', 2048, 10) + address + b'short'), (False, True),
+                ([], [b'one', b'two', b'three'], [b'one', pattern(2048), b'three'])):
             with socket.create_connection((IPV4, server.port), 5) as control:
                 accepted(control, 5, encode('0.0.0.0', 0))
                 if used:
-                    control.sendall(frame(address, b'good'))
-                    arrival(destination, 'The good frame')
-                control.sendall(data)
+                    control.sendall(frame(address, b'first'))
+                    arrival(destination, 'The first frame')
+                control.sendall(b''.join(frame(address, payload) for payload in good) + data)
                 try:
                     control.shutdown(socket.SHUT_WR)
                 except OSError as error:
                     if error.errno not in (errno.ENOTCONN, errno.ECONNRESET, errno.EPIPE):
                         raise  # Otherwise the server has already closed it.
                 assert ended(control, 5) is not None, f'The connection stays open after {data[:16]}'
-                assert not extra(destination), f'A datagram came out of {data[:16]}'
+                expect(destination, good, f'Frames before {data[:16]}')
 
 
 def first_peer(server, host):
