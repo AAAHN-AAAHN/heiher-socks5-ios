@@ -5,11 +5,9 @@ final class AppIconUITests: XCTestCase {
     @MainActor func testHomeScreenIcon() {
         XCUIApplication().launch()
         XCUIDevice.shared.press(.home)
-        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let icon = home.icons["Socks5"].firstMatch
-        XCTAssertTrue(waitUntil { icon.exists })
-        for _ in 0..<3 where !icon.isHittable { home.swipeLeft() }
-        XCTAssertTrue(icon.isHittable)
+        // iOS returns to the page with the icon of the app that closes.
+        let icon = XCUIApplication(bundleIdentifier: "com.apple.springboard").icons["Socks5"].firstMatch
+        XCTAssertTrue(waitUntil { icon.exists && icon.isHittable })
         capture("home-screen")
         capture("icon", icon.screenshot())
     }
