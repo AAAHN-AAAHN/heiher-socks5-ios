@@ -1,26 +1,17 @@
 {
   "branch": "release/integrated",
-  "frozen_source": "21c35dc823593b6e3deab193d459b7aee2853880",
+  "parents": {
+    "feature/udp-compat": "99ee0512fbdecb6f52b10c8f92024bcbe307bd87",
+    "feature/traffic-statistics": "418bd0d5fbf3d5718a649495cffa2bdd14f8b5ad",
+    "feature/background": "211a04ba059e620f5beeea631f3373fb4dfafa72",
+    "feature/server-control": "7371e5f56b58143e53b4573abeb5a9a2d21a9050",
+    "feature/settings-persistence": "e5a50031a57230f0c7fc5140e96e45fdd8e795b4",
+    "feature/app-icon": "b7d41c5716f4966cb7fa0acbba56bc3f4ebaa7e4"
+  },
+  "frozen_source": "19a277604e6531f79ba6557a4cd8179d4e128490",
   "owned_documents": [
     "README.md",
     "docs/features/integrated.md"
   ],
-  "parents": {
-    "feature/app-icon": "64aef950fe3f3d71950a3a3742417bfa6679b82f",
-    "feature/background": "ac989fc0bbe89890e40c5e87306a3df571be60c2",
-    "feature/server-control": "d924a80077494f1f765b07003879447daab29b5c",
-    "feature/settings-persistence": "a5e0b5d629bce79d388756db1fff0565b556cfca",
-    "feature/traffic-statistics": "838b83662fbfa86e73736395feb560262cfa4142",
-    "feature/udp-compat": "35e10c64ceb82d69f69b017088da8c79e4902a5b"
-  },
-  "readme_mirror": "docs/features/integrated.md",
-  "validation_files": {
-    "Build/check.py": "58ed4ef1c607792d37223e864a4e090ee48940b6",
-    "Build/check_documentation.py": "73f890ee7192c0d3e6c6e13f8cd02bb463cae2e5",
-    "Build/check_ownership.py": "493798c9f3f4bead9277e05f5565184a029d36d0",
-    "Tests/AppIcon/check_icon.py": "93cfbf9a90712bc3d7d52fe460947ee4b05c9564",
-    "Tests/Background/check_scope.py": "d7925bff29740475b17333f8a64403f34bb335b4",
-    "Tests/Statistics/audit.py": "82fac539d19af6cdc5912fc253175c903328630a",
-    "Tests/documentation_contract.py": "f1490e1e3258f050c1489522beb0d4080a41ba30"
-  }
+  "readme_mirror": "docs/features/integrated.md"
 }

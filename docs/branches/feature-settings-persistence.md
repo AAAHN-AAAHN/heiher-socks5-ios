@@ -2,112 +2,119 @@
 
 ## Purpose and scope
 
-This feature gives the application one explicit portable configuration and one durable owner. It preserves edited settings and service intent across process launches, supports JSON import/export and prevents slow file operations from overwriting a more recent user decision.
+This feature keeps every setting of the application, the running state of the server and the last tab in one JSON file. It saves without being asked, applies the file at the next launch, and exports and imports the same JSON as a backup.
 
-It inherits server control without making the server depend on storage. Settings are not runtime counters, transient errors or proof that a requested service is running. The integrated root connects durable intent to the existing server and background owners; the store itself does not run those services.
+It consists of the document, the store that reads and writes it, the Settings tab, and an application with the tabs Server and Settings. Configuration rules and the running server come from server control, which stays unchanged and knows nothing about files. The document also holds the Background switches and the Periodic UDP Echo settings, so that one file serves every composition of the application. This branch keeps those values but does not run the services; the integrated application does. Traffic statistics and error messages are not settings and are not saved.
 
 ## Functional behavior
 
-### Stored configuration
+### What is saved
 
-`AppSettings` contains schema identifier 1, the complete ServerSettings value, `serverRunning`, independent continuous-location and silent-audio choices, and the selected tab. Background choices and running intent default to false; the selected tab defaults to statistics. The server model supplies its own unchanged defaults and validation rules.
+| Part of the file | Content | Value of a first launch |
+| --- | --- | --- |
+| `server` | All eleven options of the Server tab | The defaults of server control |
+| `serverRunning` | The last choice of Start or Stop | Stop |
+| `background` | Continuous location, silent audio, and On or Off, destinations and period of Periodic UDP Echo | All Off, `1.1.1.1`, `1000` |
+| `selectedTab` | Statistics, Server, Background or Settings | Statistics |
+| `version` | The number 1 | |
 
-The JSON keys are `version`, `server`, `serverRunning`, `background` and `selectedTab`. The nested Background keys are `continuousLocation`, `silentAudio` and `periodicUDPEcho`; the tab values are `statistics`, `server`, `background` and `settings`. This common schema is preserved even in a branch that does not link all those features.
+Texts are saved exactly as typed, also unfinished ones. A saved Statistics or Background tab opens the Server tab in this branch and stays in the file until another tab is chosen.
 
-The standalone settings branch renders only Server and Settings. Its selection binding shows Settings only for a saved `settings` value and otherwise shows Server; it does not rewrite a saved `statistics` or `background` value merely to display Server. It preserves Background choices in JSON but owns no Background controller and does not execute those services. The integrated release supplies all four tabs and applies the same stored Background choices to its one controller.
+### Launch
 
-The store reads `Application Support/Socks5/settings.json`. Valid persisted drafts can include server text that is not currently runnable; the server's own configuration validation still controls startup. Runtime counters, service errors and diagnostics are not encoded into this file.
+The application reads the file before it applies anything. A saved Start then starts the server once with the saved options, also if the application had been ended by force; a saved Stop leaves it stopped. The last tab opens again. If the restored server fails, it waits for the Start button, the next launch or an import, like every failed server. A new window of the running application shows the current state and starts nothing.
 
-JSON encoding is pretty-printed with sorted keys and retains schema version 1. Files are read completely; there is no arbitrary byte-size cap. `periodicUDPEcho` contains strict `enabled`, `destinations` and `period` fields. Only an absent Echo object defaults to Off, `1.1.1.1`, and `1000`; a present null, wrong-type or incomplete object rejects the import. Unknown old Ping keys are inert. Codable validates the complete structure while the Echo service validates editable drafts before transmitting.
+### Until the saved settings are known
 
-### Changes and failures
+While the file is being read, both tabs say so, and the server options, Start, Stop and Export are disabled. The same holds if the file exists but cannot be read or is not a valid document. The screen shows defaults then, and one edit would save them over the real values. Both tabs show the reason and what to do:
 
-An explicit choice changes live memory immediately and schedules durability on one serial storage lane. The root sends a direct Stop or Off to its service before calling the store. One file operation may be active and at most one latest ordinary snapshot waits behind it; repeated choices coalesce with the active snapshot as well as an already durable value. There is no queue of every intermediate edit, retry timer or automatic failure loop.
+- The application reads the file again whenever it becomes active, and on Retry Loading in the Settings tab.
+- Importing a valid file replaces a damaged one.
 
-The live value remains current when an ordinary save fails. In particular, a storage failure must not block a user's Stop or Off action. Pending-save state and an error distinguish accepted live intent from durable intent. Retry Save, a repeated explicit choice or an awaited `flush()` can retry failed durability. A process terminated before a successful save can restore the older durable file; immediate live application does not promise immediate crash or power-loss persistence.
+The application never changes a file that it could not read. A file without access cannot be replaced by an import either, because no copy of it could be kept; it needs access again. A missing file is not an error but a first launch. The two Background switches of versions without the file are then taken from the preferences and deleted there after the first successful save.
 
-Initial loading has explicit `loading`, `ready` and `failed` states. Until a saved snapshot is ready, the root must not apply default values as restored service intent. An explicit pre-load Off remains immediate; an explicit Start is retained and applied with the saved server configuration when loading succeeds. Early edits are merged into that configuration in their acceptance order, including overlapping whole-value and nested paths. Unedited saved fields remain intact. An early choice equal to the loaded file leaves no provisional duplicate save.
+### Changes
 
-Only a genuinely absent settings file permits initialization from the two existing Background preference keys. An inaccessible or corrupt existing file is not treated as an empty first launch and is not silently overwritten. Preference keys are removed only after the first successful JSON write. This is the implementation's present absent-file import behavior, not a separate parallel persistence owner.
+A change takes effect at once and is saved in the background. A failed save does not undo it: the reason appears on both tabs, and Retry Save, the next change or the next choice of the same value saves again. Stop therefore works with a full or slow storage. Stop changes the running state only; the Background switches keep their values.
 
-Those preference keys are `background.continuousLocation` and `background.silentAudio`. If reading an existing file fails, the store reports the error and retains explicit live edits without writing default settings over that file. After an ordinary read failure, further setting actions or Retry Save attempt loading again; after a successful read they merge retained edits. A failed import rollback instead leaves the target uncertain and blocks that automatic reread, as described below. A validated explicit import can replace the failed file. Corrupt or inaccessible existing bytes are preserved until such a successful replacement rather than being treated as a fresh installation.
+### Export and import
 
-### Import and export
+Export writes the current values through the system dialog to a JSON file, `Socks5-settings` by default. It contains the password in plain text, which the Settings tab states.
 
-Import asynchronously reads and decodes the entire input, verifies the schema and validates the complete server configuration on the storage lane. It retains an exact backup of an existing destination, commits the new file and checks cancellation and the accepted-intent revision again before publishing live state. A rejected or failed commit attempts to restore the original bytes, including a prior corrupt file. If that rollback also fails, the store retains the backup, invalidates its previous durable snapshot and marks saving pending. A ready store can explicitly retry the latest live value, including Off, instead of treating its older durable identity as sufficient. If initial loading had already failed, the store blocks read retry of the uncertain target: it must not adopt a rejected imported On or overwrite the file with provisional defaults. Only a successful validated explicit import clears that failed-load quarantine. Malformed import and ordinary write failure with successful rollback do not create this uncertainty. A backup-removal failure after an accepted import remains visible as cleanup failure while the committed snapshot stays known. The quarantine belongs to the current store instance in memory; this change adds no persistent recovery journal or quarantine guarantee across process death or power loss.
+Import reads the whole file and checks it before anything changes: every key, every type, the version, and a server configuration that could be started. Then it saves and applies the complete document, and starts, replaces or stops the server as the document says. A refused file changes nothing, and an alert gives the reason. Unfinished server options can be saved and exported, but not imported.
 
-Server configuration validation applies even when the imported `serverRunning` is false. Consequently, a saved local draft may be loadable or exportable while import of that same draft is refused until its server fields are valid. Successful import replaces the whole snapshot, including requested services and selected tab; the root applies only the services linked into that composition.
+An import can take a while, for example if the file has to be downloaded. The Settings tab shows it. Opening another tab meanwhile does not disturb it, and the opened tab stays. Any other change is newer than the import and wins: the import is cancelled and has to be repeated. Of several imports the last one counts.
 
-Every accepted explicit setting action, including an unchanged Stop or On, advances the intent revision. A slow import may apply only if its captured revision remains current and the caller has not been cancelled. A newer edit, Stop or import therefore supersedes an older request even if its file has already been written and must be rolled back. One pending import replaces its predecessor; an active operating-system provider call is allowed to finish before the same lane starts another operation.
+An alert on the open tab says that the last chosen file was not imported and why, whether it was refused, could not be read or was cancelled by a change. It also appears if another file dialog was opened and closed meanwhile, if another operation failed too, or if iOS has rebuilt the window. It waits until no dialog is open. An older export, retry or import never covers a newer file operation.
 
-Export serializes a configuration snapshot. Credentials are plaintext fields in the exported JSON; export is not a password vault or a claim of end-to-end encrypted transfer. Import/export presentation and actual external-provider transfer are distinct verification boundaries.
-
-The export snapshot comes from the current live `settings.value`, not by rereading `settings.json`. Encoding runs off MainActor, then `SettingsDocument` exposes that snapshot to the system file exporter with the default filename `Socks5-settings`. Export is unavailable during initial loading or another export preparation. After an ordinary save failure, an export can contain live changes that are not durable yet. Successful file-picker presentation alone does not prove that a provider saved that file.
+A document without Echo settings gets their defaults, Off. Echo settings with a missing or wrong field refuse the document. Unknown keys are ignored, and there is no size limit.
 
 ## Implementation and ownership
 
-`AppSettings` owns portable schema and encoding. `SettingsStore` is a MainActor ObservableObject with coherent value, error, readiness, pending-save and change metadata. `binding` converts a key path into a read/write binding through the same `set` method, so UI controls do not bypass acceptance and ordering rules. File reads, encoding, atomic replacement, import preparation and preference cleanup execute off MainActor on the serial storage lane. `whenLoaded()` and `flush()` suspend their caller rather than waiting synchronously.
+| Part | Responsibility |
+| --- | --- |
+| `Socks5/Settings/AppSettings.swift` | The document, its version and its JSON form |
+| `Socks5/Settings/SettingsStore.swift` | Current values, file access, order of saves and imports |
+| `Socks5/Settings/SettingsView.swift` | The Settings tab, the notice above locked inputs and the alert of file operations |
+| `Socks5/AppRoot.swift` | Tabs, and the connection between the store and the server |
+| `Socks5/Socks5App.swift` | Lifetime of the store, the server and the last applied Start or Stop |
 
-The store explicitly isolates its `ObservableObject` conformance to MainActor. Its concrete Combine publisher and committed state are accessed on that actor; the conformance does not expose the publisher as a nonisolated witness or defer the isolation check to runtime.
+`SettingsStore` runs on the main actor and is the only owner of the values. Views change them through `binding(_:)` and `set(_:_:)`. All file work runs on one serial queue, one operation at a time: loading, a save, or an import. While a save runs, only the latest values wait behind it. The end of a save updates what is known to be on the disk and never the current values.
 
-`write` creates the application-support directory and atomically writes an encoded snapshot. On iOS it includes complete file protection until first user authentication. Completion advances durable bookkeeping without assigning live values, and starts only the latest waiting snapshot. Preference keys are removed on the same lane after a successful migration write. Neither statistics sampling nor audio health checks write settings.
+`loadState` is loading, ready or failed. Until it is ready, `lockReason` is the text that a view shows with its locked inputs, and `set(_:_:)` accepts only switches and the tab, because On, Off and a tab mean the same whatever the file contains. They are merged into the loaded values. Texts and groups of values are refused, since they would carry the defaults from the screen. `retryLoad()` leaves the failed state, and so does a successful import.
 
-`importFile` checks cancellation, captures an accepted revision and performs file-provider coordination on the same storage lane as local writes. Security-scoped access is balanced only when acquisition succeeds. The coordinated URL is read through the complete file-read function, and coordination/read errors propagate. `importData` shares the same validation, commit, rollback and final publication path without provider access.
+Every accepted choice, load and import gets a new number, and `change` names its number and its origin: a person, the file, or an import. `serverRunningChange` is the mark of the last choice of Start or Stop, which an edit of another field does not replace. The root compares it with the last one it has applied. A new mark from the file or from an import is a request to start, an edit is not; server control needs exactly this distinction.
 
-The active provider call may itself remain blocked; cancelling its consumer or rejecting its late result does not forcibly terminate an operating-system coordination call. New direct service intent and memory updates remain available, but durability on that lane waits for the call to return. No timeout reports fictitious provider termination.
+An import copies the present file, replaces it atomically and only then publishes the new values. If a newer choice has been made by then, the copy is renamed back. If even that fails, the copy stays beside the file, the error is shown, and the next save writes the current values. After an interrupted import the copy is deleted at the next launch, once the settings file has been read.
 
-All public state fields are assigned before one object-change notification. A synchronous subscriber can accept a newer edit without the outer publication overwriting it. `Change` identifies an accepted revision and its `user`, `load` or `imported` origin; it is transient metadata outside the JSON schema. The root's later observation is an echo of that change, not a new user command or a reason to replace its origin. Store and audio-service revision numbers belong to separate owners.
+The store keeps `importFailure`, the reason for a failed import, until its alert has been closed, because an import can outlive the window in which the file was chosen. `SettingsDialogs` holds the open dialogs of the Settings tab and the other messages. It belongs to the root, whose `settingsAlert(_:_:)` shows one reason after the other.
 
-Four fixed stamps, `audioChange`, `locationChange`, `serverRunningChange` and `echoChange`, reuse existing Change identities. Only an accepted overlapping setting path updates its service stamp; a committed load or import updates all four. A direct root action compares the relevant stamp before and after synchronous service publication. This preserves a newer same-service intent while allowing an unrelated nested edit to coexist with the original Off. No extra generation, counter or history is retained.
-
-`SettingsView` owns transfer presentation, loading/saving status and explicit save retry. The standalone root owns the store and server controller once, observes Change and readiness, and applies server intent only from a ready snapshot. The integrated root additionally owns BackgroundKeepAlive and applies the independent Background choices. The server remains unaware of files, AppSettings and SettingsStore; Background receives its Echo persistence callback and read-only server endpoint adapter from the root; it does not own a second integrated JSON file or bypass the SOCKS5 protocol.
+The file is `Application Support/Socks5/settings.json` in the folder of the application. It is replaced atomically and protected until the device has been unlocked once after a restart. The store, the server and the last applied choice belong to `Socks5App`, because iOS can discard and rebuild the window while the application keeps running.
 
 ## Design rationale and resource cost
 
-One atomic JSON file keeps the configuration portable and the consistency boundary explicit. Whole-snapshot import avoids partially applying a malformed file. Revision checks express latest-user-intent priority without keeping a queue of old imports. Keeping live Stop independent of successful disk writes is a safety property, not an instruction to conceal persistence errors.
+One file with one owner makes a backup complete and rules out a mixture of old and new values. The document is small, so each save writes all of it; this avoids partial updates and their repair.
 
-No-op suppression avoids repeated serialization and filesystem writes for identical values while preserving every accepted explicit intent identity. Full reads support large valid destination lists and raw drafts; memory use scales with the submitted configuration. One serial queue, one active operation and one latest pending save bound ordinary write work. There is no packet-time storage, periodic save timer, synchronous main-actor file operation, redundant serialization cache or log of every setting change. Queue execution and provider coordination still consume resources; no physical latency or energy minimum is inferred from this structure.
+Inputs are locked, not merged, while the saved values are unknown. A text field shows a default at that time, so nobody can tell which part of an edited text was meant for the saved value. An unreadable file is kept because it can become readable again, whereas defaults written over it cannot be undone.
 
-The finite UInt64 revision never wraps or reuses an identity. Once no further revision can be allocated, the store enters a terminal failed state and rejects new operations, imports and saves. The root refuses new On/Start calls, while direct Off/Stop still reaches the service and is reflected in memory. Old load or write completion cannot clear the terminal failure or restore live On. A failed import rollback still invalidates durability at this boundary without replacing the terminal revision error. These last safe Off values have no new revision and are not promised durable; recovery requires a new process. This boundary adds no generation-based continuation mode.
+An import must describe a server that could be started, although a saved draft need not: a faulty file would otherwise replace a working configuration.
+
+SwiftUI presents one dialog at a time and keeps an alert that is requested at the moment a file dialog closes, so an alert needs no pause after one. iOS 27 writes `false` twice when an alert closes, some milliseconds apart. The second time, the code of a custom `Binding` reads the dialogs of the open alert and brings it back when it writes. The alert is therefore bound to a stored value, and the next one waits a second, because the second `false` would close it unread.
+
+There is no repeating timer and no automatic repetition of failed saves, and choosing the present value again writes nothing. Changes during a slow save cost no further writes than the one with the latest values. Memory use follows the size of the document.
 
 ## Verification contract
 
-The workflow observes the installed iOS runtime through the source-owned `Build/runtime_environment.py`. Its four commands (`prepare`, `record-prepare-exit`, `before`, `after`) bind the actual source, control and consumer identities to raw observations and real caller statuses. Preparation records the selected Xcode/SDK and tool paths, reads logical runtimes and device types, and applies each original consumer's ordered selection rules to establish its baseline.
+| Environment | State |
+| --- | --- |
+| Minimum system | iOS 17.2 |
+| Target system | iPhone with iOS 27, through SideStore or in LiveContainer |
+| Build | Xcode 27.1 on GitHub Actions; the engine also with GCC on Linux |
+| Executed | The document and the store on macOS and Linux; the root and both tabs, also with the engine, on Linux; the application in an iPhone 16 Simulator with iOS 27.2 |
+| Not executed | The application on an iPhone, in SideStore or in LiveContainer; the transfer of a file through a cloud provider; a device before its first unlock |
 
-The `before` boundary checks the bound source and execution context again and records a fresh selection using that consumer's original predicate. The `after` boundary connects the actual status to the original runtime receipt and the applicable host-observer evidence, then checks the selected runtime and device again. Raw logical `lastUsage` observations are retained; only well-formed usage changes are normalized when comparing the otherwise exact selection. The original consumer still performs its own selection. A later receipt comparison can detect a different selection, but does not make selection atomic or prove continuous runtime availability.
+`Tests/Settings/run_checks.py` compiles the application's own sources and works with real files.
 
-This policy observes the installed runtime. It performs no full-DMG hashing, runtime add/verify/delete or CoreSimulatorService/SimLaunchHost signaling, and requires neither unrelated Watch/tvOS readiness nor every enumerated device to be Shutdown. It grants no managed-image Verified status, replacement UUID, old-registration or mount-retirement guarantee, or physical-image integrity claim.
+- The document: every value and tab byte for byte, refused documents, Echo defaults, large documents.
+- The store: first launch, every edit across a new store, slow and failing saves, refused imports, choices during an import, several imports, a tab change during an import, edits before loading and after a failed load, files without access, copies left behind, observers that react with a choice, and a long sequence of edits, imports and launches. One stand-in decides when a file operation runs and whether it fails.
+- On Linux, the application's root and both tabs on the SwiftUI stand-in of server control, which `Tests/Settings/SettingsUIHost.swift` extends by tabs, alerts and file dialogs: restored Start and Stop, failed starts, new windows, imports, locked inputs and their recovery, messages of file operations.
 
-The Settings UI consumer uses one installed observation and one before/after boundary pair. The unchanged host observer records the one original invocation and its result.
+`Tests/Settings/native_checks.py --core CORE --out DIR` runs the same application with the built engine on a Linux host with IPv6. Real clients log in while it imports, edits, starts, stops and restarts, with one and four workers.
 
-Original consumer commands, arguments, environment, inherited standard streams, first-choice predicates, device lifecycle, assertions, time limits and cleanup remain in their original files. Admission requires the observation process's actual zero exit and complete bound evidence. The original nonzero consumer status takes precedence over observer or recording errors; applicable observer, status-reader and after-boundary failures still prevent acceptance. An unavailable original status remains unknown and fails verification. Source checks, installed observation, the original consumer and final product checks each retain their own result; earlier failures remain recorded. Physical SideStore and LiveContainer operation require their separate deployment checks.
-
-The model/store suites exercise strict schema, large complete files, all fields and tabs, malformed/corrupt input, absent-file preference import, inaccessible-file preservation, atomic import ordering, no-op write suppression and explicit retry. Repeated mixed roundtrips compare complete snapshots. File identity, contents and modification metadata establish that unchanged selections do not cause another write.
-
-Coordination tests use the actual store with controlled security-scope, coordinator, file-read and cancellation boundaries. They cover failure before access, acquired-access cleanup, missing coordination results and stale completion after edits or Stop. Historical synchronous-store negative controls retain their exact original test sources and expected failing assertions. These controlled outcomes are not physical cloud-provider trials.
-
-`Tests/Settings/run_checks.py` also invokes `async_storage_check.py`. The actual current store executes blocked load/save/import schedules, same-save coalescing, ordered early edits, coherent synchronous reentry, distinct service-intent stamps, migration failure/retry and finite revision boundaries under both unoptimized and optimized Swift. Each behavioral negative control must compile and fail at its specified assertion; a compiler failure, timeout or unrelated runtime crash is not credited as a detected defect. Linux substitutes only UI/provider types; Apple uses the real Combine publisher.
-
-Rollback regression fixtures execute the actual store with a controlled write-boundary filesystem fault that makes its real backup rename fail. They cover failed writes, cancelled and superseded imports, ready-state explicit Off repair, failed-load quarantine without extra reads, malformed repair rejection and validated-import recovery. They preserve backup bytes through repair and separately check ordinary write failure with successful rollback, accepted-import cleanup failure and both rollback paths at the finite revision boundary. Original-code negatives must exit with their exact single failure and verified cleanup in both compiler modes; these controlled filesystem outcomes do not establish physical device or provider behavior.
-
-The Linux publisher boundary retains Combine's nonisolated protocol getter and a non-Sendable publisher type, with subscription and notification confined to MainActor. Removing the store's isolated conformance must separately fail compilation at that exact witness requirement in both optimization modes. These two compiler controls are distinct from the compiled behavioral controls. The host does not model automatic publication by inherited or historical `@Published` owners; current-store reentry uses its own persistent publisher.
-
-Real file/store/controller/Hev tests connect persisted configurations to actual native startup, authentication, cancellation and process restart. Their replies await the explicit durability boundary, after service application. The delayed-completion fixture holds delivery only after a native call has actually returned, allowing a newer real asynchronous import to commit before the older completion is delivered. Both original and current controllers execute with the actual store and native server. An import error must not cause partial service reconfiguration, and a failed ordinary save must not block live Stop.
-
-Simulator tests verify controls, saved intent and tab/setting restoration through actual process relaunches, and separately probe IPv4/IPv6 SOCKS readiness and listener release. File-picker presentation/closing is checked independently from a successful end-to-end transfer through an external provider. SDK compilation, source ownership and the document/frozen-code contract remain separate checks.
-
-Before terminating a process to test durability, the fixture observes the actual Settings loading/saving and Retry Save controls. If an invalid numeric draft leaves its keyboard covering the tab bar, it submits the existing visible Bind IPv4 text field with Return, verifies that every text and secure-field value is unchanged, and requires the real Settings tab to be hittable before tapping it. The Export existence check and save-state wait retain their five-second limits; Start/Stop and native listener deadlines are unchanged. The fixture does not inject a production dismissal control or change a setting to hide the keyboard.
-
-Echo-specific checks exercise 65,536 unique addresses through real JSON import and store recreation, UTF-8-distinct drafts, missing versus invalid Echo keys, and delayed load/provider completion after an unchanged explicit Off. File-presentation tests execute the exact SettingsView action bodies with the actual store: stale provider errors, cancelled imports and delayed exports cannot replace newer transfer feedback. Export completion captures its own presentation identity and cannot replace feedback for a newer file request; a current export failure remains visible. Late exporter callbacks are exercised with controlled delivery, not claimed as a reproduced physical-provider timing fault. These use controlled provider timing and make no physical provider claim.
+`Tests/Settings/SettingsPersistenceUITests.swift` runs in the Simulator: Start, Stop, options and tab across new processes, a refused start that returns refused, an unreadable file with its locked screens and recovery, a failing save whose alert opens once for each failure, and the system's file dialogs: leaving each of them, exporting a file, importing it again, and the alert for a damaged one. `Tests/Settings/verify_saved_file.py` then reads the settings file of the application. The same test also runs in applications with more tabs.
 
 ## Operation and limitations
 
-Use the settings-persistence branch for server configuration plus durable storage, or the integrated release for all six features. The feature workflow and `Build/features.json` identify its exact server dependency. Parent server documents are retained unchanged; the current document reference does not change the frozen executable dependency.
-
-Save errors are visible. Before relying on persistence across reinstall, signing identity or container changes, confirm which container will be retained and preserve an explicit export when needed. Exported JSON includes credentials. An unsigned IPA or a remapped Simulator container does not establish real SideStore or LiveContainer data continuity.
-
-The configured minimum is iOS 17.2 and the primary target is physical iOS 27. Physical first-unlock/file-protection states, external provider behavior, power-loss durability, signed installation and guest-host interaction require separate execution evidence. The configured fixed UDP port and its known multiple-unknown-peer limitation are preserved; loading settings does not introduce a dynamic-port fallback.
+- Nothing has to be saved by hand. If the application ends before a save has finished, the last change can be missing.
+- After "Settings could not be loaded", open the application again or use Retry Loading. If the file stays unusable, import an exported one.
+- Removing the application removes the file. Export the settings before that, and before moving to another way of installation.
+- The password is plain text in the saved file and in every export. In LiveContainer the saved file lies in the folder of the host application, within reach of the host and its other guests.
+- An application version that does not know a key ignores it, and its next save drops the key. Settings of a newer version, such as Periodic UDP Echo, are therefore lost in an older one; export them before going back.
+- A file provider that does not answer keeps later saves waiting until it returns. Changes still take effect, and Stop works.
+- iOS does not launch the application by itself. Saved services resume when the application is opened.
 
 ## Related documents
 
-The [server-control guide](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/feature/server-control/docs/features/server-control.md) defines validation and native lifecycle. The [build and verification guide](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md) separates file, model, native and physical evidence. `docs/documentation.json` describes the current inherited document set and code-preservation boundary.
+- [Server control](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/feature/server-control/docs/features/server-control.md)
+- [Build and verification](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md)
+- [Documentation rules](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/documentation.md)
