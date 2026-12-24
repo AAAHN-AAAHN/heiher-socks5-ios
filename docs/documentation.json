@@ -3,7 +3,7 @@
   "parents": {
     "feature/server-control": "9176406522c871a6d043403d0b8b3178f8926bb2"
   },
-  "frozen_source": "6d92f769c757ac1db673b59518b4820e72678b2b",
+  "frozen_source": "766108c7341a9bef10856b9c8a5228299ce66426",
   "owned_documents": [
     "README.md",
     "docs/features/settings-persistence.md"
