@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from UDPEchoSchedulerTests import gaps, near
+from UDPEchoSchedulerTests import gaps, on_time
 from udp_echo_peer import Probe, addresses
 
 USER = ('test-user', 'test-password')
@@ -147,8 +147,8 @@ def pauses(build, name, period, rounds, connections, misc=''):
     with Server(build, name, misc=misc) as server, Probe(build.probe) as client:
         client.ask(client.server(server), f'on {period} 127.0.0.1')
         client.until(lambda: answers(client) >= rounds, rounds * period / 1000)
-        times = [at - client.sends[0] for at in client.sends[:rounds]]
-        assert near(times, [round * period / 1000 for round in range(rounds)], 0.3), times
+        on_time([at - client.sends[0] for at in client.sends[:rounds]],
+                [round * period / 1000 for round in range(rounds)], 0.3)
         assert client.connections == connections, client.connections
         assert not client.other_texts, client.other_texts
 
@@ -216,7 +216,8 @@ def tests(build):
         'server with an IPv6 target': functools.partial(exchange, targets='::1'),
         'server pause above its limit': functools.partial(pauses, period=61_000, rounds=3, connections=3),
         'server pause below its limit': functools.partial(pauses, period=54_000, rounds=3, connections=1),
-        'server with a limit of 10 s': functools.partial(pauses, period=12_000, rounds=5, connections=5,
+        # A reply 2 s or more after the start lifts this limit. Here replies come after one or five seconds.
+        'server with a limit of 10 s': functools.partial(pauses, period=11_000, rounds=5, connections=5,
                                                          misc='misc:\n  udp-new-timeout: 10000\n'),
     }
     found = {name: functools.partial(test, build, name.replace(' ', '-').replace(',', ''))

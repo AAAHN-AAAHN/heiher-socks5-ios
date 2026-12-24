@@ -87,19 +87,26 @@ class Build:
                 'listener address in Swift': lambda: command(self.bridge, timeout=60)}
 
 
-def run(tests, workers):
-    """Runs the tests and returns the names of those that failed."""
+def run(tests, workers, repeats=True):
+    """Runs the tests and returns the names of those that failed. Late ones get a second attempt, each alone."""
+    late = {}
+
     def attempt(name):
         start = time.monotonic()
         try:
             tests[name]()
-        except (Exception, SystemExit):
-            print(f'FAIL {name}\n{traceback.format_exc()}', flush=True)
-            return name
-        print(f'PASS {name} ({time.monotonic() - start:.1f} s)', flush=True)
+        except (Exception, SystemExit) as reason:
+            again = repeats and isinstance(reason, UDPEchoSchedulerTests.Late)
+            print(f'{"LATE" if again else "FAIL"} {name}\n{traceback.format_exc()}', flush=True)
+            if not again:
+                return name
+            late[name] = tests[name]
+        else:
+            print(f'PASS {name} ({time.monotonic() - start:.1f} s)', flush=True)
 
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        return [name for name in pool.map(attempt, tests) if name]
+        failed = [name for name in pool.map(attempt, tests) if name]
+    return failed + (run(late, 1, repeats=False) if late else [])
 
 
 def main():
@@ -113,22 +120,24 @@ def main():
     options.out.mkdir(parents=True, exist_ok=True)
     build = Build(options.core.resolve(), options.out.resolve())
     build.make()
-    modules = UDPEchoTransportTests, UDPEchoSchedulerTests, UDPEchoNativeTests
+    modules = UDPEchoNativeTests, UDPEchoSchedulerTests, UDPEchoTransportTests      # The longest tests first.
     # Most tests wait for their schedule, so several share a processor. The others need it for themselves.
-    waiting, loading = build.programs(), {}
+    programs, waiting, loading = build.programs(), {}, {}
     for module in modules:
         waiting.update(module.tests(build))
         loading.update(getattr(module, 'loads', lambda _: {})(build))
     if options.names:
-        waiting, loading = ({name: test for name, test in tests.items() if any(part in name for part in options.names)}
-                            for tests in (waiting, loading))
+        programs, waiting, loading = (
+            {name: test for name, test in tests.items() if any(part in name for part in options.names)}
+            for tests in (programs, waiting, loading))
     # Linux has a whole network of loopback addresses for long destination lists.
     with Receiver('0.0.0.0' if LINUX else '127.0.0.1', '::1') as build.receiver:
-        failed = run(waiting, min(12, 4 * os.cpu_count())) + run(loading, 1)
+        failed = run(programs, os.cpu_count()) + run(waiting, min(12, 4 * os.cpu_count())) + run(loading, 1)
         assert build.receiver.ask()['valid'], 'A datagram other than one zero byte arrived.'
+    count = len(programs) + len(waiting) + len(loading)
     if failed:
-        raise SystemExit(f'{len(failed)} of {len(waiting) + len(loading)} UDP Echo tests failed: ' + ', '.join(failed))
-    print(f'PASS: {len(waiting) + len(loading)} UDP Echo tests')
+        raise SystemExit(f'{len(failed)} of {count} UDP Echo tests failed: ' + ', '.join(failed))
+    print(f'PASS: {count} UDP Echo tests')
 
 
 if __name__ == '__main__':

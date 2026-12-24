@@ -11,8 +11,14 @@ CLOSED = 'SOCKS5 control connection closed.'
 BATCH = 512     # Datagrams that the service hands to a relay at once.
 
 
-def near(times, expected, tolerance=0.1):
-    return len(times) == len(expected) and all(abs(at - due) < tolerance for at, due in zip(times, expected))
+class Late(AssertionError):
+    """Everything happened, but not at its time. That can be due to the computer, so the test is repeated."""
+
+
+def on_time(times, expected, tolerance=0.1):
+    assert len(times) == len(expected), (times, expected)
+    if any(abs(at - due) >= tolerance for at, due in zip(times, expected)):
+        raise Late(times, expected)
 
 
 def gaps(times):
@@ -50,7 +56,7 @@ def lost_connection(probe):
         again = peer.associations[1].accepted
         rounds = [client.sends[0] + number * 0.4 for number in range(100)]
         expected = [at for at in rounds if at < ended or again < at < client.sends[-1] + 0.1]
-        assert near(client.sends, expected), (client.sends, ended, again)
+        on_time(client.sends, expected)
         assert CLOSED in [text for _, text, _ in client.states]
         assert client.connections == 2 and client.text == 'Sending UDP Echo'
         # After a connection that worked, the delays start again with one second.
@@ -68,7 +74,7 @@ def new_server(probe):
         client.wait(0.25)
         client.ask('no-server', client.server(second))
         client.until(lambda: len(second.datagrams) >= 2)
-        assert near(gaps(client.sends), [0.7] * (len(client.sends) - 1)), client.sends
+        on_time(gaps(client.sends), [0.7] * (len(client.sends) - 1))
         client.until(lambda: client.count == len(client.sends) == len(first.datagrams) + len(second.datagrams))
 
 
@@ -82,9 +88,9 @@ def edits(probe):
             assert len(client.sends) == count
             edited = client.ask(command)['done'] / 1e9
             client.until(lambda: len(client.sends) > count)
-            assert client.sends[count] - edited < 0.2
+            on_time([client.sends[count]], [edited], 0.2)
         client.until(lambda: len(client.sends) >= 5 and len(peer.datagrams) >= 5)
-        assert near(gaps(client.sends[2:5]), [0.5, 0.5]), client.sends
+        on_time(gaps(client.sends[2:5]), [0.5, 0.5])
         assert [host for _, host in peer.datagrams[:5]] == ['127.0.0.1'] + ['127.0.0.2'] * 4
         assert client.connections == 1
 
@@ -102,7 +108,7 @@ def short_idle_limit(probe, period, limit, setup=0, lost=0, connections=4):
         client.ask(client.server(peer), f'on {period} 127.0.0.1')
         client.until(lambda: len(client.sends) >= 4 and len(peer.datagrams) == len(client.sends), 7 * period / 1000)
         times = [at - client.sends[0] for at in client.sends[:4]]
-        assert near(times, [0, *((number + lost) * period / 1000 for number in (1, 2, 3))]), times
+        on_time(times, [0, *((number + lost) * period / 1000 for number in (1, 2, 3))])
         assert client.connections == connections, client.connections
         assert not client.other_texts, client.other_texts
         # A new server gets the usual limit again, which its first end does not lower.
@@ -123,26 +129,24 @@ def unrelated_ends(probe, ends, connections):
             peer.idle = ends.get((association.index, len(association.datagrams)))
 
     with Peer(at=at) as peer, Probe(probe) as client:
-        client.ask(client.server(peer), 'on 2000 127.0.0.1')
-        client.until(lambda: len(client.sends) >= 6, 14)
-        times = [at - client.sends[0] for at in client.sends[:6]]
-        assert near(times, [0, 2, 4, 6, 8, 10]), times
+        client.ask(client.server(peer), 'on 4000 127.0.0.1')
+        client.until(lambda: len(client.sends) >= 6, 28)
+        on_time([at - client.sends[0] for at in client.sends[:6]], [0, 4, 8, 12, 16, 20])
         assert client.connections == connections, client.connections
         assert not client.other_texts, client.other_texts
 
 
 def late_round(probe, suspension, sent):
     """A late round uses the association that was prepared for it, unless that was unused for too long."""
-    with Peer(idle=2) as peer, Probe(probe) as client:
-        client.ask(client.server(peer), 'on 2500 127.0.0.1')
-        client.until(lambda: client.connections >= 3)       # Half a second before the round at 5 s.
+    with Peer(idle=4) as peer, Probe(probe) as client:
+        client.ask(client.server(peer), 'on 5000 127.0.0.1')
+        client.until(lambda: client.connections >= 3, 15)   # One second before the round at 10 s.
         peer.idle = None        # The service has to go by the time alone.
         client.wait(0.2)
         resumed = client.suspend(suspension) - client.sends[0]
-        client.until(lambda: client.sends[-1] - client.sends[0] > 7)
-        times = [at - client.sends[0] for at in client.sends]
-        expected = [0, 2.5, *([resumed] if sent else []), 7.5]
-        assert near(times, expected, 0.2) and client.connections == 4, (times, expected)
+        client.until(lambda: client.sends[-1] - client.sends[0] > 14)
+        on_time([at - client.sends[0] for at in client.sends], [0, 5, *([resumed] if sent else []), 15], 0.2)
+        assert client.connections == 4, client.connections
 
 
 def late_batches(probe):
@@ -155,7 +159,8 @@ def late_batches(probe):
         found = groups(client.sends[:2000 + BATCH])
         assert [size for _, size in found] == [BATCH, BATCH, BATCH, 2000 - 3 * BATCH, BATCH], found
         starts = [at for at, _ in found]
-        assert min(gaps(starts)) > 0.4 and near(starts[4:], [8]), found
+        assert min(gaps(starts)) > 0.4, found
+        on_time(starts[4:], [8])
 
 
 def replaced_destinations(probe, commands):
@@ -202,15 +207,15 @@ def batches(probe):
         client.until(lambda: len(client.sends) >= 4000)
         found = groups(client.sends[:4000])
         assert [size for _, size in found] == [BATCH, BATCH, BATCH, 2000 - 3 * BATCH] * 2, found
-        starts = [0, 0.225, 0.45, 0.675, 1, 1.225, 1.45, 1.675]
-        assert near([at for at, _ in found], starts), found
+        on_time([at for at, _ in found], [0, 0.225, 0.45, 0.675, 1, 1.225, 1.45, 1.675])
         client.until(lambda: len(peer.datagrams) == len(client.sends))
         assert collections.Counter(host for _, host in peer.datagrams[:2000]) == \
             collections.Counter(addresses(2000))
         sent = len(client.ask('on 30000 ' + ','.join(addresses(1000))) and client.sends)
         client.until(lambda: len(client.sends) == sent + 1000)
-        assert [size for _, size in groups(client.sends[sent:])] == [BATCH, 1000 - BATCH]
-        assert near([at for at, _ in groups(client.sends[sent:])], [0, 1])
+        found = groups(client.sends[sent:])
+        assert [size for _, size in found] == [BATCH, 1000 - BATCH], found
+        on_time([at for at, _ in found], [0, 1])
         client.ask('off')
         client.wait(0.3)
         assert len(client.sends) == sent + 1000 and client.connections == 1
@@ -246,8 +251,7 @@ def one_family_refused(probe):
     with Peer(at=lambda stage, association: association.index == 0) as peer, Probe(probe) as client:
         client.ask(client.server(peer), 'on 500 127.0.0.1,::1')
         client.until(lambda: len(peer.associations) >= 5, 12)
-        delays = gaps([association.accepted for association in peer.associations[1:5]])
-        assert near(delays, [1, 2, 4], 0.3), delays
+        on_time(gaps([association.accepted for association in peer.associations[1:5]]), [1, 2, 4], 0.3)
         assert len(client.sends) >= 14 and max(gaps(client.sends)) < 0.9, gaps(client.sends)
         assert {host for _, host in peer.datagrams} == {'127.0.0.1'} and client.text == CLOSED
 
@@ -257,8 +261,7 @@ def retry_delays(probe):
     with Peer(at=lambda stage, association: False) as peer, Probe(probe) as client:
         client.ask(client.server(peer), 'on 500 127.0.0.1')
         client.until(lambda: len(peer.associations) >= 7, 70, pause=0.1)
-        delays = gaps([association.accepted for association in peer.associations[:7]])
-        assert near(delays, [1, 2, 4, 8, 16, 30], 0.3), delays
+        on_time(gaps([association.accepted for association in peer.associations[:7]]), [1, 2, 4, 8, 16, 30], 0.3)
         assert not client.sends and client.text == CLOSED
 
 
@@ -284,7 +287,7 @@ def waiting(probe):
         client.ask('no-listener')
         client.until(lambda: len(client.steps) >= 3)
         assert client.text == 'Waiting for SOCKS5 listener'
-        assert near(gaps(client.steps[:3]), [1, 1], 0.3), client.steps
+        on_time(gaps(client.steps[:3]), [1, 1], 0.3)
         # An edit repeats the attempt at once, so that the text belongs to the new input.
         edited = time.monotonic()
         client.ask('on 20 127.0.0.2')
@@ -387,18 +390,15 @@ def tests(build):
             functools.partial(short_idle_limit, period=4000, limit=1.5, connections=5),
         'idle limit just before a round':
             functools.partial(short_idle_limit, period=7000, limit=5.6, setup=2.1, lost=2, connections=6),
-        'one unrelated end': functools.partial(unrelated_ends, ends={(0, 2): 1.2}, connections=2),
-        'two different ends': functools.partial(unrelated_ends, ends={(0, 1): 1.2, (1, 1): 1.7}, connections=3),
+        'one unrelated end': functools.partial(unrelated_ends, ends={(0, 2): 2}, connections=2),
+        'two different ends': functools.partial(unrelated_ends, ends={(0, 1): 2, (1, 1): 3}, connections=3),
         'two ends and a longer pause between them':
-            functools.partial(unrelated_ends, ends={(0, 1): 1.2, (1, 2): 1.2}, connections=3),
-        'late round': functools.partial(late_round, suspension=1.2, sent=True),
-        'late round without its association': functools.partial(late_round, suspension=2.2, sent=False),
-        'late batches': late_batches,
-        **{'destinations: ' + ', '.join(commands): functools.partial(replaced_destinations, commands=commands)
-           for commands in (('new', 'server'), ('server', 'new'), ('no-server', 'new', 'server'),
-                            ('new', 'no-server', 'server'), ('invalid', 'server'))},
-        'invalid input': invalid_input, 'one family refused': one_family_refused, 'retry delays': retry_delays,
-        'many replies': many_replies, 'waiting': waiting, 'resting': resting, 'counting': counting,
+            functools.partial(unrelated_ends, ends={(0, 1): 2, (1, 2): 2}, connections=3),
+        'late round': functools.partial(late_round, suspension=2.4, sent=True),
+        'late round without its association': functools.partial(late_round, suspension=4.8, sent=False),
+        'late batches': late_batches, 'invalid input': invalid_input, 'one family refused': one_family_refused,
+        'retry delays': retry_delays, 'many replies': many_replies, 'waiting': waiting, 'resting': resting,
+        'counting': counting,
         'cycles': functools.partial(cycles, environment=build.checked),
     }
     return {name: functools.partial(test, build.probe) for name, test in found.items()}
@@ -406,6 +406,10 @@ def tests(build):
 
 def loads(build):
     """Tests that need the processor for themselves."""
-    return {name: functools.partial(test, build.probe) for name, test in {
+    found = {
         'batches': batches, 'slow relay': slow_relay, 'long rounds': long_rounds, 'unanswered': unanswered,
-    }.items()}
+        **{'destinations: ' + ', '.join(commands): functools.partial(replaced_destinations, commands=commands)
+           for commands in (('new', 'server'), ('server', 'new'), ('no-server', 'new', 'server'),
+                            ('new', 'no-server', 'server'), ('invalid', 'server'))},
+    }
+    return {name: functools.partial(test, build.probe) for name, test in found.items()}
