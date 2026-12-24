@@ -125,8 +125,8 @@ def unrelated_ends(probe, ends, connections):
     ends: seconds without a datagram until the end, by association and its number of datagrams until then
     """
     def at(stage, association):
-        if stage == 'datagram':
-            peer.idle = ends.get((association.index, len(association.datagrams)))
+        # Without a datagram of its own the next association has no limit.
+        peer.idle = ends.get((association.index, len(association.datagrams)))
 
     with Peer(at=at) as peer, Probe(probe) as client:
         client.ask(client.server(peer), 'on 4000 127.0.0.1')
