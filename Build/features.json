@@ -1,6 +1,7 @@
 {
   "name": "settings-persistence",
   "patches": [
+    {"file": "hev-netaddr-result.patch", "repository": "."},
     {"file": "hev-server-lifecycle.patch", "repository": "."},
     {"file": "hev-server-startup-stop.patch", "repository": "."},
     {"file": "hev-server-signals.patch", "repository": "."}

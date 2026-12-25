@@ -35,19 +35,27 @@ final class SettingsStore: @MainActor ObservableObject {
     struct Storage: Sendable {
         var read: @Sendable (URL) throws -> Data = { try SettingsStore.read($0) }
         var write: @Sendable (Data, URL) throws -> Void = { try SettingsStore.write($0, $1) }
-        var imported: @Sendable (URL) throws -> Data = { try SettingsStore.readImported($0) }
+        var imported: @Sendable (URL, NSFileCoordinator) throws -> Data = { try SettingsStore.readImported($0, $1) }
     }
     private struct Import: Sendable {
         let file: URL
-        let tab: AppSettings.Tab
         let cancellation = Cancellation()
         let receipt: CheckedContinuation<Void, Error>
     }
     /// Cancellation is accepted synchronously, including while file I/O is blocked.
+    /// It ends the wait for a file provider, which would hold up every later save.
     private final class Cancellation: @unchecked Sendable {
         private let lock = NSLock()
         private var cancelled = false
-        func cancel() { lock.lock(); cancelled = true; lock.unlock() }
+        private var coordinator: NSFileCoordinator?
+        func cancel() {
+            lock.lock(); cancelled = true; let waiting = coordinator; lock.unlock()
+            waiting?.cancel()
+        }
+        func willWait(with new: NSFileCoordinator) throws {
+            lock.lock(); coordinator = new; lock.unlock()
+            try check()
+        }
         func check() throws {
             lock.lock(); let stopped = cancelled; lock.unlock()
             if stopped { throw SettingsError.superseded }
@@ -83,13 +91,14 @@ final class SettingsStore: @MainActor ObservableObject {
     private let legacy: Legacy
     private var migrationPending = false
     private var busy = false
-    private var revision: UInt64 = 0
     private var durable: AppSettings?
     private var saving: AppSettings?
     private var pending: AppSettings?
     private var pendingImport: Import?
     private var activeImport: Import?
     private var importCount = 0
+    /// The tab opened since the last import was requested. It is newer than the one in the file.
+    private var openedTab: AppSettings.Tab?
     private var earlyEdits: [PartialKeyPath<AppSettings>: (inout AppSettings) -> Void] = [:]
     private var flushWaiters: [CheckedContinuation<Void, Error>] = []
     private var storageFailure: Error?
@@ -142,15 +151,14 @@ final class SettingsStore: @MainActor ObservableObject {
         var next = value
         next[keyPath: path] = newValue
         value = next
-        revision += 1
-        change = Change(revision: revision, origin: .user)
+        change = Change(revision: change.revision + 1, origin: .user)
         if path == \AppSettings.serverRunning { serverRunningChange = change }
+        if path == \AppSettings.selectedTab { openedTab = next.selectedTab }
         if loadState == .ready {
             // Coalesce into the running snapshot too. A repeated choice/flush must
             // not enqueue a duplicate write; returning to an older durable value
             // still requires a write if a different snapshot is already in flight.
-            pending = next == saving || (saving == nil && next == durable &&
-                storageFailure == nil && !migrationPending) ? nil : next
+            pending = next == saving || (saving == nil && next == durable && storageFailure == nil) ? nil : next
             savePending = saving != nil || pending != nil
         } else {
             earlyEdits[path] = { $0[keyPath: path] = newValue }
@@ -159,9 +167,13 @@ final class SettingsStore: @MainActor ObservableObject {
         pump()
     }
 
+    /// An import must end first. After a failed rollback the file can hold a rejected import,
+    /// which only a validated explicit import may replace; a read would silently adopt it.
+    var canRetryLoad: Bool { loadState == .failed && !busy && !(storageFailure is RollbackFailure) }
+
     /// Reads the file again after a failure. The app does this whenever it becomes active.
     func retryLoad() {
-        if loadState == .failed { load() }
+        if canRetryLoad { load() }
     }
 
     /// Repeats a failed save and reports when the storage has nothing left to do. Edits never wait for it.
@@ -182,7 +194,8 @@ final class SettingsStore: @MainActor ObservableObject {
         do {
             try await withCheckedThrowingContinuation { (receipt: CheckedContinuation<Void, Error>) in
                 supersedeImports()
-                pendingImport = Import(file: url, tab: value.selectedTab, receipt: receipt)
+                openedTab = nil
+                pendingImport = Import(file: url, receipt: receipt)
                 pump()
             }
         } catch {
@@ -211,10 +224,6 @@ final class SettingsStore: @MainActor ObservableObject {
 
     private func load() {
         defer { publishChanges() }
-        // A failed rollback can leave a rejected import at the target. When
-        // loading had already failed, only a validated explicit import may
-        // replace that uncertain file; do not silently adopt it on read retry.
-        guard !busy, !(storageFailure is RollbackFailure) else { return }
         busy = true
         loadState = .loading
         let target = fileURL, source = storage, legacy = legacy
@@ -242,8 +251,7 @@ final class SettingsStore: @MainActor ObservableObject {
                     pending = next != durable ? next : nil
                     savePending = pending != nil
                     value = next
-                    revision += 1
-                    change = Change(revision: revision, origin: .load)
+                    change = Change(revision: change.revision + 1, origin: .load)
                     serverRunningChange = change
                     storageFailure = nil
                     errorMessage = nil
@@ -252,8 +260,8 @@ final class SettingsStore: @MainActor ObservableObject {
                     // Never turn an inaccessible/corrupt existing file into a default save.
                     storageFailure = error
                     errorMessage = "Settings could not be loaded: \(error.localizedDescription) " +
-                        "The saved file is unchanged. Until it can be read, the values shown are defaults and " +
-                        "cannot be edited, started or exported. The app tries again when it becomes active. " +
+                        "The saved file is unchanged. Until it can be read, the locked inputs show defaults, and " +
+                        "nothing can be started or exported. The app tries again when it becomes active. " +
                         "The Settings tab can also retry, or import a JSON file that replaces the saved one."
                     loadState = .failed
                 }
@@ -264,7 +272,7 @@ final class SettingsStore: @MainActor ObservableObject {
 
     private func pump() {
         defer { publishChanges() }
-        guard !busy, loadState != .loading else { return }
+        guard !busy else { return }
         if loadState == .ready, let next = pending {
             pending = nil
             saving = next
@@ -279,7 +287,7 @@ final class SettingsStore: @MainActor ObservableObject {
                     case .success:
                         durable = next
                         if cleanup != nil { migrationPending = false }
-                        savePending = value != durable || pending != nil
+                        savePending = pending != nil
                         if !savePending { storageFailure = nil; errorMessage = nil }
                     case .failure(let error):
                         savePending = true
@@ -302,7 +310,6 @@ final class SettingsStore: @MainActor ObservableObject {
             let waiters = flushWaiters; flushWaiters.removeAll()
             for waiter in waiters {
                 if let failure = storageFailure { waiter.resume(throwing: failure) }
-                else if savePending { waiter.resume(throwing: SettingsError.invalid("Settings are not durable yet.")) }
                 else { waiter.resume() }
             }
         }
@@ -337,8 +344,7 @@ final class SettingsStore: @MainActor ObservableObject {
                 // This is the import's linearization point. A subsequent edit may
                 // supersede it, but no later completion can republish this snapshot.
                 var next = prepared.value
-                // A tab opened during the import is newer than the one in the file.
-                if value.selectedTab != request.tab { next.selectedTab = value.selectedTab }
+                if let openedTab { next.selectedTab = openedTab }
                 durable = prepared.value
                 pending = next == durable ? nil : next
                 earlyEdits.removeAll()
@@ -346,8 +352,7 @@ final class SettingsStore: @MainActor ObservableObject {
                 storageFailure = nil
                 errorMessage = nil
                 value = next
-                revision += 1
-                change = Change(revision: revision, origin: .imported)
+                change = Change(revision: change.revision + 1, origin: .imported)
                 serverRunningChange = change
                 loadState = .ready
             }
@@ -356,18 +361,15 @@ final class SettingsStore: @MainActor ObservableObject {
             io.async { [self] in
                 let cleanup = Result {
                     if rejection != nil { try Self.rollback(prepared.backup, target: target) }
-                    else if let backup = prepared.backup { try FileManager.default.removeItem(at: backup) }
+                    // A copy that stays is removed at the next launch.
+                    else if let backup = prepared.backup { try? FileManager.default.removeItem(at: backup) }
                     if cleanupMigration { legacy.clear() }
                 }
                 DispatchQueue.main.async { [self] in
                     busy = false
                     activeImport = nil
                     if case .failure(let error) = cleanup {
-                        if rejection != nil { failedRollback(error) }
-                        else {
-                            storageFailure = error
-                            errorMessage = "Settings transaction cleanup failed: \(error.localizedDescription)"
-                        }
+                        failedRollback(error)
                         request.receipt.resume(throwing: error)
                     } else {
                         if cleanupMigration { migrationPending = false }
@@ -381,9 +383,12 @@ final class SettingsStore: @MainActor ObservableObject {
     }
 
     private nonisolated static func prepare(_ request: Import, target: URL, storage: Storage) throws -> Prepared {
-        let data = try storage.imported(request.file)
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        try request.cancellation.willWait(with: coordinator)
+        let data = Result { try storage.imported(request.file, coordinator) }
+        // A cancelled wait is an error, too. It must not hide the newer choice that ended the import.
         try request.cancellation.check()
-        let next = try AppSettings.decoded(data)
+        let next = try AppSettings.decoded(data.get())
         _ = try next.server.configuration()
         let encoded = try next.encoded()
         try request.cancellation.check()
@@ -428,7 +433,7 @@ final class SettingsStore: @MainActor ObservableObject {
             // Same directory/filesystem: atomically restore the original file or
             // symlink, including an unreadable former configuration.
             guard rename(backup.path, target.path) == 0 else {
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                throw SettingsError.invalid(String(cString: strerror(errno)) + ".")
             }
         } else {
             do { try FileManager.default.removeItem(at: target) }
@@ -451,12 +456,12 @@ final class SettingsStore: @MainActor ObservableObject {
         #endif
         try data.write(to: url, options: options)
     }
-    private nonisolated static func readImported(_ url: URL) throws -> Data {
+    private nonisolated static func readImported(_ url: URL, _ coordinator: NSFileCoordinator) throws -> Data {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         var coordinationError: NSError?
         var result: Result<Data, Error>?
-        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &coordinationError) { url in
+        coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { url in
             result = Result { try read(url) }
         }
         if let coordinationError { throw coordinationError }

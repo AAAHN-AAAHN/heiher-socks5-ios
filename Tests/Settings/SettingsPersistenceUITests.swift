@@ -4,7 +4,7 @@ import XCTest
 /// What a new process of the actual app finds again, with the Server and Settings tabs alone or among others.
 /// Every test ends with the same saved settings, which verify_saved_file.py then reads from the app's folder.
 final class SettingsPersistenceUITests: XCTestCase {
-    private let refusal = "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535."
+    private let refusal = "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535. Then press Start."
     private let orientations = [("portrait", UIDeviceOrientation.portrait), ("landscape", .landscapeLeft)]
 
     @MainActor func testStartStopFieldsAndTabReturnInANewProcess() {
@@ -290,7 +290,7 @@ final class SettingsPersistenceUITests: XCTestCase {
             address.typeText("\n")
             XCTAssertTrue(waitUntil { !app.keyboards.firstMatch.exists })
         }
-        let tab = app.tabBars.buttons[name]
+        let tab = app.tab(name)
         let screen = name == "Server" ? app.buttons["Start"] : app.navigationBars[name]
         XCTAssertTrue(waitUntil { tab.exists && tab.isHittable })
         tab.tap(until: { screen.exists })

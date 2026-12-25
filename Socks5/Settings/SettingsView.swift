@@ -16,7 +16,7 @@ struct SettingsDocument: FileDocument {
     }
 }
 
-/// Why the saved settings cannot be edited yet. The roots show it above every locked input.
+/// Why the saved settings cannot be edited yet. The roots show it above the server form.
 @MainActor
 struct SettingsNotice: View {
     @ObservedObject var settings: SettingsStore
@@ -25,6 +25,7 @@ struct SettingsNotice: View {
         if let reason = settings.lockReason {
             Text(reason)
                 .font(.footnote)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
         }
     }
@@ -144,7 +145,7 @@ struct SettingsView: View {
                             }
                         } else {
                             Button("Retry Loading") { settings.retryLoad() }
-                                .disabled(settings.loadState == .loading)
+                                .disabled(!settings.canRetryLoad)
                         }
                     }
                 } else if let reason = settings.lockReason {

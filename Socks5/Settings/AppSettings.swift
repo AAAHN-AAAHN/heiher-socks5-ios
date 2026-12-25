@@ -19,27 +19,6 @@ struct AppSettings: Codable, Equatable, Sendable {
         var continuousLocation = false
         var silentAudio = false
         var periodicUDPEcho = UDPEcho()
-
-        private enum CodingKeys: String, CodingKey {
-            case continuousLocation, silentAudio, periodicUDPEcho
-        }
-
-        init(continuousLocation: Bool = false, silentAudio: Bool = false,
-             periodicUDPEcho: UDPEcho = UDPEcho()) {
-            self.continuousLocation = continuousLocation
-            self.silentAudio = silentAudio
-            self.periodicUDPEcho = periodicUDPEcho
-        }
-
-        init(from decoder: Decoder) throws {
-            let fields = try decoder.container(keyedBy: CodingKeys.self)
-            continuousLocation = try fields.decode(Bool.self, forKey: .continuousLocation)
-            silentAudio = try fields.decode(Bool.self, forKey: .silentAudio)
-            // Only absence supplies defaults. Explicit null and incomplete
-            // objects are invalid; unknown historical fields remain inert.
-            periodicUDPEcho = fields.contains(.periodicUDPEcho) ?
-                try fields.decode(UDPEcho.self, forKey: .periodicUDPEcho) : UDPEcho()
-        }
     }
 
     var version = 1
@@ -58,6 +37,20 @@ struct AppSettings: Codable, Equatable, Sendable {
         let value = try JSONDecoder().decode(Self.self, from: data)
         guard value.version == 1 else { throw SettingsError.invalid("Unsupported settings version.") }
         return value
+    }
+}
+
+/// In an extension this leaves the memberwise initializer in place.
+extension AppSettings.Background {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        continuousLocation = try fields.decode(Bool.self, forKey: .continuousLocation)
+        silentAudio = try fields.decode(Bool.self, forKey: .silentAudio)
+        // Only absence supplies defaults. Explicit null and incomplete
+        // objects are invalid; unknown historical fields remain inert.
+        if fields.contains(.periodicUDPEcho) {
+            periodicUDPEcho = try fields.decode(UDPEcho.self, forKey: .periodicUDPEcho)
+        }
     }
 }
 

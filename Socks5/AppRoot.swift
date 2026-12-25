@@ -39,8 +39,8 @@ struct AppRoot: View {
                             errorMessage: settings.loadState == .ready ? settings.errorMessage : nil)
                     .disabled(settings.loadState != .ready)
             }
-                .tabItem { Label("Server", systemImage: "network") }
-                .tag(AppSettings.Tab.server)
+            .tabItem { Label("Server", systemImage: "network") }
+            .tag(AppSettings.Tab.server)
             SettingsView(settings: settings, dialogs: $dialogs)
                 .tabItem { Label("Settings", systemImage: "square.and.arrow.up") }
                 .tag(AppSettings.Tab.settings)
