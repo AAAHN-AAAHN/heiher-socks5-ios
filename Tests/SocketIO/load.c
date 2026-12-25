@@ -9,6 +9,7 @@
  * of the servers in KiB. */
 #include <arpa/inet.h>
 #include <assert.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -136,6 +137,16 @@ exchange (int fd, const void *request, size_t length, void *reply, size_t want)
     expect (recv (fd, reply, want, MSG_WAITALL), want);
 }
 
+/* The limit of a socket does not apply to accept on macOS. */
+static int
+next_connection (int listener)
+{
+    struct pollfd waiting = { .fd = listener, .events = POLLIN };
+
+    expect (poll (&waiting, 1, 30000), 1);
+    return accept (listener, NULL, NULL);
+}
+
 /* Returns the port in the reply. */
 static int
 request (int fd, int server, int command, int port)
@@ -228,10 +239,10 @@ open_stream (int server)
 {
     int listener = bound_socket (SOCK_STREAM);
 
-    expect (listen (listener, 1), 0);
+    expect (listen (listener, SOMAXCONN), 0);
     fds[server] = bound_socket (SOCK_STREAM);
     request (fds[server], server, 1, port_of (listener));
-    start (receive_stream, (void *)(intptr_t)accept (listener, NULL, NULL));
+    start (receive_stream, (void *)(intptr_t)next_connection (listener));
 }
 
 static void
@@ -247,7 +258,7 @@ static void
 open_listener (int server)
 {
     fds[server] = bound_socket (SOCK_STREAM);
-    expect (listen (fds[server], 1), 0);
+    expect (listen (fds[server], SOMAXCONN), 0);
 }
 
 static void
@@ -258,7 +269,7 @@ make_connections (int server)
         char byte;
 
         request (fd, server, 1, port_of (fds[server]));
-        other = accept (fds[server], NULL, NULL);
+        other = next_connection (fds[server]);
         expect (send (other, "x", 1, 0), 1);
         expect (recv (fd, &byte, 1, 0), 1);
         close (other);

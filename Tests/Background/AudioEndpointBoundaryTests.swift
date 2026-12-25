@@ -305,6 +305,7 @@ private let single: [String: AudioCase] = [
         await screen.startPlaying()
         // Only a player that failed to decode is replaced. The session stays as it is.
         for (plays, created, report) in [(2, 2, "error"), (3, 3, "failed"), (4, 3, "finished")] {
+            await screen.keepPlaying { sim.count("buffer-get") }
             let delegate = sim.use { $0.delegates.last! }
             if report == "error" { delegate.audioPlayerDecodeErrorDidOccur(player, error: nil) }
             else { delegate.audioPlayerDidFinishPlaying(player, successfully: report == "finished") }

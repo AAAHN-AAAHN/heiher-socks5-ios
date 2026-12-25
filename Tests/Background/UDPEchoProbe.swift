@@ -19,13 +19,8 @@ private final class Trace: @unchecked Sendable {
 
     private func countSockets() {
         guard countsSockets else { return }
-        // After the standard streams a program gets the lowest free descriptors. SOCK_STREAM is 1, SOCK_DGRAM is 2.
-        let types = (3..<Int32(64)).map { descriptor in
-            var type: Int32 = 0, length = socklen_t(MemoryLayout<Int32>.size)
-            getsockopt(descriptor, SOL_SOCKET, SO_TYPE, &type, &length)
-            return type
-        }
-        for kind in 1...2 { sockets[kind - 1] = max(sockets[kind - 1], types.filter { $0 == kind }.count) }
+        let open = openSockets()
+        for kind in 1...2 { sockets[kind - 1] = max(sockets[kind - 1], open.filter { $0 == kind }.count) }
     }
 
     /// A socket call with its bytes, negative if received, or a request for the server or statistics.

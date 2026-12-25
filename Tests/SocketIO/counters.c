@@ -375,11 +375,15 @@ test_order (void)
 
 static enum place pause_place;
 
+/* Adds bytes to the peer, or begins a session without one. */
 static void *
-add_paused (void *peer)
+run_paused (void *peer)
 {
     pause_at = pause_place;
-    hev_worker_meter_peer_add (peer, 100, 200);
+    if (peer)
+        hev_worker_meter_peer_add (peer, 100, 200);
+    else
+        hev_worker_meter_begin_session ();
     return NULL;
 }
 
@@ -391,7 +395,7 @@ start_paused (HevWorkerMeterPeer *peer, enum place place)
     pause_place = place;
     atomic_store (&paused, 0);
     atomic_store (&resume, 0);
-    assert (!pthread_create (&thread, NULL, add_paused, peer));
+    assert (!pthread_create (&thread, NULL, run_paused, peer));
     while (!atomic_load (&paused))
         sched_yield ();
     return thread;
@@ -545,8 +549,11 @@ hold_row (uint64_t id, uint64_t order, const char *address, uint64_t in,
 static void *
 hold_snapshot (void *result)
 {
-    *(size_t *)result =
-        hev_worker_meter_try_snapshot (hold_row, rows, NULL, NULL);
+    uint64_t in = 123, out = 456;
+    size_t count = hev_worker_meter_try_snapshot (hold_row, rows, &in, &out);
+
+    assert (count != SIZE_MAX || (in == 123 && out == 456));
+    *(size_t *)result = count;
     return NULL;
 }
 
@@ -590,7 +597,10 @@ test_registry_gate (void)
     finish_held (thread);
     assert (result == SIZE_MAX);
     assert (snapshot () == 1);
-    hev_worker_meter_begin_session ();
+    /* Nobody reads the last session while its memory is freed. */
+    thread = start_paused (NULL, RANKED);
+    assert (hev_worker_meter_try_snapshot (NULL, NULL, NULL, NULL) == SIZE_MAX);
+    finish_paused (thread);
     assert (!known_addresses ());
 
     worker = hev_worker_meter_new ();
@@ -611,11 +621,10 @@ static uint32_t
 address_in (unsigned third)
 {
     for (uint32_t ip = 0x0a000a00;; ip++) {
-        struct sockaddr_in addr = { .sin_family = AF_INET,
-                                    .sin_addr.s_addr = htonl (ip) };
-        Address key;
+        Address key = { .family = AF_INET };
+        uint32_t net = htonl (ip);
 
-        assert (!address_parse (&key, (struct sockaddr *)&addr, sizeof (addr)));
+        memcpy (key.ip, &net, sizeof (net));
         if (address_hash (&key) / (BUCKETS / 3 + 1) == third)
             return ip;
     }

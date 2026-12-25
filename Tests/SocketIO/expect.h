@@ -7,9 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define expect(found, wanted)                                                  \
+#define expect(found, wanted) \
     expect_number (found, wanted, #found, __FILE__, __LINE__)
-#define expect_text(found, wanted)                                             \
+#define expect_text(found, wanted) \
     expect_string (found, wanted, #found, __FILE__, __LINE__)
 
 static inline void

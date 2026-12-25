@@ -261,7 +261,7 @@ final class SettingsStore: @MainActor ObservableObject {
                     storageFailure = error
                     errorMessage = "Settings could not be loaded: \(error.localizedDescription) " +
                         "The saved file is unchanged. Until it can be read, the locked inputs show defaults, and " +
-                        "nothing can be started or exported. The app tries again when it becomes active. " +
+                        "neither Start nor Export works. The app tries again when it becomes active. " +
                         "The Settings tab can also retry, or import a JSON file that replaces the saved one."
                     loadState = .failed
                 }

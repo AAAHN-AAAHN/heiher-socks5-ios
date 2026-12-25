@@ -118,7 +118,7 @@ index f932e9ebcc7629a79bf6079a4e504e69ff9ea150..3b3bf3234e9ddd48772acecb944a967f
  
  #endif /* __HEV_SOCKET_FACTORY_H__ */
 diff --git a/src/hev-socks5-proxy.c b/src/hev-socks5-proxy.c
-index f903f7ffa223e21e3595e026a3828d5776051f64..feae0e39fb43353d010b5364c1ed9c222e65cf25 100644
+index f903f7ffa223e21e3595e026a3828d5776051f64..6974225ef8e47cacb87462be9beeb99b3c078963 100644
 --- a/src/hev-socks5-proxy.c
 +++ b/src/hev-socks5-proxy.c
 @@ -299,6 +299,32 @@ exit:
@@ -126,18 +126,14 @@ index f903f7ffa223e21e3595e026a3828d5776051f64..feae0e39fb43353d010b5364c1ed9c22
  }
  
 +static HevSocks5ListenerInfo listener;
-+static HevSocks5ListenerInfo listener_info;
++static int listener_ready;
 +static HevMutex listener_mutex = HEV_MUTEX_INITIALIZER;
 +
 +static void
 +hev_socks5_proxy_set_listener (int ready)
 +{
 +    hev_mutex_lock (&listener_mutex);
-+    /* A stop sets SYNC_WAIT before it withdraws and leaves SYNC_SENT. */
-+    if (ready && !(atomic_load (&tsync) & (SYNC_WAIT | SYNC_SENT)))
-+        listener_info = listener;
-+    else
-+        memset (&listener_info, 0, sizeof (listener_info));
++    listener_ready = ready;
 +    hev_mutex_unlock (&listener_mutex);
 +}
 +
@@ -145,7 +141,11 @@ index f903f7ffa223e21e3595e026a3828d5776051f64..feae0e39fb43353d010b5364c1ed9c22
 +hev_socks5_proxy_get_listener (HevSocks5ListenerInfo *info)
 +{
 +    hev_mutex_lock (&listener_mutex);
-+    *info = listener_info;
++    /* A stop can run in a signal handler, so it only leaves SYNC_SENT. */
++    if (listener_ready && !(atomic_load (&tsync) & SYNC_SENT))
++        *info = listener;
++    else
++        memset (info, 0, sizeof (HevSocks5ListenerInfo));
 +    hev_mutex_unlock (&listener_mutex);
 +
 +    return info->port != 0;
@@ -182,15 +182,6 @@ index f903f7ffa223e21e3595e026a3828d5776051f64..feae0e39fb43353d010b5364c1ed9c22
      hev_socks5_worker_start (worker_list[0].worker);
  
      hev_task_system_run ();
-@@ -491,6 +524,8 @@ retry:
-         goto retry;
-     }
- 
-+    hev_socks5_proxy_set_listener (0);
-+
-     if (res & SYNC_SEND) {
-         res = atomic_fetch_or (&tsync, SYNC_SENT);
-         if (!(res & SYNC_SENT)) {
 diff --git a/src/hev-socks5-proxy.h b/src/hev-socks5-proxy.h
 index 3040a5e7a36da29496721dd24dee873120806cc6..ec386d9f8f85a01f360cc6fde358f6839b38a9e0 100644
 --- a/src/hev-socks5-proxy.h

@@ -66,6 +66,8 @@ def main(core, mode, out):
         if sys.platform == 'linux':
             clients = [(workers, family, free_port()) for workers in (1, 4, 8) for family in (4, 6)]
             test('accept_reset', variants=('optimized',), arguments=clients)
+        else:
+            print('NOT RUN: a client that resets its connection before the session starts needs Linux', flush=True)
         run(sys.executable, HERE / 'integration.py', '--host', host, '--out', out / 'network', limit=300)
         run(sys.executable, HERE / 'restart.py', '--host', host, '--out', out / 'restart')
     print(f'PASS: socket metering, {mode} transfers')
