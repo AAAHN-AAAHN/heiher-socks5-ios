@@ -9,7 +9,7 @@
   "owns": [
     "Patches/hev-netaddr-result.patch",
     "Patches/hev-server-",
-    "Socks5.xcodeproj/",
+    "Socks5.xcodeproj/project.pbxproj",
     "Socks5/AppRoot.swift",
     "Socks5/ContentView.swift",
     "Socks5/Info.plist",
