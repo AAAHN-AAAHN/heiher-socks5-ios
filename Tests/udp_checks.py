@@ -74,6 +74,8 @@ def main():
     options = parser.parse_args()
     core, out = options.core.resolve(), options.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    if sys.platform != 'linux':
+        print('NOT RUN: segmentation offload, and the code for other systems, need Linux')
     server = core / 'bin/hev-socks5-server'
     lifetimes = list(udp_lifetime.tests(server, out))  # Starts the test that takes a minute.
     tests = [*c_tests(core, out), *udp_network.tests(server, out), *lifetimes,
