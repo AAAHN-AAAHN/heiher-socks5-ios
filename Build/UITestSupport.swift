@@ -82,12 +82,20 @@ extension XCTestCase {
         }
         if answered { return }
         continueAfterFailure = true
-        let tab = app.tabBars.buttons["Server"]
+        let tab = app.tab("Server")
         if tab.exists && tab.isHittable { tab.tap() }
         capture("server-without-answer")
         let texts = app.staticTexts.allElementsBoundByIndex.map { $0.label }
         continueAfterFailure = false
         XCTFail("\(rule). The greetings met \(met.joined(separator: "; then ")). The app shows \(texts)", file: file, line: line)
+    }
+}
+
+extension XCUIApplication {
+    /// The button of a tab. An iPad shows its tabs at the top, outside of a tab bar.
+    @MainActor func tab(_ name: String) -> XCUIElement {
+        let button = tabBars.buttons[name]
+        return button.exists ? button : buttons[name].firstMatch
     }
 }
 

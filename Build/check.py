@@ -3,7 +3,6 @@
 from functools import cache
 import hashlib
 import json
-import os
 from pathlib import Path
 import plistlib
 import re
@@ -14,13 +13,14 @@ import sys
 import time
 import zipfile
 
-from repository import FEATURES, MANIFEST, PARENTS, ROOT, document, git, lineage, require, stamp, tree
+from repository import FEATURES, MANIFEST, PARENTS, ROOT, document, execute, git, lineage, require, stamp, tree
 
 CONFIG = json.loads((ROOT / FEATURES).read_bytes())
 UPSTREAM = json.loads((ROOT / 'Build/upstream.json').read_bytes())
 FRAMEWORK = ROOT / 'HevSocks5Server.xcframework'
 OUT = ROOT / 'artifacts' / CONFIG['name']
 CHECK_LIMIT = 1800  # Seconds one declared check may take.
+STAGES = ('source', 'native', 'host', 'apple', 'package')
 
 
 def source(folder, ref):
@@ -32,21 +32,30 @@ def source(folder, ref):
 def inheritance():
     """Each inherited file is its owner's version unless this branch declares the change."""
     branch, refs = lineage(ROOT)
+    require(refs['upstream'] == UPSTREAM['upstream_app'], 'Build/upstream.json names another application commit')
     trees = {name: tree(ROOT, ref) for name, ref in refs.items()}
     above = {}
     for name, parents in PARENTS.items():
         above[name] = set(parents).union(*(above[parent] for parent in parents))
 
+    def owners(name, path):
+        """The branches that provide a path to name, several if none of them has the changes of the others."""
+        found = {origin(parent, path) for parent in PARENTS[name]}
+        return found - set().union(*(above[owner] for owner in found))
+
     @cache
     def origin(name, path):
         """The branch that provides name's version of a path."""
-        found = {origin(parent, path) for parent in PARENTS[name]}
-        found -= set().union(*(above[owner] for owner in found))
+        found = owners(name, path)
         versions = {trees[owner].get(path) for owner in found}
         return min(found) if versions == {trees[name].get(path)} else name
 
     own = [path for path in sorted(set().union(*trees.values()))
            if not document(path) and path not in (MANIFEST, FEATURES) and origin(branch, path) == branch]
+    for path, parent in CONFIG.get('takes', {}).items():
+        require(path in own and parent in owners(branch, path), f'{parent} does not provide a version of {path} to choose')
+        require(trees[branch].get(path) == trees[parent].get(path), f'{path} is not the version of {parent}')
+        own.remove(path)
     for path in own:
         require(path.startswith(tuple(CONFIG['owns'])), 'Undeclared change of an inherited file: ' + path)
     for prefix in CONFIG['owns']:
@@ -79,6 +88,8 @@ def composition():
     require(files == baseline['files'], 'The committed framework differs from its record')
     patches = {path.name for path in (ROOT / 'Patches').glob('*')}
     require(patches == {patch['file'] for patch in CONFIG['patches']}, 'Undeclared or missing patch')
+    for check in CONFIG['checks']:
+        require(check['stage'] in STAGES, f'Unknown stage of {check["name"]}: {check["stage"]}')
     for key in ('checks', 'ui'):
         names = [entry['name'] for entry in CONFIG[key]]
         require(len(names) == len(set(names)), 'Duplicate name in ' + key)
@@ -87,7 +98,7 @@ def composition():
     require(len(objects) == len(set(objects)), 'Duplicate Xcode object')
     for path in (ROOT / 'Socks5').rglob('*.swift'):
         text = path.read_bytes()
-        require(path.name + ' in Sources' in project, 'Not compiled: ' + path.name)
+        require(f'/* {path.name} in Sources */' in project, 'Not compiled: ' + path.name)
         require(text.isascii() and not re.search(rb'[\t\r]| $', text, re.M), 'Swift source format: ' + path.name)
     print('PASS: framework record, patches, checks and Xcode project')
 
@@ -132,10 +143,9 @@ def formatting(core):
 
 
 def run(stage, mode=''):
-    """Run the declared checks of a stage, keep each complete log and report every failure."""
+    """Run the declared checks of a stage, keep each complete log and report every failure and every test that cannot run here."""
     product = ROOT / '.build' / CONFIG['name']
-    values = {'mode': mode, 'core': ROOT / '.build/core', 'framework': product / FRAMEWORK.name,
-              'app': product / 'Socks5.xcarchive/Products/Applications/Socks5.app'}
+    values = {'mode': mode, 'core': ROOT / '.build/core', 'app': product / 'Socks5.xcarchive/Products/Applications/Socks5.app'}
     failed = []
     for check in CONFIG['checks']:
         if check['stage'] != stage:
@@ -146,19 +156,14 @@ def run(stage, mode=''):
         out.mkdir(parents=True)
         command = [part.format(out=out, **values) for part in check['command']]
         started = time.monotonic()
-        with log.open('wb') as stream:
-            process = subprocess.Popen(command, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT,
-                                       start_new_session=True)
-            try:
-                result = process.wait(CHECK_LIMIT)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
-                result = f'no result after {CHECK_LIMIT} s'
-        print(f'{"FAIL" if result else "PASS"} {name} ({time.monotonic() - started:.0f} s)', flush=True)
+        result = execute(command, log, CHECK_LIMIT, cwd=ROOT)
+        lines = log.read_text(errors='replace').splitlines()
+        missing = [line for line in lines if line.startswith('NOT RUN')]
+        state = 'FAIL' if result else 'NOT RUN' if missing and missing == lines else 'PASS'
+        print('\n'.join([f'{state} {name} ({time.monotonic() - started:.0f} s)', *missing]), flush=True)
         if result:
             failed.append(name)
-            print('\n'.join(log.read_text(errors='replace').splitlines()[-150:]), f'\nEnd of {log}: {result}', flush=True)
+            print('\n'.join(lines[-150:]), f'\nEnd of {log}: {result}', flush=True)
     require(not failed, f'{stage} checks: ' + ', '.join(failed))
 
 
@@ -192,8 +197,8 @@ def package(archive):
             'Unexpected code in the app')
     binary = app / 'Socks5'
     build = output('xcrun', 'vtool', '-show-build', binary)
-    require(output('lipo', '-archs', binary).split() == ['arm64'] and 'platform IOS' in build
-            and 'minos 17.2' in build and re.search(r'sdk 27\.', build), 'Unexpected target:\n' + build)
+    require(output('lipo', '-archs', binary).split() == ['arm64'] and 'platform IOS\n' in build
+            and 'minos 17.2\n' in build and re.search(r'sdk 27\.', build), 'Unexpected target:\n' + build)
     require(subprocess.run(['codesign', '-d', binary], capture_output=True).returncode != 0, 'The app is signed')
     symbols = archive / 'dSYMs/Socks5.app.dSYM/Contents/Resources/DWARF/Socks5'
     identities = [output('xcrun', 'dwarfdump', '--uuid', path).split()[1] for path in (binary, symbols)]
@@ -218,6 +223,7 @@ def ipa(path, app):
 
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit('FAIL: stopped'))
     command, arguments = sys.argv[1], sys.argv[2:]
     if command == 'name':
         require(re.fullmatch('[a-z][a-z-]*', CONFIG['name']), 'Invalid composition name')

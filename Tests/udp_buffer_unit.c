@@ -281,7 +281,8 @@ histories (void)
         now_ms = ((uint64_t)history + 1) * UINT32_MAX - 1000000;
         for (event = 0; event < EVENTS; event++) {
             unsigned int size = random_number () % 100001;
-            unsigned int before;
+            unsigned int before = buffer.clean_ts;
+            unsigned int steps = buffer.steps;
 
             now_ms += random_number () % 7000;
             if (event % 5)
@@ -290,6 +291,8 @@ histories (void)
             sizes[event] = size;
             if (size > UDP_BUF_SIZE)
                 need (&buffer, size);
+            /* Neither a need nor a growth moves the next cleanup. */
+            assert (!steps || buffer.clean_ts == before);
             before = buffer.clean_ts;
             udp_buffer_clean (&buffer);
             if (buffer.steps && buffer.clean_ts != before) {

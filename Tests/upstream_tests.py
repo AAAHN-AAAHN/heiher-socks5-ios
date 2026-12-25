@@ -27,9 +27,12 @@ def run(core, *options):
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     print(result.stdout, flush=True)
     count = re.search(r'^Ran (\d+) tests? ', result.stdout, re.M)
-    if not count or 'skipped=' in result.stdout:
+    failed = set(re.findall(r'^(?:FAIL|ERROR): (\S+) ', result.stdout, re.M))
+    # A module that cannot be loaded has a dotted name. A failed cleanup has none, only the exit status shows it.
+    if (not count or 'skipped=' in result.stdout or bool(result.returncode) != bool(failed)
+            or any('.' in name for name in failed)):
         raise SystemExit('FAIL: the suite did not run completely')
-    return int(count[1]), set(re.findall(r'^(?:FAIL|ERROR): (\w+) ', result.stdout, re.M))
+    return int(count[1]), failed
 
 
 def main(core):

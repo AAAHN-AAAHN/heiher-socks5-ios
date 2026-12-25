@@ -37,10 +37,10 @@ def server(config, case):
         with listener.accept()[0] as client:
             client.settimeout(5)
             assert read(client, 3) == b'\x05\x01\x00'
-            client.sendall(b'\x05\x00')
+            client.sendall(b'\x05\xff' if case == 'refused-method' else b'\x05\x00')
             request = read(client, 10)
             address = socket.inet_ntoa(request[4:8]), struct.unpack('!H', request[8:])[0]
-            client.sendall(b'\x05\x00\x00' + replies.get(case, replies['ipv4']) + bytes(2))
+            client.sendall((b'\x05\x01\x00' if case == 'refused-connect' else b'\x05\x00\x00') + replies.get(case, replies['ipv4']) + bytes(2))
             payload = read(client, 12)
             with socket.create_connection(address, 3) as echo:
                 echo.settimeout(5)
@@ -56,7 +56,8 @@ def server(config, case):
 
 def main():
     reasons = {'invalid': 'Invalid SOCKS reply address type', 'empty-domain': 'Empty SOCKS reply domain',
-               'worker-eof': 'Echo worker did not complete the round trip', 'wrong-payload': 'AssertionError'}
+               'worker-eof': 'Echo worker did not complete the round trip', 'wrong-payload': 'AssertionError',
+               'refused-method': 'AssertionError', 'refused-connect': 'AssertionError'}
     for case in ('ipv4', 'ipv6', 'domain', *reasons):
         with tempfile.TemporaryDirectory(prefix='tcp-smoke-contract-') as directory:
             root = Path(directory)
