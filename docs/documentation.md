@@ -33,7 +33,7 @@ UDP compatibility is the parent of traffic statistics and background, server con
 
 ## Design rationale and resource cost
 
-Exact copies let a detached checkout contain its complete documentation without a second edited version. The frozen commit separates work on documents from work on code: the verified code stays recognizable when only its explanation improves. Checking costs a few seconds during verification and nothing in the application.
+Exact copies let a detached checkout contain its complete documentation without a second edited version. The frozen commit separates work on documents from work on code: the verified code stays recognizable when only its explanation improves. Checking takes a few seconds, the test of the checker up to a minute, both only during verification.
 
 ## Verification contract
 
