@@ -139,7 +139,7 @@ test_connect (HevSocks5 *base)
     struct sockaddr_in6 listening, addr;
     int listener = open_socket (SOCK_STREAM, "::1", &listening);
 
-    expect (listen (listener, 1), 0);
+    expect (listen (listener, SOMAXCONN), 0);
     for (int unspecified = 0; unspecified < 2; unspecified++) {
         for (lookup_fails = 0; lookup_fails < 2; lookup_fails++) {
             const char *name = unspecified && lookup_fails ? "Unattributed" :
@@ -213,9 +213,8 @@ test_sockets (HevSocks5 *base)
                                        (struct sockaddr *)&addr[0], len, NULL,
                                        NULL),
             9);
-    expect (hev_task_io_socket_recvfrom (udp[0], data, 4, 0,
-                                         (struct sockaddr *)&from, &len, NULL,
-                                         NULL),
+    expect (hev_task_io_socket_recvfrom (
+                udp[0], data, 4, 0, (struct sockaddr *)&from, &len, NULL, NULL),
             4);
     expect (lookups, 1);
     check ((Row[]){ { "10.0.0.9", 23, 17 },

@@ -96,7 +96,8 @@ main (int argc, char **argv)
     wait_for_workers (atoi (argv[1]));
     client = connect_client (local, ipv6 ? "::1" : "::ffff:127.0.0.1", port);
     expect (send (client, "\x05\x01\x00", 3, 0), 3);
-    expect (setsockopt (client, SOL_SOCKET, SO_LINGER, &linger, sizeof (linger)),
+    expect (setsockopt (client, SOL_SOCKET, SO_LINGER, &linger,
+                        sizeof (linger)),
             0);
     close (client);
     while (sent_total () != 3)
