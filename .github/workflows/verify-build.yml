@@ -29,7 +29,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Require the current head of every parent branch
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || inputs.ipa
         run: python3 Build/check.py current
       - name: Install the upstream C formatter and the tools of its tests
         run: |
@@ -58,7 +58,7 @@ jobs:
       - *checkout
       - run: bash Build/build.sh product
       - name: Keep the framework and the archived app with their permissions
-        run: tar -czf product.tar.gz .build/*/HevSocks5Server.xcframework .build/*/Socks5.xcarchive .build/*/source.zip
+        run: tar -czf product.tar.gz .build/*/HevSocks5Server.xcframework .build/*/Socks5.xcarchive .build/*/source.zip .build/*/commit
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: product

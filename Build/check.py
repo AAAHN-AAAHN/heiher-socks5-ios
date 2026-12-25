@@ -21,6 +21,7 @@ UPSTREAM = json.loads((ROOT / 'Build/upstream.json').read_bytes())
 FRAMEWORK = ROOT / 'HevSocks5Server.xcframework'
 OUT = ROOT / 'artifacts' / CONFIG['name']
 CHECK_LIMIT = 1800  # Seconds one declared check may take.
+STAGES = ('source', 'native', 'host', 'apple', 'package')
 
 
 def source(folder, ref):
@@ -32,6 +33,7 @@ def source(folder, ref):
 def inheritance():
     """Each inherited file is its owner's version unless this branch declares the change."""
     branch, refs = lineage(ROOT)
+    require(refs['upstream'] == UPSTREAM['upstream_app'], 'Build/upstream.json names another application commit')
     trees = {name: tree(ROOT, ref) for name, ref in refs.items()}
     above = {}
     for name, parents in PARENTS.items():
@@ -79,6 +81,8 @@ def composition():
     require(files == baseline['files'], 'The committed framework differs from its record')
     patches = {path.name for path in (ROOT / 'Patches').glob('*')}
     require(patches == {patch['file'] for patch in CONFIG['patches']}, 'Undeclared or missing patch')
+    for check in CONFIG['checks']:
+        require(check['stage'] in STAGES, f'Unknown stage of {check["name"]}: {check["stage"]}')
     for key in ('checks', 'ui'):
         names = [entry['name'] for entry in CONFIG[key]]
         require(len(names) == len(set(names)), 'Duplicate name in ' + key)
@@ -87,7 +91,7 @@ def composition():
     require(len(objects) == len(set(objects)), 'Duplicate Xcode object')
     for path in (ROOT / 'Socks5').rglob('*.swift'):
         text = path.read_bytes()
-        require(path.name + ' in Sources' in project, 'Not compiled: ' + path.name)
+        require(f'/* {path.name} in Sources */' in project, 'Not compiled: ' + path.name)
         require(text.isascii() and not re.search(rb'[\t\r]| $', text, re.M), 'Swift source format: ' + path.name)
     print('PASS: framework record, patches, checks and Xcode project')
 
@@ -132,10 +136,9 @@ def formatting(core):
 
 
 def run(stage, mode=''):
-    """Run the declared checks of a stage, keep each complete log and report every failure."""
+    """Run the declared checks of a stage, keep each complete log and report every failure and every test that cannot run here."""
     product = ROOT / '.build' / CONFIG['name']
-    values = {'mode': mode, 'core': ROOT / '.build/core', 'framework': product / FRAMEWORK.name,
-              'app': product / 'Socks5.xcarchive/Products/Applications/Socks5.app'}
+    values = {'mode': mode, 'core': ROOT / '.build/core', 'app': product / 'Socks5.xcarchive/Products/Applications/Socks5.app'}
     failed = []
     for check in CONFIG['checks']:
         if check['stage'] != stage:
@@ -152,13 +155,18 @@ def run(stage, mode=''):
             try:
                 result = process.wait(CHECK_LIMIT)
             except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
                 result = f'no result after {CHECK_LIMIT} s'
-        print(f'{"FAIL" if result else "PASS"} {name} ({time.monotonic() - started:.0f} s)', flush=True)
+            finally:    # Also when the build is stopped, because a check has a process group of its own.
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+        lines = log.read_text(errors='replace').splitlines()
+        missing = [line for line in lines if line.startswith('NOT RUN')]
+        state = 'FAIL' if result else 'NOT RUN' if missing and missing == lines else 'PASS'
+        print('\n'.join([f'{state} {name} ({time.monotonic() - started:.0f} s)', *missing]), flush=True)
         if result:
             failed.append(name)
-            print('\n'.join(log.read_text(errors='replace').splitlines()[-150:]), f'\nEnd of {log}: {result}', flush=True)
+            print('\n'.join(lines[-150:]), f'\nEnd of {log}: {result}', flush=True)
     require(not failed, f'{stage} checks: ' + ', '.join(failed))
 
 
@@ -192,8 +200,8 @@ def package(archive):
             'Unexpected code in the app')
     binary = app / 'Socks5'
     build = output('xcrun', 'vtool', '-show-build', binary)
-    require(output('lipo', '-archs', binary).split() == ['arm64'] and 'platform IOS' in build
-            and 'minos 17.2' in build and re.search(r'sdk 27\.', build), 'Unexpected target:\n' + build)
+    require(output('lipo', '-archs', binary).split() == ['arm64'] and 'platform IOS\n' in build
+            and 'minos 17.2\n' in build and re.search(r'sdk 27\.', build), 'Unexpected target:\n' + build)
     require(subprocess.run(['codesign', '-d', binary], capture_output=True).returncode != 0, 'The app is signed')
     symbols = archive / 'dSYMs/Socks5.app.dSYM/Contents/Resources/DWARF/Socks5'
     identities = [output('xcrun', 'dwarfdump', '--uuid', path).split()[1] for path in (binary, symbols)]
@@ -218,6 +226,7 @@ def ipa(path, app):
 
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit('FAIL: stopped'))
     command, arguments = sys.argv[1], sys.argv[2:]
     if command == 'name':
         require(re.fullmatch('[a-z][a-z-]*', CONFIG['name']), 'Invalid composition name')
