@@ -93,19 +93,90 @@ let serviceCases: [String: AudioCase] = [
     },
     "stages": {
         // The same player first, then a new one, and once a new setup of the session as well.
-        // After a release there is no player to begin with.
+        // Off ends the failure too, so the next On, which has no player, begins with the new one.
         let endpoint = ScriptedEndpoint()
         let screen = makeScreen(endpoint, interval: 0.002)
+        let offAndOn: [(@MainActor () async -> Void)?] = [
+            nil, nil, { screen.off(); await screen.settle(); screen.on() }, { screen.off(); screen.on() }]
         await screen.startPlaying()
-        for released in [false, false, true] {
-            let before = endpoint.count("start"), epoch = endpoint.use { $0.log.last!.epoch }
-            endpoint.use { $0.failures = 20; $0.playing = false }
-            if released { screen.off(); await screen.settle(); screen.on() }
-            await until("FAILURES_NOT_RECOVERED") { endpoint.count("start") == before + 21 && screen.playing }
-            let steps = endpoint.use { $0.log.filter { $0.name == "start" }.dropFirst(before).map { ($0.rebuild ? 1 : 0) + 2 * Int($0.epoch - epoch) } }
-            check(steps == (released ? [] : [0]) + [1] + Array(repeating: 3, count: released ? 20 : 19), "WRONG_ORDER_OF_THE_STAGES", "\(steps)")
+        for again in offAndOn {
+            await screen.keepPlaying { endpoint.count("inspect") }
+            var first = endpoint.use { script in
+                script.failures = .max
+                script.playing = false
+                return script.log.count
+            }
+            func steps() -> [Int] {
+                endpoint.use { script in
+                    let epoch = script.log[first - 1].epoch
+                    return script.log[first...].filter { $0.name == "start" }.map { ($0.rebuild ? 1 : 0) + 2 * Int($0.epoch - epoch) }
+                }
+            }
+            await until("FAILURE_NOT_REPEATED") { steps().count > 8 }
+            check(steps().prefix(8) == [0, 1, 3, 3, 3, 3, 3, 3], "WRONG_ORDER_OF_THE_STAGES", "\(steps())")
+            if let again {
+                let releases = endpoint.count("stop")
+                await again()
+                await until("NO_RELEASE") { endpoint.count("stop") > releases }
+                first = endpoint.use { $0.log.lastIndex { $0.name == "stop" }! } + 1
+                await until("FAILURE_NOT_REPEATED") { steps().count > 7 }
+                check(steps().prefix(7) == [1, 3, 3, 3, 3, 3, 3], "OFF_KEPT_THE_FAILURE", "\(steps())")
+            }
+            endpoint.use { $0.failures = 0 }
+            await until("FAILURE_NOT_RECOVERED") { screen.playing }
         }
         await screen.close(endpoint)
+    },
+    "early-look": {
+        // iOS 27 reports each activation, so a check follows soon. What it finds need not last.
+        let endpoint = ScriptedEndpoint()
+        let screen = makeScreen(endpoint)
+        let service = screen.service
+        await screen.startPlaying()
+        await screen.keepPlaying { endpoint.count("inspect") }
+        endpoint.use { $0.onStart = { service.notify(.hint) } }
+        for _ in 0...LoopAudioService.Policy().burst {
+            let starts = endpoint.count("start"), looks = endpoint.count("inspect")
+            endpoint.use { $0.playing = false }
+            service.notify(.interrupted)
+            await until("STOPPED_PLAYER_NOT_RESUMED") {
+                endpoint.count("start") > starts && endpoint.count("inspect") > looks && screen.diagnosticsNow().operation == nil && screen.playing
+            }
+        }
+        let steps = endpoint.use { $0.log.filter { $0.name == "start" }.dropFirst().map(\.rebuild) }
+        check(steps == [false, false, false, true], "EARLY_LOOK_ENDED_THE_FAILURE", "\(steps)")
+        await screen.close(endpoint)
+    },
+    "short-playback": {
+        // Each start works, but playback soon ends again, with or without a report. The same player
+        // gets `burst` tries, then a new one follows, and then the session is set up again as well.
+        let burst = LoopAudioService.Policy().burst
+        for event in [nil, LoopAudioService.Event.interrupted, .decoderFailed] {
+            let endpoint = ScriptedEndpoint()
+            let screen = makeScreen(endpoint, interval: 0.1)
+            let service = screen.service
+            await screen.startPlaying()
+            await screen.keepPlaying { endpoint.count("inspect") }
+            let stop: @Sendable () -> Void = { [endpoint] in
+                endpoint.use { $0.playing = false }
+                if let event { service.notify(event) }
+            }
+            endpoint.use { $0.onStart = stop }
+            stop()
+            await until("SHORT_PLAYBACK_NOT_RESTARTED") { endpoint.count("start") > burst + 4 }
+            endpoint.use { $0.onStart = nil }
+            await until("NOT_PLAYING_AFTER_SHORT_PLAYBACK") { endpoint.use { $0.playing } && screen.playing }
+            let steps = endpoint.use { $0.log.filter { $0.name == "start" }.dropFirst().map { ($0.rebuild ? 1 : 0) + 2 * Int($0.epoch) } }
+            check(Array(steps.prefix(burst + 4)) == Array(repeating: event == .decoderFailed ? 1 : 0, count: burst) + [1, 3, 3, 3],
+                  "WRONG_ORDER_OF_THE_STAGES", "\(String(describing: event)) \(steps)")
+            // Playback that lasts ends all of that.
+            await screen.keepPlaying { endpoint.count("inspect") }
+            let before = endpoint.count("start")
+            endpoint.use { $0.playing = false }
+            await until("STOPPED_PLAYER_NOT_RESUMED") { endpoint.count("start") > before }
+            check(endpoint.use { $0.log.last { $0.name == "start" }.map { !$0.rebuild && $0.epoch == 1 } } == true, "STOPPED_PLAYER_WAS_RECREATED")
+            await screen.close(endpoint)
+        }
     },
     "stopped-player": {
         let endpoint = ScriptedEndpoint()
@@ -582,7 +653,7 @@ let serviceCases: [String: AudioCase] = [
             await until("DECODER_ERROR_NOT_RECOVERED") { endpoint.count("start") == 1 + count && screen.diagnosticsNow().operation == nil }
         }
         checkPacing(endpoint.times("start"), 1, "RESTARTS_WITHOUT_PACING")
-        check(endpoint.use { $0.log.filter { $0.name == "start" }.dropFirst().allSatisfy { $0.rebuild && $0.epoch == 0 } }, "WRONG_STAGE")
+        check(endpoint.use { $0.log.filter { $0.name == "start" }.dropFirst().allSatisfy(\.rebuild) }, "WRONG_STAGE")
         await screen.close(endpoint)
     },
     "flapping-player": {
@@ -858,6 +929,7 @@ let serviceCases: [String: AudioCase] = [
         await blocked(2)
         screen.service.notify(.resume)
         await blocked(3)
+        check(endpoint.use { $0.log.last!.epoch == $0.log[0].epoch }, "BAD_FILE_SET_UP_THE_SESSION_AGAIN")
         screen.service.notify(.mediaLost)
         await blocked(3)
         screen.service.notify(.mediaReset)
@@ -937,7 +1009,8 @@ let serviceCases: [String: AudioCase] = [
         endpoint.use { $0.failures = 1000 }
         let screen = makeScreen(endpoint, claims, interval: 0.01)
         screen.on()
-        await until("NO_CLAIM") { claims.log.use { $0.requested == 1 } }
+        // The start comes after the answer to the request.
+        await until("NO_CLAIM") { endpoint.count("start") > 0 && claims.log.use { $0.requested == 1 } }
         claims.log.use { $0.expire[0] }()
         check(claims.log.use { $0.ended == [1] }, "EXPIRED_CLAIM_KEPT")
         let starts = endpoint.count("start")

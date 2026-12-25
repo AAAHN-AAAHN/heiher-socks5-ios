@@ -67,6 +67,11 @@ typealias AudioCase = @MainActor @Sendable () async -> Void
         on()
         await until("START_DID_NOT_PLAY") { playing }
     }
+    /// Waits for a regular check that finds playback going on, which ends a failure for good.
+    func keepPlaying(_ checks: () -> Int) async {
+        let before = checks()
+        await until("PLAYBACK_DID_NOT_LAST") { checks() > before && diagnosticsNow().operation == nil && playing }
+    }
     /// Off is accepted synchronously and "Off" is also the initial text. The end of the
     /// work it started therefore comes first; the text must follow.
     func settle() async {

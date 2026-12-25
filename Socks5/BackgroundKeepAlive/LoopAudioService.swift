@@ -225,7 +225,8 @@ final class LoopAudioService: @unchecked Sendable {
     private var lastPublishedRevision: UInt64?
     private var playing = false
     private var rebuild = false // The next start needs a new player.
-    private var renewAt = 0.0 // From then on a new player that fails sets up the session again too.
+    private var tries = 0 // Starts since playback last went on for an interval.
+    private var renewAt = 0.0 // From then on the last stage sets up the session again.
     private var releaseBarrier = false
     private var releaseFailed = false
     private var assetBlocked = false
@@ -234,7 +235,7 @@ final class LoopAudioService: @unchecked Sendable {
     private var retryAt = 0.0
     private var inspectAt = 0.0
     private var bursts: [Early: (count: Int, last: Double)] = [:]
-    private var lease: RecoveryExecutionLease? // Exists for the whole failure episode.
+    private var lease: RecoveryExecutionLease? // Exists from a failure until playback works again.
     private var monitor = PlaybackProgressMonitor()
     private var records: [String] = []
     // Callback ingress: a fixed session slot, fixed delegate slot and one drain.
@@ -418,7 +419,11 @@ final class LoopAudioService: @unchecked Sendable {
         } else if playing {
             if check || now >= inspectAt { begin(.inspect) } else { schedule(at: inspectAt) }
         } else if restart || now >= retryAt {
-            begin(.start(rebuild: rebuild))
+            // A player gets `burst` tries, then a new one follows. If that fails or stops soon as well,
+            // the session is set up again too, but only now and then: a call refuses each attempt,
+            // and what it leaves behind is not always announced.
+            if tries > policy.burst, now >= renewAt { renewAt = now + policy.renewal; invalidate() }
+            begin(.start(rebuild: rebuild || tries >= policy.burst))
         } else {
             schedule(at: retryAt)
         }
@@ -456,6 +461,7 @@ final class LoopAudioService: @unchecked Sendable {
         case .start:
             restart = false
             rebuild = false
+            tries += 1
             if lease == nil { lease = newLease() }
             publish(State(text: Phase.activating.rawValue))
         case .stop:
@@ -610,9 +616,12 @@ final class LoopAudioService: @unchecked Sendable {
             // A newer Off, stop, decoder failure or loss of the media services made this
             // result obsolete.
         } else if let sample = reply.sample, sample.playing && sample.configured {
-            // The accepted healthy result ends protection and its failure episode, unless
-            // a newer signal calls for another look.
-            if !check { restart = false; endEpisode() }
+            // The accepted healthy result ends protection and, once playback has gone on for an
+            // interval, the failure episode, unless a newer signal calls for another look.
+            if !check {
+                restart = false
+                if sample.startedAt >= retryAt { endEpisode() } else { endClaim() }
+            }
             let result = monitor.inspect(sample, speculativeRecoveryCertified: policy.speculativeRecoveryCertified)
             playing = !result.mayRebuild
             rebuild = result.mayRebuild
@@ -622,9 +631,7 @@ final class LoopAudioService: @unchecked Sendable {
             playing = false
             // Only a player that simply stopped is resumed; a failed start recreates it.
             rebuild = job.command != .inspect || reply.knownFailure != .stopped
-            // If a new player fails too, the session is set up again as well, but only now and then:
-            // a call refuses each attempt, and what it leaves behind is not always announced.
-            if job.command == .start(rebuild: true), Self.now >= renewAt { renewAt = Self.now + policy.renewal; invalidate() }
+            if job.command == .start(rebuild: true) { tries = max(tries, policy.burst + 1) }
             assetBlocked = reply.invalidAsset && !restart
             // A stop observed right after a start is limited like a reported one.
             if job.command == .inspect, !restart, Self.now < retryAt, early(.stop) { restart = true }
@@ -670,7 +677,8 @@ final class LoopAudioService: @unchecked Sendable {
         timerOperation = nil
         timerRecovery = false
     }
-    private func endEpisode() { lease?.finish(); lease = nil; renewAt = 0 }
+    private func endClaim() { lease?.finish(); lease = nil }
+    private func endEpisode() { endClaim(); tries = 0; renewAt = 0 }
     private func record(_ message: String) {
         if records.count == 64 { records.removeFirst() }
         records.append(String(message.prefix(384)))
