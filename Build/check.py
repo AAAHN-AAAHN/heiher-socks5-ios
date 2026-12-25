@@ -98,7 +98,8 @@ def composition():
     require(len(objects) == len(set(objects)), 'Duplicate Xcode object')
     for path in (ROOT / 'Socks5').rglob('*.swift'):
         text = path.read_bytes()
-        require(f'/* {path.name} in Sources */' in project, 'Not compiled: ' + path.name)
+        # Its definition and its entry in the list of files to compile.
+        require(project.count(f'/* {path.name} in Sources */') == 2, 'Not compiled: ' + path.name)
         require(text.isascii() and not re.search(rb'[\t\r]| $', text, re.M), 'Swift source format: ' + path.name)
     print('PASS: framework record, patches, checks and Xcode project')
 
