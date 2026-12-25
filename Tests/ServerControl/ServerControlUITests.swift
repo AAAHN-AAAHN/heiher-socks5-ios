@@ -3,7 +3,7 @@ import XCTest
 
 /// The actual Server screen and engine, alone or as one tab of an app that also saves its settings.
 final class ServerControlUITests: XCTestCase {
-    private let refusal = "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535."
+    private let refusal = "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535. Then press Start."
 
     @MainActor func testOnlyStartRunsACorrectedConfiguration() {
         let app = launch()
@@ -64,21 +64,34 @@ final class ServerControlUITests: XCTestCase {
         }
     }
 
-    /// Without saved settings a new process starts with the defaults and without a server.
-    @MainActor func testOptionsOfAnAppWithoutSettingsTabEndWithIt() {
+    /// A new process has the options and the server that the app has saved, otherwise the defaults and no server.
+    @MainActor func testOptionsAndServerOfANewProcess() {
         let app = launch()
-        guard !app.tabBars.buttons["Settings"].exists else { return }
-        let workers = app.textFields.element(boundBy: 0)
+        let start = app.buttons["Start"], stop = app.buttons["Stop"], settings = app.tab("Settings")
+        let workers = app.textFields.element(boundBy: 0), saves = settings.exists
         enter("2", in: workers, of: app)
-        let start = app.buttons["Start"]
         reveal(start, in: app)
         start.tap(until: { !start.isEnabled })
         expectServer(in: app, "Start must run the edited settings")
+        if saves {
+            // Only the Settings tab shows whether a change still waits for its save.
+            XCTAssertTrue(waitUntil { settings.isHittable })
+            settings.tap(until: { app.buttons["Export JSON"].exists && !app.staticTexts["Saving changes..."].exists })
+        }
         app.terminate()
+        XCTAssertTrue(waitUntil { !serverAnswers() }, "The server must end with its process")
         app.launch()
-        XCTAssertTrue(waitUntil { workers.exists && workers.value as? String == "4" }, "A new process has the defaults")
-        XCTAssertFalse(waitUntil(2) { serverAnswers() })
-        XCTAssertFalse(app.buttons["Stop"].isEnabled)
+        if saves {
+            expectServer(in: app, "A saved Start must run again")
+            let server = app.tab("Server")
+            XCTAssertTrue(waitUntil { server.exists })
+            server.tap(until: { workers.exists })
+        } else {
+            XCTAssertFalse(waitUntil(2) { serverAnswers() }, "Without a saved Start no server may run")
+        }
+        XCTAssertTrue(waitUntil { workers.exists && workers.value as? String == (saves ? "2" : "4") },
+                      "A new process must have the saved options or the defaults")
+        XCTAssertTrue(waitUntil { stop.isEnabled == saves && start.isEnabled != saves })
     }
 
     // MARK: Common start state
@@ -90,7 +103,7 @@ final class ServerControlUITests: XCTestCase {
         addTeardownBlock { @MainActor in app.terminate(); XCUIDevice.shared.orientation = .portrait }
         XCUIDevice.shared.orientation = .portrait
         app.launch()
-        let start = app.buttons["Start"], stop = app.buttons["Stop"], tab = app.tabBars.buttons["Server"]
+        let start = app.buttons["Start"], stop = app.buttons["Stop"], tab = app.tab("Server")
         XCTAssertTrue(waitUntil { start.exists || tab.exists })
         if tab.exists { tab.tap(until: { tab.isSelected }) }
         // Neither button is enabled while saved settings are being read.

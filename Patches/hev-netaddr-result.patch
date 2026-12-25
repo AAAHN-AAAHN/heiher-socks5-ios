@@ -1,0 +1,13 @@
+diff --git a/src/misc/hev-misc.c b/src/misc/hev-misc.c
+index 491224ed3a8e5feb0eabe882431e3a56b938b2c7..b14ec2f5575dda86a09df1fbf52e49bf2abb589a 100644
+--- a/src/misc/hev-misc.c
++++ b/src/misc/hev-misc.c
+@@ -46,7 +46,7 @@ hev_netaddr_resolve (struct sockaddr_in6 *daddr, const char *addr,
+     hints.ai_flags = AI_PASSIVE;
+ 
+     res = hev_task_dns_getaddrinfo (addr, port, &hints, &result);
+-    if (res < 0)
++    if (res != 0)
+         return -1;
+ 
+     if (result->ai_family == AF_INET) {

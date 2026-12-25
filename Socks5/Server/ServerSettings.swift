@@ -23,10 +23,12 @@ struct ServerSettings: Codable, Equatable {
         }
         let fields = [listenAddress, udpListenAddress, bindIPv4Address, bindIPv6Address,
                       bindInterface, authUsername, authPassword]
-        // The native parser stores each of these fields in a 256-byte C buffer.
-        guard fields.allSatisfy({ $0.utf8.count <= 255 && $0.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil }),
+        // The native parser stores each of these fields in a 256-byte C buffer. CharacterSet.controlCharacters
+        // would also refuse format characters, such as the joiner within an emoji.
+        guard fields.allSatisfy({ $0.utf8.count <= 255 && $0.rangeOfCharacter(from: .newlines) == nil &&
+                  $0.unicodeScalars.allSatisfy { $0.properties.generalCategory != .control } }),
               authUsername.isEmpty == authPassword.isEmpty else {
-            throw ServerConfigurationError.invalid("Text fields must be single-line and at most 255 UTF-8 bytes. Set both authentication fields or leave both empty.")
+            throw ServerConfigurationError.invalid("Text fields must be one line of at most 255 UTF-8 bytes without control characters. Set both authentication fields or leave both empty.")
         }
         let yamlExcluded = CharacterSet(charactersIn: "\u{FFFE}\u{FFFF}")
         guard fields.allSatisfy({ $0.rangeOfCharacter(from: yamlExcluded) == nil }) else {
