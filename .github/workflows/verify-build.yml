@@ -98,8 +98,10 @@ jobs:
 
   ipa:
     needs: [checks, product, ui]
-    # A job that got no machine is cancelled, and that alone would not stop this one.
-    if: inputs.ipa && !failure() && !cancelled() && !contains(needs.*.result, 'cancelled')
+    # A job that gets no machine is neither failed nor cancelled but "abandoned", so the good results are named.
+    if: >-
+      inputs.ipa && !cancelled() && needs.checks.result == 'success' && needs.product.result == 'success'
+      && (needs.ui.result == 'success' || needs.ui.result == 'skipped')
     runs-on: xcode-27
     timeout-minutes: 15
     steps:
