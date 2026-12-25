@@ -13,6 +13,9 @@ struct AppRoot: View {
     @State private var dialogs = SettingsDialogs()
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Why the latest choices are not saved. A failure to read the file is shown as `lockReason`.
+    private var saveError: String? { settings.loadState == .ready ? settings.errorMessage : nil }
+
     /// A choice reaches its service first, whether it can be saved or not.
     private func background(_ path: WritableKeyPath<AppSettings, Bool>, _ apply: @escaping (Bool) -> Void) -> Binding<Bool> {
         Binding(get: { settings.value[keyPath: path] }, set: { value in
@@ -71,17 +74,25 @@ struct AppRoot: View {
                                 settings.set(\.serverRunning, false)
                                 server.apply(settings.value.server, running: settings.value.serverRunning)
                             }, stopEnabled: server.isRunning || settings.value.serverRunning,
-                            errorMessage: settings.loadState == .ready ? settings.errorMessage : nil)
+                            errorMessage: saveError)
                     .disabled(settings.loadState != .ready)
             }
-                .tabItem { Label("Server", systemImage: "network") }
-                .tag(AppSettings.Tab.server)
-            BackgroundKeepAliveView(keepAlive: keepAlive, udpEcho: udpEcho,
-                                    locationEnabled: background(\.background.continuousLocation, keepAlive.setLocation),
-                                    audioEnabled: background(\.background.silentAudio, keepAlive.setAudio),
-                                    echoLock: settings.lockReason)
-                .tabItem { Label("Background", systemImage: "switch.2") }
-                .tag(AppSettings.Tab.background)
+            .tabItem { Label("Server", systemImage: "network") }
+            .tag(AppSettings.Tab.server)
+            VStack {
+                if let saveError {
+                    Text(saveError)
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                }
+                BackgroundKeepAliveView(keepAlive: keepAlive, udpEcho: udpEcho,
+                                        locationEnabled: background(\.background.continuousLocation, keepAlive.setLocation),
+                                        audioEnabled: background(\.background.silentAudio, keepAlive.setAudio),
+                                        echoLock: settings.lockReason)
+            }
+            .tabItem { Label("Background", systemImage: "switch.2") }
+            .tag(AppSettings.Tab.background)
             SettingsView(settings: settings, dialogs: $dialogs)
                 .tabItem { Label("Settings", systemImage: "square.and.arrow.up") }
                 .tag(AppSettings.Tab.settings)

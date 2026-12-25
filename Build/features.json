@@ -52,6 +52,7 @@
     {"name": "settings", "tests": "Tests/Settings/SettingsPersistenceUITests.swift", "verify": ["python3", "Tests/Settings/verify_saved_file.py", "{container}"]},
     {"name": "app-icon", "tests": "Tests/AppIcon/AppIconUITests.swift"},
     {"name": "integrated", "tests": "Tests/Integration/IntegratedUITests.swift", "fixture": ["python3", "Tests/Background/udp_echo_receiver.py"]},
+    {"name": "integrated-ipad", "tests": "Tests/Integration/IntegratedUITests.swift", "fixture": ["python3", "Tests/Background/udp_echo_receiver.py"], "device": "iPad (A16)"},
     {"name": "integrated-resigned", "tests": "Tests/Integration/IntegratedUITests.swift", "fixture": ["python3", "Tests/Background/udp_echo_receiver.py"], "bundle_id": "hev.Socks5.ABCDE12345"}
   ]
 }

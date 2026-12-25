@@ -9,7 +9,10 @@ final class IntegratedUITests: XCTestCase {
 
     @MainActor func testEveryTabInBothOrientationsAndInANewProcess() {
         let app = launch()
-        XCTAssertEqual(app.tabBars.buttons.allElementsBoundByIndex.map { $0.label }, tabs, "The order of the tabs")
+        // An iPad has its tabs outside of a tab bar. There the place and the screen of a tab are checked, not its mark.
+        let bar = app.tabBars.buttons.allElementsBoundByIndex.map { $0.label }, places = tabs.map { app.tab($0).frame.minX }
+        XCTAssertTrue(bar.isEmpty || bar == tabs, "The tab bar shows \(bar)")
+        XCTAssertTrue(zip(places, places.dropFirst()).allSatisfy(<), "The tabs are at \(places)")
         for (name, orientation) in [("portrait", UIDeviceOrientation.portrait), ("landscape", .landscapeLeft)] {
             XCUIDevice.shared.orientation = orientation
             for tab in tabs {
@@ -20,19 +23,23 @@ final class IntegratedUITests: XCTestCase {
         for tab in tabs {
             open(tab, in: app)
             relaunch(app)
-            XCTAssertTrue(waitUntil { shows(tab, in: app) && app.tabBars.buttons[tab].isSelected }, "\(tab) was the last tab")
+            XCTAssertTrue(waitUntil { shows(tab, in: app) && (bar.isEmpty || app.tab(tab).isSelected) }, "\(tab) was the last tab")
         }
     }
 
     @MainActor func testServicesWorkTogetherAndReturnInANewProcess() throws {
+        // A new Simulator has no position to report.
+        XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 37.33, longitude: -122.01))
         let app = launch()
         let audio = app.staticTexts["background.audioState"], echo = app.staticTexts["background.udpEcho.state"]
+        let location = app.staticTexts["Continuous location active"]
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow While Using App"]
         set("Loop silent WAV", on: true, in: app)
         set("Periodic UDP Echo", on: true, in: app)
         setServer(running: true, in: app)
         try expectDatagrams()
         open("Statistics", in: app)
-        // The table holds both ends of the app's own connection and the replies of the destination.
+        // The table of the destination. The app's own connection to the server has another one, for ::1.
         let table = app.staticTexts.matching(NSPredicate(format: "label == '127.0.0.1'")).firstMatch
         XCTAssertTrue(waitUntil { table.exists })
         let volume = app.staticTexts[table.identifier + "-usage-sum"], shown = volume.label
@@ -45,14 +52,27 @@ final class IntegratedUITests: XCTestCase {
         try expectDatagrams("Playback keeps the app at work behind the Home Screen")
         app.activate()
 
+        set("Continuous location", on: true, in: app)
+        XCTAssertTrue(waitUntil { allow.exists }, "The first use asks for permission")
+        capture("location-permission")
+        allow.tap(until: { !allow.exists })
+        XCTAssertTrue(waitUntil { location.exists }, "Location updates arrive")
+
         relaunch(app)
         XCTAssertTrue(waitUntil { serverAnswers() })
         try expectDatagrams("A new process continues with the saved choices")
         open("Background", in: app)
         XCTAssertTrue(waitUntil { audio.label == "Playing silent WAV continuously" }, audio.label)
+        XCTAssertTrue(waitUntil { location.exists }, "A new process has the permission and goes on")
+        XCTAssertFalse(allow.exists)
+        let count = reads(in: app)
+        XCTAssertGreaterThan(count, 0, "The screen shows the number of reads")
+        XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 40.71, longitude: -74.01))
+        XCTAssertTrue(waitUntil { reads(in: app) > count }, "Another position is another read")
+        capture("background-audio-and-location-on")
         reveal(echo, in: app)
         XCTAssertTrue(waitUntil { echo.label == "Sending UDP Echo" }, echo.label)
-        capture("background-everything-on")
+        capture("background-echo-on")
 
         set("Loop silent WAV", on: false, in: app)
         try expectDatagrams("Echo does not depend on audio")
@@ -60,37 +80,22 @@ final class IntegratedUITests: XCTestCase {
         setServer(running: false, in: app)
         open("Background", in: app)
         XCTAssertTrue(waitUntil { audio.label == "Playing silent WAV continuously" }, "Audio does not depend on the server")
+        XCTAssertTrue(waitUntil { location.exists }, "Location does not depend on the server")
         reveal(echo, in: app)
         XCTAssertTrue(waitUntil { echo.label == "Waiting for SOCKS5 server" }, echo.label)
+        // Datagrams on their way, then more than two periods.
         Thread.sleep(forTimeInterval: 0.5)
         let last = try datagrams()
-        Thread.sleep(forTimeInterval: 1)
+        Thread.sleep(forTimeInterval: 2.5)
         XCTAssertEqual(try datagrams(), last, "No datagram without a server")
-    }
-
-    @MainActor func testLocationAsksOnceAndRuns() {
-        // A new Simulator has no position to report.
-        XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 37.33, longitude: -122.01))
-        let app = launch()
-        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let allow = system.alerts.buttons["Allow While Using App"]
-        set("Continuous location", on: true, in: app)
-        XCTAssertTrue(waitUntil { allow.exists }, "The first use asks for permission")
-        capture("location-permission")
-        let active = app.staticTexts["Continuous location active"]
-        allow.tap(until: { !allow.exists })
-        XCTAssertTrue(waitUntil { active.exists }, "Location updates arrive")
-        capture("background-location-on")
-        relaunch(app)
-        XCTAssertTrue(waitUntil { active.exists }, "A new process has the permission and goes on")
-        XCTAssertFalse(allow.exists)
         set("Continuous location", on: false, in: app)
-        XCTAssertTrue(waitUntil { !active.exists })
+        XCTAssertTrue(waitUntil { !location.exists })
     }
 
     // MARK: Common states
 
     /// A stopped server, everything on the Background tab Off, and Echo set to a destination on this computer.
+    /// Its period stays at one second.
     @MainActor private func launch() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -102,11 +107,10 @@ final class IntegratedUITests: XCTestCase {
         app.launch()
         setServer(running: false, in: app)
         for name in ["Loop silent WAV", "Continuous location", "Periodic UDP Echo"] { set(name, on: false, in: app) }
-        for (field, text) in [("destinations", "127.0.0.1"), ("period", "200")] {
-            let input = app.textFields.matching(identifier: "background.udpEcho." + field).firstMatch
-            reveal(input, in: app)
-            if input.value as? String == text { continue }
-            input.enter(text)
+        let destinations = app.textFields.matching(identifier: "background.udpEcho.destinations").firstMatch
+        reveal(destinations, in: app)
+        if destinations.value as? String != "127.0.0.1" {
+            destinations.enter("127.0.0.1")
             let done = app.buttons["background.udpEcho.done"]
             done.tap(until: { !done.exists })
         }
@@ -125,19 +129,20 @@ final class IntegratedUITests: XCTestCase {
     // MARK: Actions
 
     @MainActor private func open(_ tab: String, in app: XCUIApplication) {
-        let button = app.tabBars.buttons[tab]
+        let button = app.tab(tab)
         XCTAssertTrue(waitUntil { button.exists && button.isHittable })
-        button.tap(until: { button.isSelected && shows(tab, in: app) })
+        button.tap(until: { shows(tab, in: app) })
     }
 
     @MainActor private func shows(_ tab: String, in app: XCUIApplication) -> Bool {
         tab == "Server" ? app.buttons["Start"].exists : app.navigationBars[tab].exists
     }
 
+    /// Only in portrait. In landscape a swipe on the app does not move its form.
     @MainActor private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
-        let form = app.collectionViews.firstMatch.exists ? app.collectionViews.firstMatch : app.scrollViews.firstMatch
-        for swipe in 0..<16 where !(element.exists && element.isHittable) {
-            if swipe < 8 { form.swipeUp(velocity: .slow) } else { form.swipeDown(velocity: .slow) }
+        for swipe in 0..<16 {
+            if element.exists && element.isHittable { return }
+            if swipe < 8 { app.swipeUp(velocity: .slow) } else { app.swipeDown(velocity: .slow) }
         }
         XCTAssertTrue(element.exists && element.isHittable, "Not reachable: \(element)")
     }
@@ -163,6 +168,16 @@ final class IntegratedUITests: XCTestCase {
     }
 
     // MARK: Observations
+
+    /// The number in the row "Reads", whether its two texts are one element or two.
+    @MainActor private func reads(in app: XCUIApplication) -> Int {
+        func texts(of element: XCUIElementSnapshot) -> [String] {
+            [element.label, element.value as? String ?? ""] + element.children.flatMap { texts(of: $0) }
+        }
+        let screen = ((try? app.snapshot()).map { texts(of: $0) } ?? []).filter { !$0.isEmpty }.joined(separator: " ")
+        let row = screen.range(of: "Reads,? [0-9]+", options: .regularExpression).map { screen[$0] } ?? ""
+        return Int(row.filter { $0.isNumber }) ?? 0
+    }
 
     private func expectDatagrams(_ message: String = "", line: UInt = #line) throws {
         let before = try datagrams()

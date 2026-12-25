@@ -24,7 +24,7 @@ struct IdentifierElement { let name: String }
     // UIHost names a field by the text before it.
     Primitive(nil, around: [Text(title + ":"), TextField(title, text: text)])
 }
-@MainActor func Text(_ date: Date, format: TimeFormat) -> Primitive { Text(date.description) }
+@MainActor func Text(_ date: Date, format: TimeFormat) -> Primitive { Text(format.parts.joined(separator: ":")) }
 @MainActor func ToolbarItem(placement: ToolbarPlacement, @ViewBuilder _ content: () -> Primitive) -> Primitive { content() }
 
 struct Color: View {
@@ -35,10 +35,11 @@ struct Color: View {
 enum Axis { case horizontal, vertical }
 enum ToolbarPlacement { case topBarTrailing }
 struct TimeFormat {
+    var parts: [String] = []
     static let dateTime = TimeFormat()
-    func hour() -> Self { self }
-    func minute() -> Self { self }
-    func second() -> Self { self }
+    func hour() -> Self { .init(parts: parts + ["hour"]) }
+    func minute() -> Self { .init(parts: parts + ["minute"]) }
+    func second() -> Self { .init(parts: parts + ["second"]) }
 }
 struct EdgeInsets { init(top: Double, leading: Double, bottom: Double, trailing: Double) {} }
 extension Font {
@@ -126,7 +127,8 @@ extension View {
     func task(_ action: @escaping @MainActor () async -> Void) -> Primitive {
         Primitive(Lifetime<Void>({ _ in }) { _ in
             let task = Task { @MainActor in await action() }
-            return AnyCancellable { task.cancel() }
+            AppWindow.tasks += 1
+            return AnyCancellable { task.cancel(); AppWindow.tasks -= 1 }
         }, around: [self])
     }
     func toolbar(@ViewBuilder _ content: () -> Primitive) -> Primitive { Primitive(nil, around: [content(), self]) }
@@ -157,6 +159,9 @@ extension View {
 }
 
 extension AppWindow {
+    /// The tasks of the views that are on screen.
+    static var tasks = 0
+
     /// The switch with this title, if a person could use it now.
     func toggle(_ name: String) -> Binding<Bool>? {
         var found: Binding<Bool>?

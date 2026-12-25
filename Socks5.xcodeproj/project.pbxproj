@@ -47,23 +47,23 @@
 		F0F2AD6594E2C498AD1D258B /* TrafficStatistics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrafficStatistics.swift; sourceTree = "<group>"; };
 		F0C85B17A2E94D60B1D4936F /* TrafficStatisticsSampler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrafficStatisticsSampler.swift; sourceTree = "<group>"; };
 		F029B5868B1526CF1898650C /* TrafficStatisticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrafficStatisticsView.swift; sourceTree = "<group>"; };
-		F03BEAAF29668CE70ACC7A54 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info.plist"; sourceTree = "<group>"; };
-		F0F04793A4BF6C0636DF8B45 /* ServerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ServerController.swift"; sourceTree = "<group>"; };
-		F0F233452FD39987C43481E6 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppSettings.swift"; sourceTree = "<group>"; };
-		F077C7B2DB94A69DFA51497B /* SettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SettingsStore.swift"; sourceTree = "<group>"; };
-		F0F0567B891CC8E45A81CFF8 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SettingsView.swift"; sourceTree = "<group>"; };
+		F03BEAAF29668CE70ACC7A54 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		F0F04793A4BF6C0636DF8B45 /* ServerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerController.swift; sourceTree = "<group>"; };
+		F0F233452FD39987C43481E6 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
+		F077C7B2DB94A69DFA51497B /* SettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsStore.swift; sourceTree = "<group>"; };
+		F0F0567B891CC8E45A81CFF8 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		79C209175522815501263790 /* ServerSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSettings.swift; sourceTree = "<group>"; };
-		F09E6B82453D1079B3356F4A /* BackgroundKeepAlive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BackgroundKeepAlive.swift"; sourceTree = "<group>"; };
-		F047825098A1831435A0B452 /* BackgroundKeepAliveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BackgroundKeepAliveView.swift"; sourceTree = "<group>"; };
-		F0A3C2B384BE8C1E7A3E7ECF /* Silence.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = "Silence.wav"; sourceTree = "<group>"; };
-		1F9B5CC12A9492842F7E1899 /* LoopAudioService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LoopAudioService.swift"; sourceTree = "<group>"; };
-		C91A99E4054FF1E39D64D00F /* PlaybackProgressMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlaybackProgressMonitor.swift"; sourceTree = "<group>"; };
-		1A945561DFD684F00CE6B275 /* RecoveryExecutionLease.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RecoveryExecutionLease.swift"; sourceTree = "<group>"; };
-		868F7ABC27BAFB67FD8F6E9E /* Socks5UDPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Socks5UDPClient.swift"; sourceTree = "<group>"; };
-		783B090D42181CDE16265E25 /* Socks5ServerEndpoint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Socks5ServerEndpoint.swift"; sourceTree = "<group>"; };
-		2197A7F061B599983FA20653 /* PeriodicUDPEchoModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PeriodicUDPEchoModel.swift"; sourceTree = "<group>"; };
-		83292697C0506F4F1D1D49D1 /* PeriodicUDPEchoService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PeriodicUDPEchoService.swift"; sourceTree = "<group>"; };
-		8E5CD33A3F6CC246084D6E97 /* PeriodicUDPEchoStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PeriodicUDPEchoStore.swift"; sourceTree = "<group>"; };
+		F09E6B82453D1079B3356F4A /* BackgroundKeepAlive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundKeepAlive.swift; sourceTree = "<group>"; };
+		F047825098A1831435A0B452 /* BackgroundKeepAliveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundKeepAliveView.swift; sourceTree = "<group>"; };
+		F0A3C2B384BE8C1E7A3E7ECF /* Silence.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = Silence.wav; sourceTree = "<group>"; };
+		1F9B5CC12A9492842F7E1899 /* LoopAudioService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoopAudioService.swift; sourceTree = "<group>"; };
+		C91A99E4054FF1E39D64D00F /* PlaybackProgressMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackProgressMonitor.swift; sourceTree = "<group>"; };
+		1A945561DFD684F00CE6B275 /* RecoveryExecutionLease.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecoveryExecutionLease.swift; sourceTree = "<group>"; };
+		868F7ABC27BAFB67FD8F6E9E /* Socks5UDPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Socks5UDPClient.swift; sourceTree = "<group>"; };
+		783B090D42181CDE16265E25 /* Socks5ServerEndpoint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Socks5ServerEndpoint.swift; sourceTree = "<group>"; };
+		2197A7F061B599983FA20653 /* PeriodicUDPEchoModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeriodicUDPEchoModel.swift; sourceTree = "<group>"; };
+		83292697C0506F4F1D1D49D1 /* PeriodicUDPEchoService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeriodicUDPEchoService.swift; sourceTree = "<group>"; };
+		8E5CD33A3F6CC246084D6E97 /* PeriodicUDPEchoStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeriodicUDPEchoStore.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -137,7 +137,7 @@
 				F0F04793A4BF6C0636DF8B45 /* ServerController.swift */,
 				79C209175522815501263790 /* ServerSettings.swift */,
 			);
-			path = "Server";
+			path = Server;
 			sourceTree = "<group>";
 		};
 		F0359CD709105E8C2C7CB481 /* Settings */ = {
@@ -147,7 +147,7 @@
 				F077C7B2DB94A69DFA51497B /* SettingsStore.swift */,
 				F0F0567B891CC8E45A81CFF8 /* SettingsView.swift */,
 			);
-			path = "Settings";
+			path = Settings;
 			sourceTree = "<group>";
 		};
 		F0D4F75D05524C67A96E2242 /* BackgroundKeepAlive */ = {
@@ -165,7 +165,7 @@
 				F047825098A1831435A0B452 /* BackgroundKeepAliveView.swift */,
 				F0A3C2B384BE8C1E7A3E7ECF /* Silence.wav */,
 			);
-			path = "BackgroundKeepAlive";
+			path = BackgroundKeepAlive;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */

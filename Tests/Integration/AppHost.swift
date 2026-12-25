@@ -6,15 +6,17 @@ import HevSocks5Server
 /// has counted. The end of the input ends the process with its server at once, as the system ends an app.
 @main struct AppHost {
     struct Action: Decodable {
-        /// The name of a button or tab, of a field with its new text, of a switch with its new state, a chosen file.
-        var press, field, text, toggle, file, window: String?
+        /// The name of a button or tab, of a switch with its new state, a chosen file.
+        var press, toggle, file, window: String?
         var on: Bool?
     }
     struct Answer: Encodable {
         var texts: [String] = [], values: [String: String] = [:]
         /// The titles of the enabled buttons and switches.
         var usable: [String] = []
-        var audio = false, location = false
+        /// The number of fields that accept text.
+        var fields = 0
+        var audio = false, location = false, sampling = false
         /// Bytes toward and from each peer address.
         var peers: [String: [UInt64]] = [:]
     }
@@ -22,21 +24,28 @@ import HevSocks5Server
     @MainActor static func main() async throws {
         let sound = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("Silence.wav")
         AudioSim.shared.use { $0.asset = sound }
+        CLLocationManager.authorization = .authorizedWhenInUse
+        UIApplication.shared.applicationState = .inactive
         let process = AppProcess(Socks5App())
         var window: AppWindow? = AppWindow(process)
         while let line = await Task.detached(operation: { readLine() }).value {
             for action in try JSONDecoder().decode([Action].self, from: Data(line.utf8)) {
                 if let name = action.press { await window!.press(name) }
-                if let name = action.field { window!.field(name).text.wrappedValue = action.text! }
                 if let name = action.toggle { choose(name, action.on!, in: window!, of: process.app) }
                 if let path = action.file { await window!.pick(.success(URL(fileURLWithPath: path))) }
                 switch action.window {
                 case "discard": AppWindow.current = nil; window = nil
                 case "open": window = AppWindow(process)
                 case "active":
+                    UIApplication.shared.applicationState = .active
                     NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
                     await window!.enter(.active)
-                case "background": await window!.enter(.background)
+                case "background":
+                    UIApplication.shared.applicationState = .background
+                    await window!.enter(.background)
+                case "located":
+                    let manager = CLLocationManager.instances.last { $0.starts > $0.stops }!
+                    manager.delegate!.locationManager(manager, didUpdateLocations: [CLLocation()])
                 default: break
                 }
             }
@@ -63,8 +72,10 @@ import HevSocks5Server
     @MainActor private static func answer(_ window: AppWindow?) -> Answer {
         var answer = Answer(texts: window?.texts ?? [], values: window?.values ?? [:],
                             audio: AudioSim.shared.use { $0.playing },
-                            location: CLLocationManager.instances.contains { $0.starts > $0.stops })
+                            location: CLLocationManager.instances.contains { $0.starts > $0.stops },
+                            sampling: AppWindow.tasks > 0)
         window?.visit { node, enabled in
+            if enabled, node.element is FieldElement { answer.fields += 1 }
             guard enabled, node.element is ButtonElement || node.element is ToggleElement else { return }
             answer.usable += node.texts
         }
