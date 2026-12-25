@@ -77,8 +77,8 @@ final class IntegratedUITests: XCTestCase {
         set("Continuous location", on: true, in: app)
         XCTAssertTrue(waitUntil { allow.exists }, "The first use asks for permission")
         capture("location-permission")
-        allow.tap()
         let active = app.staticTexts["Continuous location active"]
+        allow.tap(until: { !allow.exists })
         XCTAssertTrue(waitUntil { active.exists }, "Location updates arrive")
         capture("background-location-on")
         relaunch(app)
@@ -107,7 +107,8 @@ final class IntegratedUITests: XCTestCase {
             reveal(input, in: app)
             if input.value as? String == text { continue }
             input.enter(text)
-            app.buttons["background.udpEcho.done"].tap()
+            let done = app.buttons["background.udpEcho.done"]
+            done.tap(until: { !done.exists })
         }
         return app
     }
@@ -126,8 +127,7 @@ final class IntegratedUITests: XCTestCase {
     @MainActor private func open(_ tab: String, in app: XCUIApplication) {
         let button = app.tabBars.buttons[tab]
         XCTAssertTrue(waitUntil { button.exists && button.isHittable })
-        button.tap()
-        XCTAssertTrue(waitUntil { button.isSelected && shows(tab, in: app) }, "\(tab) must open")
+        button.tap(until: { button.isSelected && shows(tab, in: app) })
     }
 
     @MainActor private func shows(_ tab: String, in app: XCUIApplication) -> Bool {
@@ -149,7 +149,7 @@ final class IntegratedUITests: XCTestCase {
         XCTAssertTrue(waitUntil { start.isEnabled || stop.isEnabled })
         let button = running ? start : stop
         reveal(button, in: app)
-        if button.isEnabled { button.tap() }
+        if button.isEnabled { button.tap(until: { stop.isEnabled == running && start.isEnabled != running }) }
         XCTAssertTrue(waitUntil { stop.isEnabled == running && start.isEnabled != running && serverAnswers() == running })
     }
 
@@ -158,8 +158,8 @@ final class IntegratedUITests: XCTestCase {
         let row = app.switches[name]
         reveal(row, in: app)
         let control = row.switches.firstMatch.exists ? row.switches.firstMatch : row
-        if control.value as? String != (on ? "1" : "0") { control.tap() }
-        XCTAssertTrue(waitUntil { control.value as? String == (on ? "1" : "0") }, name)
+        let value = on ? "1" : "0"
+        if control.value as? String != value { control.tap(until: { control.value as? String == value }) }
     }
 
     // MARK: Observations
