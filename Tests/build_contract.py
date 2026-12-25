@@ -23,7 +23,7 @@ import ui_tests  # noqa: E402
 
 IDENTITY = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false']
 LOG = {'name': 'tcp', 'stage': 'native', 'command': ['true']}
-ENDLESS = ['sh', '-c', 'echo $$; exec sleep 99']
+ENDLESS = ['sh', '-c', 'sleep 99 & echo $!; wait']
 
 
 def git(root, *args):
@@ -31,11 +31,13 @@ def git(root, *args):
 
 
 def require_end(output):
-    """The process that has printed its number exists no more."""
-    try:
-        os.kill(int(re.search(r'^\d+', output, re.M)[0]), 0)
-    except ProcessLookupError:
-        return
+    """The process whose number was printed, a child of the command, ends too."""
+    for _ in range(90):
+        try:
+            os.kill(int(re.search(r'^\d+', output, re.M)[0]), 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
     raise SystemExit('FAIL: a process outlives its end:\n' + output)
 
 

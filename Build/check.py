@@ -3,7 +3,6 @@
 from functools import cache
 import hashlib
 import json
-import os
 from pathlib import Path
 import plistlib
 import re
@@ -14,7 +13,7 @@ import sys
 import time
 import zipfile
 
-from repository import FEATURES, MANIFEST, PARENTS, ROOT, document, git, lineage, require, stamp, tree
+from repository import FEATURES, MANIFEST, PARENTS, ROOT, document, execute, git, lineage, require, stamp, tree
 
 CONFIG = json.loads((ROOT / FEATURES).read_bytes())
 UPSTREAM = json.loads((ROOT / 'Build/upstream.json').read_bytes())
@@ -157,17 +156,7 @@ def run(stage, mode=''):
         out.mkdir(parents=True)
         command = [part.format(out=out, **values) for part in check['command']]
         started = time.monotonic()
-        with log.open('wb') as stream:
-            process = subprocess.Popen(command, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT,
-                                       start_new_session=True)
-            try:
-                result = process.wait(CHECK_LIMIT)
-            except subprocess.TimeoutExpired:
-                result = f'no result after {CHECK_LIMIT} s'
-            finally:    # Also when the build is stopped, because a check has a process group of its own.
-                if process.poll() is None:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
+        result = execute(command, log, CHECK_LIMIT, cwd=ROOT)
         lines = log.read_text(errors='replace').splitlines()
         missing = [line for line in lines if line.startswith('NOT RUN')]
         state = 'FAIL' if result else 'NOT RUN' if missing and missing == lines else 'PASS'

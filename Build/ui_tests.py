@@ -18,8 +18,9 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
-CONFIG = json.loads((ROOT / 'Build/features.json').read_bytes())
+from repository import FEATURES, ROOT, execute
+
+CONFIG = json.loads((ROOT / FEATURES).read_bytes())
 PRODUCT = ROOT / '.build' / CONFIG['name']
 SCHEME = '''<?xml version="1.0" encoding="UTF-8"?>
 <Scheme version="1.7"><BuildAction buildImplicitDependencies="YES"><BuildActionEntries>
@@ -35,17 +36,7 @@ REFERENCE = ('<BuildableReference BuildableIdentifier="primary" BlueprintIdentif
 
 def run(log, limit, *command, env=None):
     """Keep the complete output; a failure or timeout shows its end."""
-    with log.open('wb') as stream:
-        process = subprocess.Popen(list(map(str, command)), stdout=stream, stderr=subprocess.STDOUT,
-                                   env=os.environ | (env or {}), start_new_session=True)
-        try:
-            result = process.wait(limit)
-        except subprocess.TimeoutExpired:
-            result = f'no result after {limit} s'
-        finally:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
+    result = execute(list(map(str, command)), log, limit, env=os.environ | (env or {}))
     print(f'{log.stem}: {result or "ok"}', flush=True)
     if result:
         print('\n'.join(log.read_text(errors='replace').splitlines()[-200:]), flush=True)
