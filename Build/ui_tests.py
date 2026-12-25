@@ -18,8 +18,9 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
-CONFIG = json.loads((ROOT / 'Build/features.json').read_bytes())
+from repository import FEATURES, ROOT, execute
+
+CONFIG = json.loads((ROOT / FEATURES).read_bytes())
 PRODUCT = ROOT / '.build' / CONFIG['name']
 SCHEME = '''<?xml version="1.0" encoding="UTF-8"?>
 <Scheme version="1.7"><BuildAction buildImplicitDependencies="YES"><BuildActionEntries>
@@ -35,15 +36,7 @@ REFERENCE = ('<BuildableReference BuildableIdentifier="primary" BlueprintIdentif
 
 def run(log, limit, *command, env=None):
     """Keep the complete output; a failure or timeout shows its end."""
-    with log.open('wb') as stream:
-        process = subprocess.Popen(list(map(str, command)), stdout=stream, stderr=subprocess.STDOUT,
-                                   env=os.environ | (env or {}), start_new_session=True)
-        try:
-            result = process.wait(limit)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-            result = f'no result after {limit} s'
+    result = execute(list(map(str, command)), log, limit, env=os.environ | (env or {}))
     print(f'{log.stem}: {result or "ok"}', flush=True)
     if result:
         print('\n'.join(log.read_text(errors='replace').splitlines()[-200:]), flush=True)
@@ -101,12 +94,12 @@ def project(folder, tests, bundle):
 
 
 @contextmanager
-def simulator():
+def simulator(model):
     """A new device; it boots while the app is compiled."""
     runtimes = json.loads(output('xcrun', 'simctl', 'list', 'runtimes', '--json'))['runtimes']
     # An image can also contain runtimes that only a single new device supports.
     runtime, kind = [(item, kind) for item in runtimes if item['isAvailable'] and item['name'].startswith('iOS 27')
-                     for kind in item['supportedDeviceTypes'] if kind['name'] == 'iPhone 16'][-1]
+                     for kind in item['supportedDeviceTypes'] if kind['name'] == model][-1]
     device = output('xcrun', 'simctl', 'create', 'Socks5 UI tests', kind['identifier'], runtime['identifier'])
     print(f'{kind["name"]}, {runtime["name"]} ({runtime["buildversion"]}), {output("xcodebuild", "-version")}', flush=True)
     try:
@@ -127,7 +120,7 @@ def fixture(command, out):
         yield {}
         return
     with (out / 'fixture.log').open('wb') as log:
-        process = subprocess.Popen([part.format(out=out) for part in command], cwd=ROOT, stdout=subprocess.PIPE, stderr=log)
+        process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=log)
         try:
             ready = select.select([process.stdout], [], [], 30)[0]
             line = process.stdout.readline() if ready else b''
@@ -167,10 +160,15 @@ def main(name):
     entry = next(item for item in CONFIG['ui'] if item['name'] == name)
     bundle = entry.get('bundle_id', 'hev.Socks5')
     count = len(re.findall(r'^\s*(?:@MainActor )?func test\w+\(', (ROOT / entry['tests']).read_text(), re.M))
+    if not count:
+        raise SystemExit('FAIL: no test method in ' + entry['tests'])
+    head = output('git', '-C', ROOT, 'rev-parse', 'HEAD')
+    if not (PRODUCT / 'commit').exists() or (PRODUCT / 'commit').read_text().strip() != head:
+        raise SystemExit('FAIL: the product stage has not passed for ' + head)
     out = ROOT / 'artifacts' / CONFIG['name'] / ('ui-' + name)
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    with tempfile.TemporaryDirectory(prefix='ui-', dir=ROOT / '.build') as directory, simulator() as device:
+    with tempfile.TemporaryDirectory(prefix='ui-', dir=ROOT / '.build') as directory, simulator(entry.get('device', 'iPhone 16')) as device:
         folder = Path(directory)
         project(folder, entry['tests'], bundle)
         build = ['-project', folder / 'Socks5.xcodeproj', '-scheme', 'UITests', '-derivedDataPath', folder / 'DerivedData',
@@ -193,6 +191,7 @@ def main(name):
 
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit('FAIL: stopped'))
     if sys.argv[1:] == ['--list']:
         print(json.dumps([item['name'] for item in CONFIG['ui']]))
     else:

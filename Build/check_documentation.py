@@ -17,7 +17,7 @@ PRINCIPLES = 'docs/top-level-principles.md'
 PRINCIPLES_SOURCE = '75335d201cb1e541bb153e9899badbc11ccf1973'
 REPOSITORY = 'https://github.com/AAAHN-AAAHN/heiher-socks5-ios'
 MONTH = '(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*'
-DATE = rf'\b20\d\d[-/.]\d\d?[-/.]\d\d?|\b{MONTH}\.? \d\d?(?:,|\b) ?20\d\d|\b\d\d? {MONTH}\.? 20\d\d'
+DATE = rf'\b20\d\d[-/.]\d\d?\b|\b\d\d?[-/.]\d\d?[-/.]20\d\d|\b{MONTH}\.? (?:\d\d?,? ?)?20\d\d'
 HISTORY = r'(?im)^[#*_\s]*(change ?log|what changed|(?:release|update|revision|version|change) (?:notes|history)|legacy|updates)\b'
 
 
@@ -59,12 +59,17 @@ def inventory(root, manifest, branch, refs, files):
     return sorted(owned - {PRINCIPLES})
 
 
+def unfenced(text):
+    return re.sub(r'^```.*?^```', '', text, flags=re.M | re.S)
+
+
 def structure(path, text):
+    prose = unfenced(text)
     require(text.endswith('\n') and '\r' not in text and '\t' not in text, 'Line format: ' + path)
     require(not re.search(r' $', text, re.M), 'Trailing space: ' + path)
-    require(text.startswith('# ') and len(re.findall(r'^# ', text, re.M)) == 1, 'Title: ' + path)
     require(len(re.findall(r'^```', text, re.M)) % 2 == 0, 'Unclosed code block: ' + path)
-    require(re.findall(r'^## (.+)$', text, re.M) == HEADINGS, 'Sections: ' + path)
+    require(text.startswith('# ') and len(re.findall(r'^# ', prose, re.M)) == 1, 'Title: ' + path)
+    require(re.findall(r'^## (.+)$', prose, re.M) == HEADINGS, 'Sections: ' + path)
     require(all(part.strip() for part in re.split(r'^## .+$', text, flags=re.M)), 'Empty section: ' + path)
     found = re.search(DATE, text) or re.search(HISTORY, text)
     require(not found, f'Dated or historical text in {path}: {found and found[0].strip()}')
@@ -73,7 +78,7 @@ def structure(path, text):
 def anchors(text):
     """Heading anchors as GitHub generates them."""
     found = set()
-    for heading in re.findall(r'^#{1,6} +(.+)$', text, re.M):
+    for heading in re.findall(r'^#{1,6} +(.+)$', unfenced(text), re.M):
         slug, number = re.sub(r'[^\w\- ]', '', heading.lower()).replace(' ', '-'), 0
         while slug + (f'-{number}' if number else '') in found:
             number += 1
@@ -92,9 +97,10 @@ def targets(path, text):
 
 def references(root, path, text, branch, refs):
     """Links, repository paths and commits named by a document exist."""
-    prose = re.sub(r'^```.*?^```', '', text, flags=re.M | re.S)
+    prose = unfenced(text)
     pins = json.loads((root / 'Build/upstream.json').read_bytes())['sources'].values()
-    for name in re.findall(r'`((?:Build|Tests|Socks5|Patches|docs|\.github)/[\w./-]+)`', prose):
+    code = ' '.join(re.findall(r'^```.*?^```', text, re.M | re.S) + re.findall(r'`[^`\n]*`', prose))
+    for name in re.findall(r'(?<![\w./-])(?:Build|Tests|Socks5|Patches|docs|\.github)/[\w./-]*\w', code):
         require((root / name).exists(), f'Missing path in {path}: {name}')
     for sha in re.findall(r'\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b', prose):
         known = subprocess.run(['git', '-C', str(root), 'cat-file', '-e', sha], stderr=subprocess.DEVNULL)

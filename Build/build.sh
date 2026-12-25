@@ -13,6 +13,8 @@ CORE=$ROOT/.build/core
 PRODUCT=$ROOT/.build/$NAME
 COMMIT=$(git rev-parse HEAD)
 unset MAKEFLAGS CFLAGS LDFLAGS
+# A step runs in the background and would outlive the script after Ctrl-C.
+trap 'trap - TERM; kill -TERM 0' INT TERM
 
 # Keep the complete output of a step in its log and show the end of the log when the step fails.
 step() {
@@ -77,6 +79,8 @@ checks() {
 
 build_framework() {
     cd "$CORE"
+    # build-apple.sh cleans only behind each library, and objects of a stopped host build would enter the first.
+    make clean
     MAKEFLAGS=-j3 ./build-apple.sh
 }
 
@@ -105,10 +109,16 @@ product() {
     rm -rf "$PRODUCT/DerivedData" "$PRODUCT/source"
     step package check package "$PRODUCT/Socks5.xcarchive"
     check run package
+    # The product of this commit has passed everything above; ipa and the UI tests accept no other.
+    echo "$COMMIT" > "$PRODUCT/commit"
 }
 
 pack() {
     local app=$PRODUCT/Socks5.xcarchive/Products/Applications/Socks5.app
+    if ! grep -qx "$COMMIT" "$PRODUCT/commit"; then
+        echo "The product stage has not passed for $COMMIT"
+        return 1
+    fi
     rm -rf "$PRODUCT/Payload"
     mkdir "$PRODUCT/Payload"
     ditto "$app" "$PRODUCT/Payload/Socks5.app"
