@@ -188,7 +188,7 @@ private extension TrafficStatisticsSampler {
         check(!screen.isOutdated, "room for 2,000")
     }
 
-    /// Another visit shows the last values until its first reading and measures speeds from then on.
+    /// Another visit shows the last volumes until its first reading and measures speeds from then on.
     private static func testVisits() {
         Native.rows = [row(0), row(1, "a", order: 1, received: 1000)]
         var screen = TrafficStatisticsSampler()
@@ -205,7 +205,7 @@ private extension TrafficStatisticsSampler {
         for read in 1...3 {
             Native.rejected = read
             screen.sample(resuming: read == 1)
-            check(screen.isOutdated && screen.volumes == last.volumes && screen.speeds == last.speeds, "last values")
+            check(screen.isOutdated && screen.volumes == last.volumes && screen.speeds == [0, 0], "last volumes")
         }
         Native.rejected = nil
         ProcessInfo.processInfo.systemUptime += 30

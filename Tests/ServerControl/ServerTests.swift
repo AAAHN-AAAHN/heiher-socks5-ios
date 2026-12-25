@@ -10,6 +10,7 @@ import Combine
         try await startsOnlyOnRequest()
         try await appliesExactBytes()
         await publishesTheAdmittedRun()
+        await publishesEveryStatus()
         precondition(!EngineProbe.overlapped, "Two engine invocations overlapped")
     }
 
@@ -81,7 +82,7 @@ import Combine
         let count = EngineProbe.starts
         server.apply(invalid, running: true, start: true)
         precondition(!server.isRunning && EngineProbe.starts == count)
-        let refusal = "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535."
+        let refusal = "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535. Then press Start."
         await editsDoNotStart(refusal)
         await startRunsTheLatestEdit()
         print("PASS: after a refused Start, edits do not start the server; Start runs the corrected settings")
@@ -144,7 +145,7 @@ import Combine
             server.apply(value, running: true, start: true)
             try await Task.sleep(for: .milliseconds(20))
             precondition(!server.isRunning && EngineProbe.starts == count)
-            precondition(server.status.hasSuffix("Set both authentication fields or leave both empty."))
+            precondition(server.status.hasSuffix("Set both authentication fields or leave both empty. Then press Start."))
             server.apply(value, running: false)
         }
         print("PASS: credentials reach the engine byte for byte, and never one without the other")
@@ -187,6 +188,28 @@ import Combine
         await waitUntil { !server.isRunning }
         precondition(server.run == nil)
         print("PASS: each run has its own identity and settings; Stop, replacement and failure end it")
+    }
+
+    /// The screen changes only when the controller tells it to.
+    @MainActor static func publishesEveryStatus() async {
+        let server = ServerController()
+        var published: [String] = []
+        let observation = server.objectWillChange.sink { _ in published.append(server.status) }
+        defer { observation.cancel() }
+        let valid = ServerSettings()
+        var invalid = valid
+        invalid.workers = "0"
+        server.apply(valid, running: true, start: true)
+        server.apply(invalid, running: true)
+        await waitUntil { !server.isRunning }
+        server.apply(invalid, running: false)
+        EngineProbe.failNext(-1)
+        server.apply(valid, running: true, start: true)
+        await waitUntil { !server.isRunning }
+        precondition(published == ["Running", "Stopping",
+                                   "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535. Then press Start.",
+                                   "Stopped", "Running", "Server exited (-1). Check settings, then press Start."], "\(published)")
+        print("PASS: every status is published once: running, stopping, a refusal, stopped and an exit")
     }
 
     @MainActor static func waitUntil(_ condition: () -> Bool) async {

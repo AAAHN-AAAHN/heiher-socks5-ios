@@ -175,6 +175,7 @@ struct CLError: Error {
     static var authorization = CLAuthorizationStatus.authorizedAlways
     static var instances: [CLLocationManager] = []
     static var notifiesNewDelegate = false // While it is being set, otherwise a test calls it.
+    static var duringStop: ((CLLocationManager) -> Void)? // Runs once inside the next stop.
     weak var delegate: CLLocationManagerDelegate? {
         didSet { if Self.notifiesNewDelegate { delegate?.locationManagerDidChangeAuthorization(self) } }
     }
@@ -195,5 +196,10 @@ struct CLError: Error {
     init() { Self.instances.append(self) }
     func requestAlwaysAuthorization() { requests += 1 }
     func startUpdatingLocation() { starts += 1; startedConfigured = configured }
-    func stopUpdatingLocation() { stops += 1 }
+    func stopUpdatingLocation() {
+        stops += 1
+        let body = Self.duringStop
+        Self.duringStop = nil
+        body?(self)
+    }
 }

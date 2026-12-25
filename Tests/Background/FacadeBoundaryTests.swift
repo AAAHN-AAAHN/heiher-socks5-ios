@@ -89,7 +89,7 @@ let facadeCases: [String: AudioCase] = [
     },
     "process-app-through-link": {
         // As on a device, /var is a link to /private/var, and the two sides may differ in it.
-        let root = FileManager.default.temporaryDirectory.path + "/process-\(getpid())", app = "/containers/Bundle/Application/A/Socks5.app"
+        let root = FileManager.default.temporaryDirectory.path + "/process-\(UUID())", app = "/containers/Bundle/Application/A/Socks5.app"
         defer { try? FileManager.default.removeItem(atPath: root) }
         try! FileManager.default.createDirectory(atPath: root + "/private/var" + app, withIntermediateDirectories: true)
         try! Data().write(to: URL(fileURLWithPath: root + "/private/var" + app + "/Socks5"))
@@ -115,6 +115,9 @@ let facadeCases: [String: AudioCase] = [
         setenv("LC_HOME_PATH", "/var/mobile/Containers/Data/Application/C", 1)
         setenv("LP_HOME_PATH", "/var/mobile/Containers/Data/PluginKitPlugin/E", 1)
         await production([LoadedImage(path: guestBundle + "/Socks5")], bundle: guestBundle, inExtension: true)
+    },
+    "process-guest-with-similar-name": {
+        await production([LoadedImage(path: installedApp + ".host/LiveContainer")], inOtherApp: true)
     },
     "process-unknown": { await production([], inOtherApp: true) },
     "nested-off": {
@@ -158,9 +161,27 @@ let facadeCases: [String: AudioCase] = [
         subscription.cancel()
         await test.close()
     },
+    "opened-app": {
+        // The view restores the facade whenever the app becomes active, which tries at once.
+        var policy = LoopAudioService.Policy()
+        policy.interval = 30
+        let app = BackgroundKeepAlive(audioService: LoopAudioService.tested(policy: policy))
+        sim.use { $0.reject["activate"] = 1 }
+        app.setAudio(true)
+        await until("FAILURE_NOT_SHOWN") { app.audioState.hasPrefix("Waiting to resume:") }
+        app.restore()
+        await until("OPENED_APP_DID_NOT_TRY") { app.audioState.hasPrefix("Playing") }
+        app.setAudio(false)
+        await until("OFF_NOT_SHOWN") { app.audioState == "Off" }
+    },
     "owner": {
-        let test = Fixture()
+        let test = Fixture(), idle = BackgroundKeepAlive(audioService: test.service)
+        var publications = 0
+        let subscription = idle.objectWillChange.sink { _ in publications += 1 }
         await test.startPlaying()
+        await until("ADVANCING_POSITION_NOT_SHOWN") { test.app.audioDetail == "Playback position advancing" }
+        check(publications == 1 && idle.audioState == "Off" && idle.audioDetail != "", "UNCHANGED_STATE_PUBLISHED", "\(publications)")
+        subscription.cancel()
         var second: BackgroundKeepAlive? = BackgroundKeepAlive(audioService: test.service)
         second!.setAudio(true)
         let released = { [weak app = test.app] in app == nil }
@@ -190,6 +211,7 @@ let facadeCases: [String: AudioCase] = [
         // Off stays Off whatever the system reports.
         await test.startPlaying()
         test.app.setAudio(false)
+        check(test.app.audioState == "Off \u{2014} stopping" && test.app.audioDetail == "", "OFF_NOT_SHOWN_AT_ONCE", test.app.audioState)
         await until("OFF_NOT_SHOWN") { test.app.audioState == "Off" }
         let calls = sim.use { $0.calls.count }
         for name in names { AudioSim.post(name) }
@@ -246,7 +268,7 @@ let facadeCases: [String: AudioCase] = [
             AudioSim.post(AVAudioSession.didBecomeInactiveNotification, [key: AVAudioSession.DeactivationContext(.app)])
         }
         await pause(0.7)
-        check(sim.use { $0.created } == 2 && test.playing, "OWN_RELEASE_STOPPED_NEWER_PLAYBACK")
+        check(sim.count("play") == 2 && test.playing, "OWN_RELEASE_STOPPED_NEWER_PLAYBACK")
         // Host code in the same process may deactivate the session too. The player tells.
         sim.interrupt(posts: false)
         AudioSim.post(AVAudioSession.didBecomeInactiveNotification, [key: AVAudioSession.DeactivationContext(.app)])
@@ -263,8 +285,12 @@ let facadeCases: [String: AudioCase] = [
         app.setLocation(true)
         let manager = CLLocationManager.instances[0]
         check(manager.starts == 1 && manager.startedConfigured, "LOCATION_SETUP")
+        var publications = 0
+        let subscription = app.objectWillChange.sink { _ in publications += 1 }
         for _ in 0..<50 { app.restore(); app.locationManagerDidChangeAuthorization(manager) }
         check(CLLocationManager.instances.count == 1 && manager.starts == 1, "RESTORED_VIEW_RESTARTED_LOCATION")
+        check(publications == 0, "UNCHANGED_LOCATION_PUBLISHED")
+        subscription.cancel()
         app.locationManager(manager, didUpdateLocations: [])
         check(app.readCount == 0, "EMPTY_UPDATE_COUNTED")
         app.locationManager(manager, didUpdateLocations: [CLLocation(), CLLocation()])
@@ -313,8 +339,8 @@ let facadeCases: [String: AudioCase] = [
                 check(manager.requests == (state == .active ? 1 : 0), "PERMISSION_REQUESTED_IN_THE_BACKGROUND")
                 CLLocationManager.authorization = granted
                 app.locationManagerDidChangeAuthorization(manager)
-                // While-in-use access starts a background session only in the foreground.
-                let deferred = granted == .authorizedWhenInUse && state != .active
+                // Whatever the permission, a session starts only in the foreground.
+                let deferred = state != .active
                 check(manager.starts == (deferred ? 1 : 2), "LOCATION_START_AFTER_NEW_PERMISSION")
                 check(!deferred || app.locationState == "Return to the app to start the location session", "DEFERRED_START_NOT_SHOWN")
                 application.applicationState = .active
@@ -323,6 +349,9 @@ let facadeCases: [String: AudioCase] = [
                 application.applicationState = .background
                 app.restore()
                 check(manager.starts == 2 && manager.stops == 1, "RUNNING_LOCATION_TOUCHED_IN_THE_BACKGROUND")
+                CLLocationManager.authorization = .denied
+                app.locationManagerDidChangeAuthorization(manager)
+                check(manager.stops == 2, "REFUSED_LOCATION_NOT_STOPPED")
                 app.setLocation(false)
             }
         }
@@ -331,11 +360,15 @@ let facadeCases: [String: AudioCase] = [
         application.applicationState = .inactive
         let app = BackgroundKeepAlive()
         app.setLocation(true)
-        let manager = CLLocationManager.instances.last!
+        var manager = CLLocationManager.instances.last!
         check(manager.requests == 0, "PERMISSION_REQUESTED_IN_THE_BACKGROUND")
         application.applicationState = .active
         for _ in 0..<50 { app.restore(); app.locationManagerDidChangeAuthorization(manager) }
         check(manager.requests == 1 && manager.starts == 0 && manager.stops == 0, "PERMISSION_REQUESTED_TWICE")
+        app.setLocation(false)
+        app.setLocation(true)
+        manager = CLLocationManager.instances.last!
+        check(manager.requests == 1, "NEW_CHOICE_DID_NOT_ASK")
         for refused in [CLAuthorizationStatus.denied, .restricted] {
             CLLocationManager.authorization = refused
             app.locationManagerDidChangeAuthorization(manager)
@@ -343,7 +376,37 @@ let facadeCases: [String: AudioCase] = [
             check(app.locationEnabled && manager.starts == 0, "LOCATION_STARTED_WITHOUT_PERMISSION")
             check(app.locationState == "Location access unavailable; enable it in iOS Settings", "REFUSED_PERMISSION_NOT_EXPLAINED", app.locationState)
         }
+        // The user lets the app ask again.
+        CLLocationManager.authorization = .notDetermined
+        app.locationManagerDidChangeAuthorization(manager)
+        check(manager.requests == 2, "WITHDRAWN_REFUSAL_DID_NOT_ASK")
         app.setLocation(false)
+    },
+    "location-callback-in-stop": {
+        // A newer permission or an Off that arrives inside a stop is not undone by its caller.
+        for reason in ["reset", "refused", "error"] {
+            for off in [false, true] {
+                CLLocationManager.authorization = .authorizedAlways
+                let app = BackgroundKeepAlive()
+                app.setLocation(true)
+                let manager = CLLocationManager.instances.last!
+                CLLocationManager.duringStop = { manager in
+                    CLLocationManager.authorization = .authorizedAlways
+                    if off { app.setLocation(false) } else { app.locationManagerDidChangeAuthorization(manager) }
+                }
+                switch reason {
+                case "error": app.locationManager(manager, didFailWithError: CLError(code: .denied))
+                default:
+                    CLLocationManager.authorization = reason == "reset" ? .notDetermined : .denied
+                    app.locationManagerDidChangeAuthorization(manager)
+                }
+                check(manager.starts == (off ? 1 : 2) && manager.requests == 0 && app.locationEnabled != off
+                    && app.locationState == (off ? "Off" : "Waiting for a location update"), "OLDER_STOP_UNDID_A_NEWER_CALLBACK", "\(reason) \(app.locationState)")
+                app.locationManager(manager, didUpdateLocations: [CLLocation()])
+                check(app.readCount == (off ? 0 : 1), "OLDER_STOP_UNDID_A_NEWER_CALLBACK", reason)
+                app.setLocation(false)
+            }
+        }
     },
     "location-nested": {
         // A choice made while an older one is being published wins, including its effects.

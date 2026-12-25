@@ -8,7 +8,7 @@ struct TabItemElement { let label: Primitive }
 /// Covers what it is attached to. As in iOS, each of its buttons also closes it.
 struct AlertElement {}
 /// A file dialog is in the tree only while it is open.
-struct ImporterElement { let isPresented: Binding<Bool>, finish: (Result<URL, any Error>) -> Void }
+struct ImporterElement { let isPresented: Binding<Bool>, types: [UTType], finish: (Result<URL, any Error>) -> Void }
 struct ExporterElement { let isPresented: Binding<Bool>, data: Data, finish: (Result<URL, any Error>) -> Void }
 
 /// The tab bar is a row of buttons. All tabs keep their state and effects; one is visible.
@@ -71,7 +71,7 @@ extension View {
     }
     func fileImporter(isPresented: Binding<Bool>, allowedContentTypes: [UTType],
                       onCompletion: @escaping (Result<URL, any Error>) -> Void) -> Primitive {
-        let importer = ImporterElement(isPresented: isPresented, finish: onCompletion)
+        let importer = ImporterElement(isPresented: isPresented, types: allowedContentTypes, finish: onCompletion)
         return Primitive(isPresented.wrappedValue ? importer : nil, around: [self])
     }
     func fileExporter(isPresented: Binding<Bool>, document: some FileDocument, contentType: UTType,
@@ -117,6 +117,7 @@ extension AppWindow {
     func pick(_ result: Result<URL, any Error>) async {
         var picker: ImporterElement?
         visit { node, _ in if let importer = node.element as? ImporterElement { picker = importer } }
+        precondition(picker!.types.count == 1, "The picker offers other files than JSON")
         picker!.isPresented.wrappedValue = false
         picker!.finish(result)
         await settle()

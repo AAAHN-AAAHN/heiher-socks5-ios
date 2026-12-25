@@ -69,13 +69,13 @@ typealias AudioCase = @MainActor @Sendable () async -> Void
     }
     /// Off is accepted synchronously and "Off" is also the initial text. The end of the
     /// work it started therefore comes first; the text must follow.
-    func settle(_ marker: String = "OFF_DID_NOT_SETTLE") async {
+    func settle() async {
         let end = AudioSim.now + 10
         while await diagnostics().operation != nil {
-            check(AudioSim.now < end, marker)
+            check(AudioSim.now < end, "OFF_DID_NOT_SETTLE")
             await pause(0.001)
         }
-        await until(marker) { ended }
+        await until("OFF_DID_NOT_SETTLE") { ended }
     }
     /// Turns Off, leaves the service and checks that nothing is left behind.
     func close(_ endpoint: ScriptedEndpoint? = nil) async {
@@ -92,6 +92,7 @@ typealias AudioCase = @MainActor @Sendable () async -> Void
                 check(!world.playing && !world.active && world.players == 0, "OFF_LEFT_PLAYBACK")
                 check(world.peakPlayers <= 1, "MORE_THAN_ONE_PLAYER")
                 check(world.peakRunning <= 1 && world.offQueue == 0, "AUDIO_CALL_OUTSIDE_THE_IO_LANE")
+                check(world.wrong.isEmpty, "WRONG_ARGUMENT", "\(world.wrong)")
             }
         }
     }
@@ -105,6 +106,7 @@ final class ScriptedEndpoint: LoopAudioEndpoint, @unchecked Sendable {
         var generation: UInt64 = 0
         var still = false
         var failures = 0
+        var error = "Controlled rejection"
         var invalidAsset = false
         var hold: Set<String> = [] // Such commands wait for `reply`.
         var duration = 0.0 // Of a start.
@@ -130,6 +132,11 @@ final class ScriptedEndpoint: LoopAudioEndpoint, @unchecked Sendable {
     var names: [String] { use { $0.log.map(\.name) } }
     var waiting: String? { lock.lock(); defer { lock.unlock() }; return pending?.name }
     var revoked: Bool { lock.lock(); let held = pending; lock.unlock(); return held.map { !$0.context.mayStart() } ?? false }
+
+    // Nothing here is reported by a session or a player.
+    func bind(_ relay: LoopAudioService.EndpointRelay) {}
+    func receiveSession(_ receipt: LoopAudioService.SessionReceipt) {}
+    func receiveDelegate(_ receipt: LoopAudioService.DelegateReceipt) {}
 
     func perform(_ command: LoopAudioService.Command, context: LoopAudioService.Context,
                  completion: @escaping @Sendable (LoopAudioService.Reply) -> Void) {
@@ -183,7 +190,7 @@ final class ScriptedEndpoint: LoopAudioEndpoint, @unchecked Sendable {
                 duration: 0.05, rate: 1, startedAt: now, finishedAt: now, bufferDuration: 0.0213))
         case .stopped: return .init(knownFailure: .stopped)
         case .misconfigured: return .init(knownFailure: .configurationMismatch)
-        case .failed: return .init(error: "Controlled rejection")
+        case .failed: return .init(error: use { $0.error })
         case .invalidAsset: return .init(error: "Silence.wav is missing", invalidAsset: true)
         }
     }
@@ -198,7 +205,9 @@ final class ScriptedEndpoint: LoopAudioEndpoint, @unchecked Sendable {
             if held.name == "stop" { script.playing = false }
             if held.name == "start" { script.playing = outcome == .healthy }
         }
-        held.completion(held.name == "stop" ? .init() : result(outcome, held.context))
+        let reply = held.name == "stop" ? .init() : result(outcome, held.context)
+        held.completion(reply)
+        if use({ $0.repeats }) { held.completion(reply) }
     }
 }
 

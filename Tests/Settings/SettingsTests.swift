@@ -63,6 +63,17 @@ import Foundation
             changed[key] = value
             refuse(try JSONSerialization.data(withJSONObject: changed), "\(value) for \(key)")
         }
+        for group in ["server", "background"] {
+            let fields = document[group] as! [String: Any]
+            for key in fields.keys where key != "periodicUDPEcho" {
+                for value in [nil, NSNull(), 1] as [Any?] {
+                    var changed = document, other = fields
+                    other[key] = value
+                    changed[group] = other
+                    refuse(try JSONSerialization.data(withJSONObject: changed), "\(value ?? "nothing") for \(group).\(key)")
+                }
+            }
+        }
         let valid = try AppSettings().encoded()
         for text in ["", "{", "{}", "[]", "null", "true", "not JSON"] { refuse(Data(text.utf8), "'\(text)'") }
         refuse(valid + Data("x".utf8), "text after the document")

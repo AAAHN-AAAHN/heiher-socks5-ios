@@ -1,6 +1,6 @@
-/* The counter module itself. Only two boundaries are controlled: allocation can
- * fail or use separate pages, and a writer can stop at two places inside its
- * publication. */
+/* The counter module itself. Only three boundaries are controlled: allocation
+ * can fail or use separate pages, a writer can stop at two places inside its
+ * publication, and its sequence can wrap while a reader copies the values. */
 #include <assert.h>
 #include <pthread.h>
 #include <sched.h>
@@ -38,6 +38,8 @@ enum place
 };
 static _Thread_local enum place pause_at;
 static atomic_int paused, resume;
+/* The epoch of a counter that the next reader sees change. */
+static _Atomic unsigned *wrapping;
 
 static void *
 fixture_calloc (size_t count, size_t size)
@@ -76,6 +78,10 @@ fixture_fence (memory_order order)
     atomic_thread_fence (order);
     if (order == memory_order_release)
         pause_if (BEGUN);
+    if (order == memory_order_acquire && wrapping) {
+        atomic_fetch_add (wrapping, 1);
+        wrapping = NULL;
+    }
 }
 
 static unsigned
@@ -92,7 +98,7 @@ fixture_fetch_add (_Atomic unsigned *number, unsigned count, memory_order order)
 #define atomic_thread_fence fixture_fence
 #define atomic_fetch_add_explicit fixture_fetch_add
 #define calloc fixture_calloc
-#include "worker_meter.c"
+#include "hev-worker-meter.c"
 #undef calloc
 #undef atomic_fetch_add_explicit
 #undef atomic_thread_fence
@@ -137,10 +143,11 @@ snapshot (void)
 
     do {
         row_count = 0;
-        count = wm_try_snapshot (store_row, rows, &total_in, &total_out);
+        count = hev_worker_meter_try_snapshot (store_row, rows, &total_in,
+                                               &total_out);
     } while (count == SIZE_MAX);
     assert (count == row_count);
-    assert (wm_try_snapshot (NULL, NULL, NULL, NULL) == count);
+    assert (hev_worker_meter_try_snapshot (NULL, NULL, NULL, NULL) == count);
     qsort (rows, count, sizeof (Row), by_order);
     assert (rows[0].id == 0 && rows[0].order == 0);
     assert (!strcmp (rows[0].address, "Unattributed"));
@@ -167,24 +174,26 @@ check (size_t row, const char *address, uint64_t in, uint64_t out)
     }
 }
 
-static WmPeer *
-peer4 (WmWorker *worker, uint32_t ip)
+static HevWorkerMeterPeer *
+peer4 (HevWorkerMeter *worker, uint32_t ip)
 {
     struct sockaddr_in addr = { .sin_family = AF_INET,
                                 .sin_port = htons (ip & 0xffff),
                                 .sin_addr.s_addr = htonl (ip) };
 
-    return wm_peer (worker, (struct sockaddr *)&addr, sizeof (addr));
+    return hev_worker_meter_peer (worker, (struct sockaddr *)&addr,
+                                  sizeof (addr));
 }
 
-static WmPeer *
-peer6 (WmWorker *worker, const char *text, uint32_t scope)
+static HevWorkerMeterPeer *
+peer6 (HevWorkerMeter *worker, const char *text, uint32_t scope)
 {
     struct sockaddr_in6 addr = { .sin6_family = AF_INET6,
                                  .sin6_scope_id = scope };
 
     assert (inet_pton (AF_INET6, text, &addr.sin6_addr) == 1);
-    return wm_peer (worker, (struct sockaddr *)&addr, sizeof (addr));
+    return hev_worker_meter_peer (worker, (struct sockaddr *)&addr,
+                                  sizeof (addr));
 }
 
 static size_t
@@ -218,32 +227,38 @@ static void
 test_addresses (void)
 {
     struct sockaddr_in any = { .sin_family = AF_INET };
+    struct sockaddr_in cut4 = { .sin_family = AF_INET,
+                                .sin_addr.s_addr = htonl (0x0a000001) };
     struct sockaddr_in6 cut = { .sin6_family = AF_INET6,
                                 .sin6_addr = IN6ADDR_LOOPBACK_INIT };
     struct sockaddr other = { .sa_family = AF_UNIX };
-    WmWorker *a = wm_worker_new (), *b = wm_worker_new ();
-    WmPeer *unattributed = &a->unknown;
+    HevWorkerMeter *a = hev_worker_meter_new (), *b = hev_worker_meter_new ();
+    HevWorkerMeterPeer *unattributed = &a->unknown;
 
-    wm_begin_session ();
+    hev_worker_meter_begin_session ();
     assert (snapshot () == 1 && !total_in && !total_out);
 
-    wm_add (peer4 (a, 0x0a000001), 1000, 200);
-    wm_add (peer4 (b, 0x0a000001), 7, 11);
+    hev_worker_meter_peer_add (peer4 (a, 0x0a000001), 1000, 200);
+    hev_worker_meter_peer_add (peer4 (b, 0x0a000001), 7, 11);
     assert (peer4 (a, 0x0a000001) != peer4 (b, 0x0a000001));
-    wm_add (peer6 (b, "::ffff:10.0.0.1", 0), 1, 2);
-    wm_add (peer6 (a, "fe80::1", 1), 3, 0);
-    wm_add (peer6 (a, "fe80::1", 2), 0, 4);
-    wm_add (peer6 (b, "fe80::1", 1), 5, 6);
+    hev_worker_meter_peer_add (peer6 (b, "::ffff:10.0.0.1", 0), 1, 2);
+    hev_worker_meter_peer_add (peer6 (a, "fe80::1", 1), 3, 0);
+    hev_worker_meter_peer_add (peer6 (a, "fe80::1", 2), 0, 4);
+    hev_worker_meter_peer_add (peer6 (b, "fe80::1", 1), 5, 6);
 
-    assert (wm_peer (a, NULL, 0) == unattributed);
-    assert (wm_peer (a, (struct sockaddr *)&any, 0) == unattributed);
-    assert (wm_peer (a, (struct sockaddr *)&any, sizeof (any)) == unattributed);
-    assert (wm_peer (a, (struct sockaddr *)&cut, sizeof (any)) == unattributed);
-    assert (wm_peer (a, &other, sizeof (other)) == unattributed);
+    assert (hev_worker_meter_peer (a, NULL, sizeof (any)) == unattributed);
+    for (socklen_t len = 0; len < sizeof (cut4); len++)
+        assert (hev_worker_meter_peer (a, (struct sockaddr *)&cut4, len) ==
+                unattributed);
+    assert (hev_worker_meter_peer (a, (struct sockaddr *)&any, sizeof (any)) ==
+            unattributed);
+    assert (hev_worker_meter_peer (a, (struct sockaddr *)&cut, sizeof (any)) ==
+            unattributed);
+    assert (hev_worker_meter_peer (a, &other, sizeof (other)) == unattributed);
     assert (peer6 (a, "::", 0) == unattributed);
     assert (peer6 (a, "::ffff:0.0.0.0", 0) == unattributed);
     assert (peer4 (a, 1) != unattributed);
-    wm_add (unattributed, 17, 19);
+    hev_worker_meter_peer_add (unattributed, 17, 19);
 
     assert (snapshot () == 4 && total_in == 1033 && total_out == 242);
     check (0, "Unattributed", 17, 19);
@@ -252,33 +267,33 @@ test_addresses (void)
     check (3, "fe80::1%2", 0, 4);
 
     /* A NULL peer or worker is ignored, an empty transfer creates no row. */
-    wm_add (NULL, 1, 1);
-    assert (!wm_peer (NULL, NULL, 0));
-    wm_add (peer4 (a, 0x0a000002), 0, 0);
+    hev_worker_meter_peer_add (NULL, 1, 1);
+    assert (!hev_worker_meter_peer (NULL, NULL, 0));
+    hev_worker_meter_peer_add (peer4 (a, 0x0a000002), 0, 0);
     assert (snapshot () == 4 && total_in == 1033);
 
-    wm_worker_release (a);
-    wm_worker_release (b);
+    hev_worker_meter_release (a);
+    hev_worker_meter_release (b);
 }
 
 /* Without memory for an address its bytes are kept as unattributed. */
 static void
 test_allocation_failures (void)
 {
-    WmWorker *worker = wm_worker_new ();
-    WmWorker *second;
+    HevWorkerMeter *worker = hev_worker_meter_new ();
+    HevWorkerMeter *second;
     size_t workers;
 
-    wm_begin_session ();
+    hev_worker_meter_begin_session ();
     for (allocations = 0; allocations < 2;) {
         int limit = allocations;
 
         assert (peer4 (worker, 0x0a000101) == &worker->unknown);
-        wm_add (peer4 (worker, 0x0a000101), 1, 2);
+        hev_worker_meter_peer_add (peer4 (worker, 0x0a000101), 1, 2);
         allocations = limit + 1;
     }
     allocations = -1;
-    wm_add (peer4 (worker, 0x0a000101), 4, 5);
+    hev_worker_meter_peer_add (peer4 (worker, 0x0a000101), 4, 5);
     assert (snapshot () == 2);
     check (0, "Unattributed", 2, 4);
     check (1, "10.0.1.1", 4, 5);
@@ -286,35 +301,40 @@ test_allocation_failures (void)
     /* The pool is empty except for vacant workers of earlier tests. */
     workers = known_workers ();
     do {
-        second = wm_worker_new ();
+        second = hev_worker_meter_new ();
     } while (known_workers () == workers);
     allocations = 0;
-    assert (!wm_worker_new ());
+    assert (!hev_worker_meter_new ());
     allocations = -1;
-    wm_worker_release (second);
-    assert (wm_worker_new () == second);
-    wm_worker_release (second);
-    wm_worker_release (worker);
+    hev_worker_meter_release (second);
+    assert (hev_worker_meter_new () == second);
+    hev_worker_meter_release (second);
+    hev_worker_meter_release (worker);
 }
 
 /* 64-bit values and the sequence survive their 32-bit parts. */
 static void
 test_wrapping (void)
 {
-    WmWorker *worker = wm_worker_new ();
-    WmPeer *peer;
+    HevWorkerMeter *worker = hev_worker_meter_new ();
+    HevWorkerMeterPeer *peer;
 
-    wm_begin_session ();
+    hev_worker_meter_begin_session ();
     peer = peer4 (worker, 0x0a000201);
     peer->counter.last_sequence = UINT_MAX - 3;
     atomic_store (&peer->counter.sequence, UINT_MAX - 3);
-    wm_add (peer, UINT32_MAX, UINT32_MAX);
-    wm_add (peer, 17, 19);
+    hev_worker_meter_peer_add (peer, UINT32_MAX, UINT32_MAX);
+    hev_worker_meter_peer_add (peer, 17, 19);
     assert (atomic_load (&peer->counter.sequence) == 0);
     assert (atomic_load (&peer->counter.epoch) == 1);
     assert (snapshot () == 2);
     check (1, "10.0.2.1", UINT32_MAX + 17ull, UINT32_MAX + 19ull);
-    wm_worker_release (worker);
+    /* The same sequence again, 2^32 steps later. */
+    wrapping = &peer->counter.epoch;
+    assert (hev_worker_meter_try_snapshot (NULL, NULL, NULL, &total_out) ==
+            SIZE_MAX);
+    assert (!wrapping);
+    hev_worker_meter_release (worker);
 }
 
 /* Rows are ordered by the first byte in the running session. */
@@ -323,10 +343,11 @@ test_order (void)
 {
     static const char *const names[] = { "10.0.3.0", "10.0.3.1", "10.0.3.2",
                                          "10.0.3.3" };
-    WmWorker *workers[2] = { wm_worker_new (), wm_worker_new () };
+    HevWorkerMeter *workers[2] = { hev_worker_meter_new (),
+                                   hev_worker_meter_new () };
 
     for (int session = 0; session < 4; session++) {
-        wm_begin_session ();
+        hev_worker_meter_begin_session ();
         /* Every address is known to both workers before the first byte. */
         for (int i = 0; i < 8; i++)
             peer4 (workers[i % 2], 0x0a000300 + i / 2);
@@ -334,11 +355,13 @@ test_order (void)
         for (int i = 0; i < 4; i++) {
             int address = session % 2 ? 3 - i : (i + session) % 4;
 
-            wm_add (peer4 (workers[i % 2], 0x0a000300 + address), 1, 0);
+            hev_worker_meter_peer_add (
+                peer4 (workers[i % 2], 0x0a000300 + address), 1, 0);
             assert (snapshot () == (size_t)i + 2);
         }
         for (int i = 3; i >= 0; i--)
-            wm_add (peer4 (workers[i % 2 ^ 1], 0x0a000300 + i), 0, 1);
+            hev_worker_meter_peer_add (
+                peer4 (workers[i % 2 ^ 1], 0x0a000300 + i), 0, 1);
         assert (snapshot () == 5);
         for (int i = 0; i < 4; i++) {
             int address = session % 2 ? 3 - i : (i + session) % 4;
@@ -346,8 +369,8 @@ test_order (void)
             check (i + 1, names[address], 1, 1);
         }
     }
-    wm_worker_release (workers[0]);
-    wm_worker_release (workers[1]);
+    hev_worker_meter_release (workers[0]);
+    hev_worker_meter_release (workers[1]);
 }
 
 static enum place pause_place;
@@ -356,12 +379,12 @@ static void *
 add_paused (void *peer)
 {
     pause_at = pause_place;
-    wm_add (peer, 100, 200);
+    hev_worker_meter_peer_add (peer, 100, 200);
     return NULL;
 }
 
 static pthread_t
-start_paused (WmPeer *peer, enum place place)
+start_paused (HevWorkerMeterPeer *peer, enum place place)
 {
     pthread_t thread;
 
@@ -385,52 +408,54 @@ finish_paused (pthread_t thread)
 static void
 test_publication (void)
 {
-    WmWorker *worker = wm_worker_new ();
+    HevWorkerMeter *worker = hev_worker_meter_new ();
     uint64_t in = 123, out = 456;
     pthread_t thread;
-    WmPeer *peer;
+    HevWorkerMeterPeer *peer;
 
-    wm_begin_session ();
+    hev_worker_meter_begin_session ();
     peer = peer4 (worker, 0x0a000401);
-    wm_add (&worker->unknown, 1, 2);
-    wm_add (peer, 1, 2);
+    hev_worker_meter_peer_add (&worker->unknown, 1, 2);
+    hev_worker_meter_peer_add (peer, 1, 2);
     thread = start_paused (peer, BEGUN);
     for (int i = 0; i < 10000; i++) {
-        assert (wm_try_snapshot (NULL, NULL, &in, &out) == SIZE_MAX);
+        assert (hev_worker_meter_try_snapshot (NULL, NULL, &in, &out) ==
+                SIZE_MAX);
         assert (in == 123 && out == 456);
     }
     /* Rows that were visited before the busy one are rejected as well. */
     row_count = 0;
-    assert (wm_try_snapshot (store_row, rows, &in, &out) == SIZE_MAX);
+    assert (hev_worker_meter_try_snapshot (store_row, rows, &in, &out) ==
+            SIZE_MAX);
     assert (row_count == 1 && in == 123 && out == 456);
     /* The number of rows does not depend on the counters. */
-    assert (wm_try_snapshot (NULL, NULL, NULL, NULL) == 2);
+    assert (hev_worker_meter_try_snapshot (NULL, NULL, NULL, NULL) == 2);
     finish_paused (thread);
     assert (snapshot () == 2);
     check (1, "10.0.4.1", 101, 202);
-    wm_worker_release (worker);
+    hev_worker_meter_release (worker);
 }
 
 /* A session starts from zero whatever the writers of the last one still do. */
 static void
 test_sessions (void)
 {
-    WmWorker *a = wm_worker_new (), *b = wm_worker_new ();
+    HevWorkerMeter *a = hev_worker_meter_new (), *b = hev_worker_meter_new ();
     uint32_t generation;
     pthread_t thread;
-    WmPeer *peer;
+    HevWorkerMeterPeer *peer;
 
-    wm_begin_session ();
-    generation = wm_generation ();
+    hev_worker_meter_begin_session ();
+    generation = hev_worker_meter_generation ();
     peer = peer4 (a, 0x0a000501);
-    wm_add (peer, 11, 13);
-    wm_add (&a->unknown, 2, 3);
+    hev_worker_meter_peer_add (peer, 11, 13);
+    hev_worker_meter_peer_add (&a->unknown, 2, 3);
     thread = start_paused (peer, BEGUN);
-    wm_begin_session ();
-    assert (wm_generation () == generation + 1);
+    hev_worker_meter_begin_session ();
+    assert (hev_worker_meter_generation () == generation + 1);
     assert (snapshot () == 1 && !total_in && !total_out);
 
-    wm_add (peer4 (b, 0x0a000501), 23, 29);
+    hev_worker_meter_peer_add (peer4 (b, 0x0a000501), 23, 29);
     assert (snapshot () == 2);
     check (1, "10.0.5.1", 23, 29);
     finish_paused (thread);
@@ -439,21 +464,21 @@ test_sessions (void)
     check (1, "10.0.5.1", 23, 29);
 
     /* The late writer goes on in the new session. */
-    wm_add (peer, 41, 43);
+    hev_worker_meter_peer_add (peer, 41, 43);
     assert (snapshot () == 2);
     check (1, "10.0.5.1", 64, 72);
 
     /* First bytes that a session change interrupts belong to neither. */
-    wm_begin_session ();
+    hev_worker_meter_begin_session ();
     peer = peer4 (a, 0x0a000502);
     thread = start_paused (peer, BEGUN);
-    wm_begin_session ();
-    wm_add (peer4 (b, 0x0a000502), 1, 1);
+    hev_worker_meter_begin_session ();
+    hev_worker_meter_peer_add (peer4 (b, 0x0a000502), 1, 1);
     finish_paused (thread);
     assert (snapshot () == 2);
     check (1, "10.0.5.2", 1, 1);
-    wm_worker_release (a);
-    wm_worker_release (b);
+    hev_worker_meter_release (a);
+    hev_worker_meter_release (b);
 }
 
 /* The bytes of a released worker stay until the next session starts, then its
@@ -461,40 +486,42 @@ test_sessions (void)
 static void
 test_release (void)
 {
-    WmWorker *worker, *next;
+    HevWorkerMeter *worker, *next;
     size_t workers;
 
-    wm_begin_session ();
+    hev_worker_meter_begin_session ();
     assert (!known_addresses ());
-    worker = wm_worker_new ();
-    wm_add (peer4 (worker, 0x0a000601), 1, 2);
-    wm_add (&worker->unknown, 3, 4);
-    wm_worker_release (worker);
+    worker = hev_worker_meter_new ();
+    hev_worker_meter_peer_add (peer4 (worker, 0x0a000601), 1, 2);
+    hev_worker_meter_peer_add (&worker->unknown, 3, 4);
+    hev_worker_meter_release (worker);
     workers = known_workers ();
 
     /* The next run is prepared, fails and is repeated. */
     for (int i = 0; i < 100; i++) {
-        next = wm_worker_new ();
+        next = hev_worker_meter_new ();
         assert (next != worker);
         assert (snapshot () == 2);
         check (0, "Unattributed", 3, 4);
         check (1, "10.0.6.1", 1, 2);
-        wm_worker_release (next);
+        hev_worker_meter_release (next);
         workers = i ? workers : known_workers ();
         assert (known_workers () == workers);
     }
 
     for (unsigned session = 0; session < 100; session++) {
-        next = wm_worker_new ();
-        wm_begin_session ();
+        next = hev_worker_meter_new ();
+        hev_worker_meter_begin_session ();
         for (unsigned i = 0; i < 1000; i++)
-            wm_add (peer4 (next, 0x0a100000 + session * 1000 + i), 1, 2);
-        assert (wm_try_snapshot (NULL, NULL, &total_in, &total_out) == 1001);
+            hev_worker_meter_peer_add (
+                peer4 (next, 0x0a100000 + session * 1000 + i), 1, 2);
+        assert (hev_worker_meter_try_snapshot (NULL, NULL, &total_in,
+                                               &total_out) == 1001);
         assert (total_in == 1000 && total_out == 2000);
         assert (known_addresses () == 1000 && known_workers () == workers);
-        wm_worker_release (next);
+        hev_worker_meter_release (next);
     }
-    wm_begin_session ();
+    hev_worker_meter_begin_session ();
     assert (!known_addresses ());
 }
 
@@ -518,7 +545,8 @@ hold_row (uint64_t id, uint64_t order, const char *address, uint64_t in,
 static void *
 hold_snapshot (void *result)
 {
-    *(size_t *)result = wm_try_snapshot (hold_row, rows, NULL, NULL);
+    *(size_t *)result =
+        hev_worker_meter_try_snapshot (hold_row, rows, NULL, NULL);
     return NULL;
 }
 
@@ -549,33 +577,33 @@ finish_held (pthread_t thread)
 static void
 test_registry_gate (void)
 {
-    WmWorker *worker = wm_worker_new ();
+    HevWorkerMeter *worker = hev_worker_meter_new ();
     size_t result = 0;
     pthread_t thread;
 
-    wm_begin_session ();
-    wm_add (peer4 (worker, 0x0a000701), 1, 2);
+    hev_worker_meter_begin_session ();
+    hev_worker_meter_peer_add (peer4 (worker, 0x0a000701), 1, 2);
     thread = start_held (&result);
-    wm_worker_release (worker);
-    wm_begin_session ();
+    hev_worker_meter_release (worker);
+    hev_worker_meter_begin_session ();
     assert (known_addresses () == 1);
     finish_held (thread);
     assert (result == SIZE_MAX);
     assert (snapshot () == 1);
-    wm_begin_session ();
+    hev_worker_meter_begin_session ();
     assert (!known_addresses ());
 
-    worker = wm_worker_new ();
+    worker = hev_worker_meter_new ();
     peer4 (worker, 0x0a000702);
     assert (!atomic_load (&registry_users));
     atomic_store (&registry_users, COLLECTING);
     assert (!peer4 (worker, 0x0a000703));
     assert (peer4 (worker, 0x0a000702));
-    assert (wm_peer (worker, NULL, 0) == &worker->unknown);
-    assert (wm_try_snapshot (NULL, NULL, NULL, NULL) == SIZE_MAX);
+    assert (hev_worker_meter_peer (worker, NULL, 0) == &worker->unknown);
+    assert (hev_worker_meter_try_snapshot (NULL, NULL, NULL, NULL) == SIZE_MAX);
     atomic_store (&registry_users, 0);
     assert (peer4 (worker, 0x0a000703));
-    wm_worker_release (worker);
+    hev_worker_meter_release (worker);
 }
 
 /* An address in the first, second or last third of the buckets. */
@@ -597,16 +625,17 @@ address_in (unsigned third)
 static void
 test_appearance (void)
 {
-    WmWorker *a = wm_worker_new (), *b = wm_worker_new ();
+    HevWorkerMeter *a = hev_worker_meter_new (), *b = hev_worker_meter_new ();
     size_t result = 0;
     pthread_t thread;
 
     /* The first one has its rank already, but is still being added. */
-    wm_begin_session ();
+    hev_worker_meter_begin_session ();
     thread = start_paused (peer4 (a, 0x0a000901), RANKED);
-    wm_add (peer4 (b, 0x0a000902), 1, 2);
+    hev_worker_meter_peer_add (peer4 (b, 0x0a000902), 1, 2);
     row_count = 0;
-    assert (wm_try_snapshot (store_row, rows, NULL, NULL) == SIZE_MAX);
+    assert (hev_worker_meter_try_snapshot (store_row, rows, NULL, NULL) ==
+            SIZE_MAX);
     finish_paused (thread);
     assert (snapshot () == 3);
     check (1, "10.0.9.1", 100, 200);
@@ -614,18 +643,18 @@ test_appearance (void)
 
     /* Two appear while a snapshot is between their buckets. It cannot have the
      * second one, because it has missed the first one. */
-    wm_begin_session ();
-    wm_add (peer4 (a, address_in (1)), 1, 0);
+    hev_worker_meter_begin_session ();
+    hev_worker_meter_peer_add (peer4 (a, address_in (1)), 1, 0);
     thread = start_held (&result);
-    wm_add (peer4 (a, address_in (0)), 2, 0);
-    wm_add (peer4 (b, address_in (2)), 3, 0);
+    hev_worker_meter_peer_add (peer4 (a, address_in (0)), 2, 0);
+    hev_worker_meter_peer_add (peer4 (b, address_in (2)), 3, 0);
     finish_held (thread);
     assert (result == 2 && row_count == 2 && rows[1].in == 1);
     assert (snapshot () == 4);
     for (uint64_t i = 1; i < 4; i++)
         assert (rows[i].in == i);
-    wm_worker_release (a);
-    wm_worker_release (b);
+    hev_worker_meter_release (a);
+    hev_worker_meter_release (b);
 }
 
 #define WRITERS 8
@@ -638,25 +667,25 @@ static atomic_ullong updates;
 static void *
 write_much (void *context)
 {
-    WmWorker *worker = context;
+    HevWorkerMeter *worker = context;
     unsigned long long count;
 
     atomic_fetch_add (&ready, 1);
     while (atomic_load (&ready) < WRITERS)
         sched_yield ();
     for (uint32_t i = 0; i < SHARED; i++)
-        wm_add (peer4 (worker, 0x0a000800 + i), i, 2 * i);
+        hev_worker_meter_peer_add (peer4 (worker, 0x0a000800 + i), i, 2 * i);
     /* As fast as possible until a snapshot has met an update, then with pauses
      * until one was complete. */
     for (count = 0; count < UPDATES || !atomic_load (&accepted); count++) {
         for (int i = 0; i < 2; i++)
-            wm_add (peer4 (worker, 0x0a000800 + i), 3, 6);
+            hev_worker_meter_peer_add (peer4 (worker, 0x0a000800 + i), 3, 6);
         if (count >= UPDATES && atomic_load (&rejected))
             usleep (1000);
     }
     atomic_fetch_add (&updates, count);
     /* The bytes outlive the worker that counted them. */
-    wm_worker_release (worker);
+    hev_worker_meter_release (worker);
     atomic_fetch_add (&finished, 1);
     return NULL;
 }
@@ -668,16 +697,16 @@ test_heavy_updates (void)
     pthread_t threads[WRITERS];
     uint64_t last = 0;
 
-    wm_begin_session ();
+    hev_worker_meter_begin_session ();
     for (int i = 0; i < WRITERS; i++)
-        assert (
-            !pthread_create (&threads[i], NULL, write_much, wm_worker_new ()));
+        assert (!pthread_create (&threads[i], NULL, write_much,
+                                 hev_worker_meter_new ()));
     while (atomic_load (&finished) < WRITERS) {
         uint64_t in, out, sum[2] = { 0 };
         size_t count;
 
         row_count = 0;
-        count = wm_try_snapshot (store_row, rows, &in, &out);
+        count = hev_worker_meter_try_snapshot (store_row, rows, &in, &out);
         if (count == SIZE_MAX) {
             atomic_fetch_add (&rejected, 1);
             continue;
@@ -726,7 +755,7 @@ read_always (void *stop)
         double begin = now ();
         uint64_t in = 0, out = 0;
 
-        if (wm_try_snapshot (NULL, NULL, &in, &out) != SIZE_MAX)
+        if (hev_worker_meter_try_snapshot (NULL, NULL, &in, &out) != SIZE_MAX)
             assert (out == 2 * in);
         usleep (20 + (now () - begin) / 1000);
     }
@@ -738,14 +767,15 @@ static void *
 write_external (void *stop)
 {
     while (!atomic_load ((atomic_int *)stop)) {
-        WmWorker *worker = wm_worker_new ();
-        uint32_t session = wm_generation ();
+        HevWorkerMeter *worker = hev_worker_meter_new ();
+        uint32_t session = hev_worker_meter_generation ();
 
-        for (uint32_t i = 0;
-             session == wm_generation () && !atomic_load ((atomic_int *)stop);
+        for (uint32_t i = 0; session == hev_worker_meter_generation () &&
+                             !atomic_load ((atomic_int *)stop);
              i++)
-            wm_add (peer4 (worker, 0x0a200000 + i % 100), 1, 2);
-        wm_worker_release (worker);
+            hev_worker_meter_peer_add (peer4 (worker, 0x0a200000 + i % 100), 1,
+                                       2);
+        hev_worker_meter_release (worker);
     }
     return NULL;
 }
@@ -760,17 +790,18 @@ test_concurrent_sessions (void)
     assert (!pthread_create (&threads[0], NULL, read_always, &stop));
     assert (!pthread_create (&threads[1], NULL, write_external, &stop));
     for (uint32_t session = 0; session < 2000; session++) {
-        WmWorker *worker = wm_worker_new ();
+        HevWorkerMeter *worker = hev_worker_meter_new ();
 
-        wm_begin_session ();
+        hev_worker_meter_begin_session ();
         for (uint32_t i = 0; i < 100; i++)
-            wm_add (peer4 (worker, 0x0a300000 + session * 100 + i), 1, 2);
-        wm_worker_release (worker);
+            hev_worker_meter_peer_add (
+                peer4 (worker, 0x0a300000 + session * 100 + i), 1, 2);
+        hev_worker_meter_release (worker);
     }
     atomic_store (&stop, 1);
     assert (!pthread_join (threads[0], NULL));
     assert (!pthread_join (threads[1], NULL));
-    wm_begin_session ();
+    hev_worker_meter_begin_session ();
     assert (!known_addresses ());
 }
 
@@ -784,7 +815,8 @@ report_write (int number)
 
 /* The memory of the module except for one worker and one of its counters. */
 static void
-protect_others (WmWorker *worker, WmPeer *peer, int protection)
+protect_others (HevWorkerMeter *worker, HevWorkerMeterPeer *peer,
+                int protection)
 {
 #ifdef __APPLE__
     unsigned long size;
@@ -809,25 +841,26 @@ protect_others (WmWorker *worker, WmPeer *peer, int protection)
 static void
 test_independent_workers (void)
 {
-    WmWorker *worker, *other;
-    WmPeer *peer;
+    HevWorkerMeter *worker, *other;
+    HevWorkerMeterPeer *peer;
 
     separate_count = 0;
-    worker = wm_worker_new ();
-    other = wm_worker_new ();
-    wm_begin_session ();
+    worker = hev_worker_meter_new ();
+    other = hev_worker_meter_new ();
+    hev_worker_meter_begin_session ();
     peer = peer4 (worker, 0x0a000a01);
     assert (separate_count == 4);
-    wm_add (peer, 1, 2);
-    wm_add (&worker->unknown, 1, 2);
-    wm_add (peer4 (other, 0x0a000a01), 1, 2);
+    hev_worker_meter_peer_add (peer, 1, 2);
+    hev_worker_meter_peer_add (&worker->unknown, 1, 2);
+    hev_worker_meter_peer_add (peer4 (other, 0x0a000a01), 1, 2);
 
     signal (SIGSEGV, report_write);
     signal (SIGBUS, report_write);
     protect_others (worker, peer, PROT_READ);
     for (int i = 0; i < 10000; i++) {
-        wm_add (peer4 (worker, 0x0a000a01), 1, 2);
-        wm_add (wm_peer (worker, NULL, 0), 1, 2);
+        hev_worker_meter_peer_add (peer4 (worker, 0x0a000a01), 1, 2);
+        hev_worker_meter_peer_add (hev_worker_meter_peer (worker, NULL, 0), 1,
+                                   2);
     }
     protect_others (worker, peer, PROT_READ | PROT_WRITE);
     signal (SIGSEGV, SIG_DFL);
@@ -837,8 +870,8 @@ test_independent_workers (void)
     check (0, "Unattributed", 10001, 20002);
     check (1, "10.0.10.1", 10002, 20004);
     separate_count = -1;
-    wm_worker_release (worker);
-    wm_worker_release (other);
+    hev_worker_meter_release (worker);
+    hev_worker_meter_release (other);
 }
 
 /* The time to find the counter of a datagram grows with the number of addresses
@@ -847,15 +880,15 @@ static void
 test_many_addresses (void)
 {
     const uint32_t count = 65536;
-    WmWorker *worker = wm_worker_new ();
+    HevWorkerMeter *worker = hev_worker_meter_new ();
     size_t compared = 0;
 
-    wm_begin_session ();
+    hev_worker_meter_begin_session ();
     for (uint32_t i = 0; i < count; i++)
-        wm_add (peer4 (worker, 0x0a000001 + i), 1, 0);
+        hev_worker_meter_peer_add (peer4 (worker, 0x0a000001 + i), 1, 0);
     for (int i = 0; i < BUCKETS; i++) {
-        size_t size =
-            length (worker->buckets[i], offsetof (WmPeer, bucket_next));
+        size_t size = length (worker->buckets[i],
+                              offsetof (HevWorkerMeterPeer, bucket_next));
 
         compared += size * (size + 1) / 2;
     }
@@ -863,7 +896,7 @@ test_many_addresses (void)
             (double)compared / count);
     fflush (stdout);
     assert (compared <= 10 * count);
-    wm_worker_release (worker);
+    hev_worker_meter_release (worker);
 }
 
 int
@@ -887,6 +920,7 @@ main (int argc, char **argv)
     test_heavy_updates ();
     test_concurrent_sessions ();
     printf ("PASS counters: worker %zu, address %zu, part %zu bytes\n",
-            sizeof (WmWorker), sizeof (Identity), sizeof (WmPeer));
+            sizeof (HevWorkerMeter), sizeof (Identity),
+            sizeof (HevWorkerMeterPeer));
     return 0;
 }

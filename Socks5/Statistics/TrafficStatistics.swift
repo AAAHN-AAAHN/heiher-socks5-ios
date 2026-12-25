@@ -25,8 +25,12 @@ struct TrafficStatistics {
         sampledAt = time
     }
 
-    /// The next sample is the new base of the speeds. The values stay until then.
-    mutating func resetSpeedBase() { sampledAt = nil }
+    /// The next sample is the new base of the speeds, which are zero until the one after it.
+    mutating func resetSpeedBase() {
+        receiveRate = 0
+        sendRate = 0
+        sampledAt = nil
+    }
 
     static func capacity(_ bytes: Double) -> String {
         scaled(bytes, units: ["KB", "MB", "GB", "TB", "PB"])

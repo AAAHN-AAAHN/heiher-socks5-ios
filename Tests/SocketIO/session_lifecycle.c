@@ -9,22 +9,34 @@
 #include <unistd.h>
 #include "expect.h"
 #include "hev-main.h"
-#include "worker_meter.h"
+#include "hev-worker-meter.h"
 
-static int meters_left = -1;
+static int meters_left = -1, meters_held;
 
-static WmWorker *
+static HevWorkerMeter *
 fixture_meter_new (void)
 {
-    return meters_left-- ? wm_worker_new () : NULL;
+    HevWorkerMeter *meter = meters_left-- ? hev_worker_meter_new () : NULL;
+
+    meters_held += !!meter;
+    return meter;
+}
+
+static void
+fixture_meter_release (HevWorkerMeter *self)
+{
+    meters_held--;
+    hev_worker_meter_release (self);
 }
 
 /* The proxy calls the replacement of hev_socks5_worker_start below. */
-#define wm_worker_new fixture_meter_new
+#define hev_worker_meter_new fixture_meter_new
+#define hev_worker_meter_release fixture_meter_release
 #define hev_socks5_worker_start start_worker
 #include "ready_worker.c"
 #undef hev_socks5_worker_start
-#undef wm_worker_new
+#undef hev_worker_meter_release
+#undef hev_worker_meter_new
 
 static void *writer;
 static uint32_t generation;
@@ -80,8 +92,11 @@ serve (int workers, unsigned port)
                            "main:\n  workers: %d\n  port: %u\n"
                            "  listen-address: '127.0.0.1'\n",
                            workers, port);
+    int result = hev_socks5_server_main_from_str (config, length);
 
-    return hev_socks5_server_main_from_str (config, length);
+    /* A run gives all its counters back, otherwise each run needs new ones. */
+    expect (meters_held, 0);
+    return result;
 }
 
 static void *
@@ -91,11 +106,29 @@ serve_thread (void *workers)
     return NULL;
 }
 
+/* The next run frees these addresses, which takes longer than a worker sleeps
+ * between two looks at the state of the start. */
+static void
+leave_addresses (void)
+{
+    void *other = hev_socks5_server_io_writer_new ();
+
+    for (uint32_t i = 1; i <= 100000; i++) {
+        struct sockaddr_in address = { .sin_family = AF_INET,
+                                       .sin_addr.s_addr = htonl (i) };
+
+        hev_socks5_server_io_writer_record (other, &address, sizeof (address),
+                                            0, 0);
+    }
+    hev_socks5_server_io_writer_free (other);
+}
+
 static void
 run (int workers)
 {
     pthread_t thread;
 
+    leave_addresses ();
     atomic_store (&workers_started, 0);
     assert (!pthread_create (&thread, NULL, serve_thread, &workers));
     wait_for_workers (workers);

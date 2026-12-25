@@ -23,7 +23,8 @@ class Server:
     The configuration has the form and, except for the ports, the defaults of the app's server screen.
     """
 
-    def __init__(self, build, name, listen='::', workers=4, udp_listen='', udp_port=None, credentials=None, misc=''):
+    def __init__(self, build, name, listen='::', workers=4, udp_listen='', udp_port=None, credentials=None, misc='',
+                 outgoing=('0.0.0.0', '::')):
         self.configuration = build.out / (name + '.yml')
         self.credentials = credentials
         self.ipv4 = '.' in udp_listen
@@ -34,8 +35,8 @@ class Server:
   udp-port: {next(UDP_PORTS) if udp_port is None else udp_port}
   udp-listen-address: '{udp_listen}'
   listen-ipv6-only: false
-  bind-address-v4: '0.0.0.0'
-  bind-address-v6: '::'
+  bind-address-v4: '{outgoing[0]}'
+  bind-address-v6: '{outgoing[1]}'
   bind-interface: ''
 auth:
   username: '{username}'
@@ -208,6 +209,7 @@ def tests(build):
         'server IPv4, UDP on both': dict(listen='127.0.0.1', udp_listen='::', udp_port=0),
         'server on both, UDP on IPv4': dict(udp_listen='127.0.0.1', udp_port=0),
         'server on both, UDP on all': dict(udp_listen='::', udp_port=0, credentials=USER),
+        'server with outgoing addresses': dict(outgoing=('127.0.0.1', '::1')),
     }
     found = {
         **{name: functools.partial(exchange, targets='127.0.0.1,::1', **options)

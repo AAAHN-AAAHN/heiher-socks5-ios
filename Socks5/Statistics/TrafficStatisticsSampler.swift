@@ -24,7 +24,7 @@ struct TrafficStatisticsSampler {
         ((time * 2).rounded(.down) + 1) / 2 - time
     }
 
-    /// The first reading of another visit is the new base of all speeds. The last values stay until then.
+    /// The first reading of another visit is the new base of all speeds. The last volumes stay until then.
     mutating func sample(resuming: Bool = false) {
         let generation = hev_socks5_server_endpoint_generation()
         if generation != self.generation {

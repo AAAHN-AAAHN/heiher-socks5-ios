@@ -6,6 +6,7 @@ import struct
 import sys
 import time
 
+from UDPEchoSchedulerTests import on_time
 from udp_echo_peer import Peer, Probe, silent
 
 USER = ('test-user', 'test-password')
@@ -34,7 +35,7 @@ def exchange(peer, probe, target='127.0.0.1', period=40, environment=None):
     with peer, Probe(probe, env=environment) as client:
         def complete():
             sent = sum(association.sent + association.replied for association in peer.associations)
-            return len(client.sends) >= 5 and -sum(count for _, count in client.io if count < 0) == sent
+            return len(client.sends) >= 5 and client.received == sent
 
         client.ask(client.server(peer), f'on {period} {target}')
         client.until(complete)
@@ -149,13 +150,14 @@ def end_at_every_step(probe, command, text):
 
 
 def edit_at_every_step(probe):
-    """Destinations that were replaced are not used again; the connection is."""
+    """Destinations and a period that were replaced are not used again; the connection is."""
     def only_the_new_ones_follow(client, peer, later):
-        client.until(lambda: later().count(11) == 2 and len(peer.datagrams) == len(client.sends))
-        client.wait(0.05)
-        assert [host for _, host in peer.datagrams[-2:]] == ['127.0.0.3', '127.0.0.4'] and later().count(11) == 2
-        assert client.connections == 1, client.connections
-    every_step(probe, 'on 60000 127.0.0.3,127.0.0.4', only_the_new_ones_follow)
+        client.until(lambda: later().count(11) >= 4 and len(peer.datagrams) >= len(client.sends))
+        replaced = len(client.sends) - later().count(11)
+        hosts = [host for _, host in peer.datagrams[replaced:]][:4]
+        assert hosts == ['127.0.0.3', '127.0.0.4'] * 2 and client.connections == 1, (hosts, client.connections)
+        on_time([client.sends[replaced + 2] - client.sends[replaced]], [0.3])
+    every_step(probe, 'on 300 127.0.0.3,127.0.0.4', only_the_new_ones_follow)
 
 
 def off_while_parsing(probe):
@@ -186,45 +188,73 @@ def faults(probe, library, directory):
             client.until(lambda: client.text == 'Off' and len(peer.datagrams) == len(client.sends))
             assert client.count == len(client.sends) and client.connections == 1
 
-    def lookup(name, relay, during):
+    def off_during_calls():
+        """Off waits for a call that has passed its check. No later one enters the system."""
+        starts = directory / 'late-calls'
+        starts.write_bytes(b'')
+        with Peer(credentials=USER) as peer, Probe(probe, env=environment(UDP_ECHO_LATE=str(starts))) as client:
+            client.ask(client.server(peer))
+            for turn in range(40):
+                client.ask('on 5 127.0.0.1,127.0.0.2')
+                time.sleep(turn * 0.003)        # From the first connect() to the rounds.
+                ended = client.ask('off')['done'] / 1e9
+                time.sleep(0.03)
+                last = max(map(float, starts.read_text().split()), default=0)
+                assert last <= ended, ('a call after Off', last - ended)
+            assert client.sends
+
+    def lookup(name, relay, during, other, further=0):
         """Each lookup writes one byte to a file and waits for its lock. Two are wanted, one after the other.
 
+        The server that replaces the first one during the lookup can need further ones.
         Returns the datagrams after the first lookup and the number of connections.
         """
         lookups = directory / name
-        with open(lookups, 'wb') as lock, Peer(associate=named(relay)) as peer, Peer() as other, \
+        with open(lookups, 'wb') as lock, Peer(associate=named(relay)) as peer, other, \
                 Probe(probe, env=environment(UDP_ECHO_LOOKUPS=str(lookups))) as client:
             fcntl.flock(lock, fcntl.LOCK_EX)
             client.ask(client.server(peer), 'on 200 127.0.0.1,::1')
-            client.until(lambda: lookups.read_bytes() and
-                         -sum(count for _, count in client.io if count < 0) == 2 * (9 + len(relay)))
+            client.until(lambda: lookups.read_bytes() and client.received == 2 * (9 + len(relay)))
             during(client, other)
             released = time.monotonic()
             fcntl.flock(lock, fcntl.LOCK_UN)
             client.wait(0.5)
-            assert lookups.read_bytes() == b'.' and not peer.datagrams, lookups.read_bytes()
+            assert lookups.read_bytes() == b'.' * (1 + further) and not peer.datagrams, lookups.read_bytes()
             assert all(association.ended for association in peer.associations)
             assert 'SOCKS5' not in client.text, client.text
             return sum(at > released for at in client.sends), client.connections
 
     def off_during_lookup():
-        assert lookup('lookups-off', b'localhost', lambda client, _: client.ask('off')) == (0, 2)
+        assert lookup('lookups-off', b'localhost', lambda client, _: client.ask('off'), Peer()) == (0, 2)
 
     def new_server_during_lookup(name, relay):
         def change(client, other):
             client.ask(client.server(other))
             client.until(lambda: len(client.sends) >= 4)
-        sent, connections = lookup(name, relay, change)
+        sent, connections = lookup(name, relay, change, Peer())
         assert sent >= 2 and connections == 4, (sent, connections)
+
+    def named_new_server_during_lookup():
+        """Both associations with the new server get the address of its relay."""
+        def change(client, other):
+            before = client.received
+            client.ask(client.server(other))
+            client.until(lambda: client.received == 2 * before)
+
+        other = Peer(associate=named(b'localhost'))
+        lookup('lookups-both', b'localhost', change, other, further=2)
+        assert {host for _, host in other.datagrams} == {'127.0.0.1', '::1'}, other.datagrams
 
     return {
         'faulty socket calls': lambda: exchange(Peer(credentials=LONGEST), probe,
                                                 environment=environment(UDP_ECHO_FAULTS='1')),
         'dropped datagrams': drops,
+        'Off during a call': off_during_calls,
         'Off during a lookup': off_during_lookup,
         'new server during a lookup': lambda: new_server_during_lookup('lookups-server', b'localhost'),
         # An IPv4 relay with an IPv6 address as its name cannot be found.
         'new server during a failing lookup': lambda: new_server_during_lookup('lookups-failing', b'::1'),
+        'named new server during a lookup': named_new_server_during_lookup,
     }
 
 

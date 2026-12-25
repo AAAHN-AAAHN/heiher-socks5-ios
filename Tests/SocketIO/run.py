@@ -39,8 +39,8 @@ def main(core, mode, out):
     symbols = subprocess.check_output(['nm', '-u', core / LIBRARIES[2]], text=True)
     assert bool(re.search(r'\b_?splice$', symbols, re.M)) == (mode == 'splice'), 'Not a build for ' + mode
 
-    def compiled(name, *flags, program=None):
-        program = out / (program or name)
+    def compiled(name, *flags):
+        program = out / name
         run('cc', '-std=gnu11', '-Wall', '-Werror', '-pthread', *flags, *(f'-I{core / folder}' for folder in FOLDERS),
             HERE / (name + '.c'), *(core / library for library in LIBRARIES), '-o', program)
         return program

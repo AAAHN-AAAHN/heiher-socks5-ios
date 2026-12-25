@@ -1,8 +1,9 @@
-"""Git access and branch inheritance shared by the source and document checks."""
+"""Git access, branch inheritance and logged commands shared by the tools."""
 import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +31,20 @@ def require(condition, message):
 
 def git(root, *args):
     return subprocess.run(['git', '-C', str(root), *args], check=True, stdout=subprocess.PIPE).stdout
+
+
+def execute(command, log, limit, **options):
+    """Keep the complete output of a command in a log. Return its exit status, or that it has not ended within the limit."""
+    with log.open('wb') as stream:
+        process = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT, start_new_session=True, **options)
+        try:
+            return process.wait(limit)
+        except subprocess.TimeoutExpired:
+            return f'no result after {limit} s'
+        finally:    # Also when the tool is stopped, because the command has a process group of its own.
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
 
 
 def tree(root, ref):

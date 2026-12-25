@@ -1,14 +1,24 @@
 /* The real worker of the server, which also tells when all workers accept
- * clients. Upstream can lose a stop that comes earlier. */
+ * clients, and on which ports. Upstream can lose a stop that comes earlier. */
+#include <arpa/inet.h>
 #include <stdatomic.h>
 #include <unistd.h>
 #include <hev-task.h>
 
-static atomic_int started_tasks;
+static atomic_int started_tasks, listeners;
+/* Each worker has its own port if the server is told to use port 0. */
+int worker_ports[8];
 
 static int
 fixture_add_fd (HevTask *task, int fd, unsigned int events)
 {
+    struct sockaddr_in6 address = { 0 };
+    socklen_t length = sizeof (address);
+
+    getsockname (fd, (struct sockaddr *)&address, &length);
+    if (address.sin6_family == AF_INET6)
+        worker_ports[atomic_fetch_add (&listeners, 1)] =
+            ntohs (address.sin6_port);
     atomic_fetch_add (&started_tasks, 1);
     return hev_task_add_fd (task, fd, events);
 }
@@ -24,4 +34,5 @@ wait_for_workers (int count)
     while (atomic_load (&started_tasks) < 2 * count)
         usleep (100);
     atomic_store (&started_tasks, 0);
+    atomic_store (&listeners, 0);
 }

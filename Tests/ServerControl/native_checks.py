@@ -5,7 +5,6 @@ This proves nothing about an iPhone, a VPN or background execution. The engine n
 """
 import argparse
 import contextlib
-import os
 from pathlib import Path
 import socket
 import struct
@@ -14,7 +13,7 @@ import time
 
 from host import HERE, LIMIT, Host, connect, intent_for, libraries, login, negotiate, reach, receive, settings, start, stop, swift
 
-TEXT = ("u' :#[]{}/\\\u00e9", "p'\u0301 '\u20e3 \uac00")
+TEXT = ("u' :#[]{}/\\\u00e9\u00ad", "p'\u0301 '\u20e3 \uac00\u200c\U0001f468\u200d\U0001f469")
 
 
 def probe(core, out, name, *flags):
@@ -28,10 +27,9 @@ def probe(core, out, name, *flags):
 def quit_requests(core, out):
     program = probe(core, out, 'startup_probe', '-fsanitize=address,undefined', '-fno-sanitize-recover=all')
     for workers in ('1', '4', '64'):
-        subprocess.run([program, workers, settings()['listenPort']], check=True, timeout=60,
-                       env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
+        subprocess.run([program, workers, settings()['listenPort']], check=True, timeout=60)
         print(f'PASS: {workers} workers: a quit request before, during or after a start ends exactly the server it is for; '
-              'the handlers of a crash stay')
+              'the handlers of a crash stay; an address without a result only fails its start')
 
 
 def parsed_configuration(host, core, out):

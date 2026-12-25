@@ -1,5 +1,5 @@
 diff --git a/src/hev-main.c b/src/hev-main.c
-index d6ed70d..c058d04 100644
+index ed4601c..0fd9acd 100644
 --- a/src/hev-main.c
 +++ b/src/hev-main.c
 @@ -7,6 +7,7 @@
@@ -25,14 +25,14 @@ index d6ed70d..c058d04 100644
 +EXPORT_SYMBOL void *
 +hev_socks5_server_io_writer_new (void)
 +{
-+    return wm_worker_new ();
++    return hev_worker_meter_new ();
 +}
 +
 +EXPORT_SYMBOL void
 +hev_socks5_server_io_writer_free (void *writer)
 +{
 +    if (writer)
-+        wm_worker_release (writer);
++        hev_worker_meter_release (writer);
 +}
 +
 +EXPORT_SYMBOL void
@@ -40,13 +40,13 @@ index d6ed70d..c058d04 100644
 +                                    size_t length, size_t received, size_t sent)
 +{
 +    int err = errno;
-+    WmPeer *peer;
++    HevWorkerMeterPeer *peer;
 +
 +    /* A server that is starting frees the counters of its last run. */
-+    while (writer && !(peer = wm_peer (writer, address, length)))
++    while (writer && !(peer = hev_worker_meter_peer (writer, address, length)))
 +        usleep (500);
 +    if (writer)
-+        wm_add (peer, received, sent);
++        hev_worker_meter_peer_add (peer, received, sent);
 +
 +    errno = err;
 +}
@@ -55,7 +55,7 @@ index d6ed70d..c058d04 100644
  main (int argc, char *argv[])
  {
 diff --git a/src/hev-main.h b/src/hev-main.h
-index 6c19d81..b0b15d0 100644
+index 7fad7d1..6f7c5c1 100644
 --- a/src/hev-main.h
 +++ b/src/hev-main.h
 @@ -115,6 +115,39 @@ int hev_socks5_server_endpoint_try_stats (uint64_t *received, uint64_t *sent);

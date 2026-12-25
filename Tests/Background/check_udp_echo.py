@@ -126,10 +126,14 @@ def main():
     for module in modules:
         waiting.update(module.tests(build))
         loading.update(getattr(module, 'loads', lambda _: {})(build))
+    if not LINUX:
+        print('NOT RUN: faults in socket calls, name lookups that wait, and long destination lists need Linux')
     if options.names:
         programs, waiting, loading = (
             {name: test for name, test in tests.items() if any(part in name for part in options.names)}
             for tests in (programs, waiting, loading))
+        if not (programs or waiting or loading):
+            raise SystemExit('No UDP Echo test has such a name.')
     # Linux has a whole network of loopback addresses for long destination lists.
     with Receiver('0.0.0.0' if LINUX else '127.0.0.1', '::1') as build.receiver:
         failed = run(programs, os.cpu_count()) + run(waiting, min(12, 4 * os.cpu_count())) + run(loading, 1)

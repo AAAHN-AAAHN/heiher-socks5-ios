@@ -8,7 +8,7 @@ import Foundation
         var b = a; b.authPassword = "b"
         var invalid = a; invalid.workers = "0"
         let invalidStatus = ServerConfigurationError.invalid(
-            "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535.").localizedDescription
+            "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535.").localizedDescription + " Then press Start."
         // Every four-command suffix while A owns the pending native invocation:
         // same intent, explicit Start, replacement B, invalid replacement, Stop.
         var schedules = 0

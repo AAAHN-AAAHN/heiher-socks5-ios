@@ -36,11 +36,11 @@ private struct Run {
     var monitor = Monitor()
     var seen: [(at: Double, delay: Double, result: Monitor.Assessment)] = []
 
-    func sample(_ time: Double, generation: UInt64 = 1, epoch: UInt64 = 0) -> Monitor.Sample {
+    func sample(_ time: Double) -> Monitor.Sample {
         let stopped = still?.contains(time) == true
         let elapsed = (stopped ? still!.lowerBound : time) - 100 + phase
         let position = (step.map { (elapsed / $0).rounded(.down) * $0 } ?? elapsed) * rate
-        return .init(generation: generation, epoch: epoch, playing: true, configured: true,
+        return .init(generation: 1, epoch: 0, playing: true, configured: true,
                      position: position.truncatingRemainder(dividingBy: loop), deviceTime: stopped && !clock ? 0 : time,
                      duration: loop, rate: rate, startedAt: time - 0.0001, finishedAt: time, bufferDuration: buffer)
     }
@@ -108,6 +108,13 @@ let progressCases: [String: AudioCase] = [
             run.play(for: 60)
             check(!run.doubted && run.seen.contains { $0.result.health == .inconclusive }, "UNDECIDABLE_POSITION_WAS_JUDGED")
         }
+        // So do looks that come whole loops apart by chance.
+        var run = Run(still: 100...1000)
+        for _ in 0..<40 {
+            let result = run.monitor.inspect(run.sample(run.time))
+            check(result.health != .suspectedStall, "WHOLE_LOOPS_APART_WERE_JUDGED")
+            run.time += result.nextDelay < 0.5 ? loop : 0.5
+        }
     },
     "windows": {
         // At most four samples 0, 17, 48 and 91 ms after the start, and a window every 3 s.
@@ -119,6 +126,8 @@ let progressCases: [String: AudioCase] = [
         check(starts[0] - 100 >= 3 && zip(starts, starts.dropFirst()).allSatisfy { $1 - $0 >= 3 }, "WINDOWS_TOO_CLOSE")
         let first = run.seen.filter { $0.at >= starts[0] }.prefix(4).map { $0.at - starts[0] }
         check(zip(first, [0, 0.017, 0.048, 0.091]).allSatisfy { abs($0 - $1) < 0.003 }, "PROBE_TIMES", "\(first)")
+        let kept = Mirror(reflecting: run.monitor).children.first { $0.label == "still" }?.value as? [Monitor.Sample]
+        check(kept.map { (1...8).contains($0.count) } == true, "SAMPLES_PILE_UP", "\(kept?.count ?? -1)")
     },
     "rebuild-budget": {
         // Permitted: once per episode and 30 s apart. A new episode needs progress in between.
@@ -145,10 +154,10 @@ let progressCases: [String: AudioCase] = [
         // Nothing is concluded across a new player, a jump of a clock, a gap or odd values.
         let run = Run()
         let base = run.sample(100)
-        func changed(_ time: Double, position: Double? = nil, clock: Double? = nil, duration: Double = loop, started: Double? = nil,
+        func changed(_ time: Double, position: Double? = nil, clock: Double? = nil, duration: Double = loop, rate: Double = 1, started: Double? = nil,
                      generation: UInt64 = 1, epoch: UInt64 = 0, playing: Bool = true, configured: Bool = true) -> Monitor.Sample {
             .init(generation: generation, epoch: epoch, playing: playing, configured: configured, position: position ?? 0.03,
-                  deviceTime: clock ?? time, duration: duration, rate: 1, startedAt: started ?? time, finishedAt: time, bufferDuration: 0.0213)
+                  deviceTime: clock ?? time, duration: duration, rate: rate, startedAt: started ?? time, finishedAt: time, bufferDuration: 0.0213)
         }
         let odd: [(String, Monitor.Sample)] = [
             ("generation", changed(100.5, generation: 2)), ("epoch", changed(100.5, epoch: 1)),
@@ -157,6 +166,7 @@ let progressCases: [String: AudioCase] = [
             ("position NaN", changed(100.5, position: .nan)), ("position outside", changed(100.5, position: 0.2)),
             ("negative position", changed(100.5, position: -0.01)), ("clock infinite", changed(100.5, clock: .infinity)),
             ("no duration", changed(100.5, duration: 0)), ("other duration", changed(100.5, duration: 0.06)),
+            ("no rate", changed(100.5, rate: 0)), ("other rate", changed(100.5, rate: 2)),
             ("not playing", changed(100.5, playing: false)), ("not configured", changed(100.5, configured: false))
         ]
         for (name, sample) in odd {

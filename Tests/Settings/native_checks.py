@@ -78,8 +78,11 @@ def main():
     parser.add_argument('--core', type=Path, required=True, help='engine sources with the built libraries')
     parser.add_argument('--out', type=Path, required=True, help='folder for programs and logs')
     arguments = parser.parse_args()
-    if not LINUX or (ROOT / 'Socks5/BackgroundKeepAlive').exists():
-        print('NOT RUN: the app root of this branch needs Linux, where UIHost stands in for SwiftUI')
+    if (ROOT / 'Socks5/BackgroundKeepAlive').exists():
+        print('NOT RUN: the app root with background services has tests of its own')
+        return
+    if not LINUX:
+        print('NOT RUN: the app root needs UIHost, which stands in for SwiftUI on Linux only')
         return
     core, out = arguments.core.resolve(), arguments.out.resolve()
     out.mkdir(parents=True, exist_ok=True)

@@ -1,7 +1,8 @@
 /*
  * The actual engine and a quit request at each point around a start. Every server
  * must end as requested, close its clients, and leave no descriptor and no port.
- * None may take the signals of a crash away from the process.
+ * None may take the signals of a crash away from the process. An address without
+ * a result fails its start and nothing else.
  */
 #include <assert.h>
 #include <fcntl.h>
@@ -16,10 +17,14 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 
+#include <hev-task-dns.h>
+
 #include "hev-main.h"
 #include "hev-socks5-session.h"
 
 static int classes_ready;
+static int unresolved;
+static HevSocks5Authenticator *authenticator;
 
 __attribute__ ((unused)) static HevObjectClass *
 checked_session_class (void)
@@ -42,13 +47,37 @@ checked_thread_create (pthread_t *thread, const pthread_attr_t *attr,
     return pthread_create (thread, attr, entry, data);
 }
 
+static HevSocks5Authenticator *
+checked_authenticator_new (void)
+{
+    authenticator = hev_socks5_authenticator_new ();
+    return authenticator;
+}
+
+/* Darwin reports an address that cannot be resolved with a positive number. */
+static int
+checked_getaddrinfo (const char *node, const char *service,
+                     const struct addrinfo *hints, struct addrinfo **result)
+{
+    if (!unresolved)
+        return hev_task_dns_getaddrinfo (node, service, hints, result);
+    *result = NULL;
+    return 8;
+}
+
 #define hev_socks5_session_class checked_session_class
+#define hev_socks5_authenticator_new checked_authenticator_new
 #define pthread_create checked_thread_create
 #define hev_socks5_proxy_run actual_proxy_run
 #include "hev-socks5-proxy.c"
 #undef hev_socks5_proxy_run
 #undef pthread_create
+#undef hev_socks5_authenticator_new
 #undef hev_socks5_session_class
+
+#define hev_task_dns_getaddrinfo checked_getaddrinfo
+#include "hev-misc.c"
+#undef hev_task_dns_getaddrinfo
 
 static struct sockaddr_in address = { .sin_family = AF_INET };
 static int clients[8];
@@ -161,11 +190,12 @@ main (int argc, char **argv)
     static const struct
     {
         const char *username, *password;
-        int result;
-    } cases[] = { { "", "", 0 },
-                  { "user", "secret", 0 },
-                  { "user", "", -1 },
-                  { "", "secret", -1 } };
+        int unresolved, result;
+    } cases[] = { { "", "", 0, 0 },
+                  { "", "", 1, -1 },
+                  { "user", "secret", 0, 0 },
+                  { "user", "", 0, -1 },
+                  { "", "secret", 0, -1 } };
     pthread_t thread;
     void *result;
     int workers, before, i;
@@ -179,13 +209,17 @@ main (int argc, char **argv)
     assert (sigaction (SIGBUS, NULL, &bus) == 0);
 
     /* Before the start, with and without prepare, and also if the start fails. */
-    for (i = 0; i < 8; i++) {
+    for (i = 0; i < 10; i++) {
         if (i & 1)
             hev_socks5_server_prepare ();
         hev_socks5_server_quit ();
+        unresolved = cases[i / 2].unresolved;
         assert (run_server (workers, cases[i / 2].username,
                             cases[i / 2].password) == cases[i / 2].result);
         expect_free_port ();
+        /* Upstream forgets this object if a name or a password is missing. */
+        if (!*cases[i / 2].username != !*cases[i / 2].password)
+            hev_object_unref (HEV_OBJECT (authenticator));
     }
 
     /* After the start, but before a worker has waited for its first client. */

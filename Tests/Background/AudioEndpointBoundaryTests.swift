@@ -10,11 +10,12 @@ private let startCalls = ["asset", "session", "category-get", "mode-get", "optio
                           "position-get", "clock-get", "duration-get", "rate-enabled-get", "rate-get", "buffer-get"]
 
 @MainActor private func makeScreen(_ claims: ClaimLog = ClaimLog(), interval: Double = 0.5,
-                                   warning: Double = 2, stalled: Double = 10) -> Screen {
+                                   warning: Double = 2, stalled: Double = 10, renewal: Double = 30) -> Screen {
     var policy = LoopAudioService.Policy()
     policy.interval = interval
     policy.warning = warning
     policy.stalled = stalled
+    policy.renewal = renewal
     let service = LoopAudioService.tested(policy: policy, leaseProvider: claims.provider)
     service.observeAudioNotifications(BackgroundKeepAlive.audioNotifications,
                                       normalize: { BackgroundKeepAlive.audioEventValue($0) })
@@ -73,6 +74,7 @@ private let startCalls = ["asset", "session", "category-get", "mode-get", "optio
     screen.off()
     seen = await screen.diagnostics()
     check(seen.operation != nil && !seen.timerActive, "OFF_LEFT_A_TIMER")
+    check(claims.log.use { $0.live } == 0, "OFF_KEPT_THE_EXECUTION_TIME")
     check(screen.text != "Off", "OFF_SHOWN_BEFORE_THE_CALL_RETURNED")
     sim.release.signal()
     await screen.close()
@@ -87,7 +89,10 @@ private let startCalls = ["asset", "session", "category-get", "mode-get", "optio
     await until("FAILURES_NOT_RECOVERED") { screen.playing }
     check(sim.count("activate") == count + 1, "RETRY_COUNT", "\(sim.count("activate"))")
     check(claims.log.use { $0.requested } == 1, "RETRY_RENEWED_THE_CLAIM")
-    check(sim.count("category-set") == 1 && sim.count("alerts") == 1 && sim.count("disconnect") == 1, "RETRY_REPEATED_THE_CONFIGURATION")
+    // Once more after the first failure with a new player. The next time is half a minute away.
+    let setups = count > 1 ? 2 : 1
+    check(["category-set", "alerts", "disconnect"].allSatisfy { sim.count($0) == setups }, "RETRY_REPEATED_THE_CONFIGURATION")
+    check(sim.count("play") == 1, "PLAYED_WITHOUT_AN_ACTIVE_SESSION")
     await screen.close()
     claims.checkBalanced()
 }
@@ -140,7 +145,7 @@ private let single: [String: AudioCase] = [
         let screen = makeScreen(interval: 0.005)
         sim.use { $0.reject = ["category-set": 1, "player-init": 1, "prepare": 1, "play": 1] }
         await screen.startPlaying()
-        check(sim.count("category-set") == 2 && sim.count("player-init") == 4 && sim.count("prepare") == 3 && sim.count("play") == 2, "FAILED_STEP_NOT_REPEATED")
+        check(sim.count("category-set") == 3 && sim.count("player-init") == 4 && sim.count("prepare") == 3 && sim.count("play") == 2, "FAILED_STEP_NOT_REPEATED")
         await screen.close()
     },
     "stopped-player": {
@@ -164,12 +169,15 @@ private let single: [String: AudioCase] = [
         }
     },
     "configuration-drift": {
-        let screen = makeScreen()
-        await screen.startPlaying()
-        sim.use { $0.options = [.duckOthers] }
-        await recovers("CHANGED_CONFIGURATION_NOT_REPAIRED", created: 2, screen)
-        check(sim.count("category-set") == 2, "CHANGED_CONFIGURATION_NOT_REPAIRED")
-        await screen.close()
+        // Changed settings get a new player, also if the player has stopped as well.
+        for stopped in [false, true] {
+            let screen = makeScreen(), created = sim.use { $0.created }, setups = sim.count("category-set")
+            await screen.startPlaying()
+            sim.use { $0.options = [.duckOthers]; $0.playing = !stopped }
+            await recovers("CHANGED_CONFIGURATION_NOT_REPAIRED", created: created + 2, screen)
+            check(sim.count("category-set") == setups + 2, "CHANGED_CONFIGURATION_NOT_REPAIRED")
+            await screen.close()
+        }
     },
     "failure-before-reading-more": {
         // A known failure starts its recovery, with execution time, before anything else is read.
@@ -206,16 +214,26 @@ private let single: [String: AudioCase] = [
         await screen.close()
     },
     "interruption": {
-        // One interruption is reported twice; the second report meets the running recovery.
-        let screen = makeScreen(interval: 5)
-        await screen.startPlaying()
-        sim.use { $0.hook["activate"] = { sim.interrupt() } }
-        let began = AudioSim.now
-        sim.interrupt()
-        await until("INTERRUPTION_NOT_RECOVERED") { sim.use { $0.playing && $0.created >= 2 } && screen.playing }
-        await pause(0.1)
-        check(sim.use { $0.playing } && AudioSim.now - began < 2.5, "INTERRUPTION_WAITED_FOR_THE_INTERVAL", "\(AudioSim.now - began)")
-        await screen.close()
+        // It is reported while nothing runs or during a check, and once more during the recovery
+        // or right after it. The player and the session stay the same.
+        let interrupt: @Sendable () -> Void = { sim.interrupt() }
+        for (moment, plays) in [("alone", 2), ("position-get", 2), ("activate", 2), ("buffer-get", 3)] {
+            let screen = makeScreen(interval: 5)
+            await screen.startPlaying()
+            let before = sim.use { $0.created }, setups = sim.count("category-set"), played = sim.count("play") - 1
+            let began = AudioSim.now
+            switch moment {
+            case "position-get": sim.use { $0.hook[moment] = interrupt }
+            case "activate": sim.use { $0.hook[moment] = interrupt }; interrupt()
+            case "buffer-get": sim.use { $0.hook["play"] = { sim.use { $0.hook[moment] = interrupt } } }; interrupt()
+            default: interrupt()
+            }
+            await until("INTERRUPTION_NOT_RECOVERED") { sim.count("play") >= played + plays && sim.use { $0.playing } && screen.playing }
+            await pause(0.1)
+            check(sim.use { $0.playing } && AudioSim.now - began < 2.5, "INTERRUPTION_WAITED_FOR_THE_INTERVAL", "\(moment) \(AudioSim.now - began)")
+            check(sim.use { $0.created } == before && sim.count("category-set") == setups, "INTERRUPTED_PLAYER_WAS_REPLACED", moment)
+            await screen.close()
+        }
     },
     "interruption-end": {
         // Activation is refused until the end is announced, with or without the recommendation.
@@ -254,14 +272,47 @@ private let single: [String: AudioCase] = [
         check(sim.count("category-set") == 3, "RESET_WHILE_OFF_WAS_FORGOTTEN")
         await screen.close()
     },
+    "unreported-reset": {
+        // The stopped player is tried first, then a new one, then a new setup of the session as well.
+        let screen = makeScreen()
+        await screen.startPlaying()
+        sim.resetServices(posts: false)
+        await recovers("UNREPORTED_RESET_NOT_RECOVERED", created: 3, screen)
+        check(sim.count("category-set") == 2, "SESSION_CONFIGURED_TOO_OFTEN")
+        await screen.close()
+    },
+    "unreported-reset-in-a-call": {
+        // The call alone uses every stage. What it changed without a word is repaired as soon as
+        // its end is reported or the app is opened, and otherwise with the next regular setup.
+        for end in ["reported", "app opened", "silent"] {
+            let renewal = end == "silent" ? 1.0 : 30, screen = makeScreen(interval: 0.1, renewal: renewal)
+            let setups = sim.count("category-set"), activations = sim.count("activate")
+            await screen.startPlaying()
+            let began = AudioSim.now
+            sim.interrupt(refusesActivation: true)
+            await until("CALL_DID_NOT_USE_EVERY_STAGE") { sim.count("category-set") >= setups + 2 && sim.count("activate") >= activations + 5 }
+            sim.resetServices(posts: false)
+            sim.use { $0.refusesActivation = false }
+            if end == "reported" { sim.endInterruption() }
+            if end == "app opened" { AudioSim.post(UIApplication.willEnterForegroundNotification) }
+            await until("RESET_IN_A_CALL_NOT_RECOVERED") { sim.use { $0.playing } && screen.playing }
+            check(sim.count("category-set") <= setups + 3 + Int((AudioSim.now - began) / renewal), "SESSION_CONFIGURED_TOO_OFTEN", end)
+            await screen.close()
+        }
+    },
     "delegate": {
         let screen = makeScreen(), player = AVAudioPlayer.other
         await screen.startPlaying()
-        for (created, decoder) in [(2, true), (3, false)] {
+        // Only a player that failed to decode is replaced. The session stays as it is.
+        for (plays, created, report) in [(2, 2, "error"), (3, 3, "failed"), (4, 3, "finished")] {
             let delegate = sim.use { $0.delegates.last! }
-            if decoder { delegate.audioPlayerDecodeErrorDidOccur(player, error: nil) }
-            else { delegate.audioPlayerDidFinishPlaying(player, successfully: true) }
-            await recovers("PLAYER_REPORT_NOT_USED", created: created, screen)
+            if report == "error" { delegate.audioPlayerDecodeErrorDidOccur(player, error: nil) }
+            else { delegate.audioPlayerDidFinishPlaying(player, successfully: report == "finished") }
+            // The text may still be the one of the playback before, so the next report waits for the end of the start.
+            await until("PLAYER_REPORT_NOT_USED") {
+                sim.count("play") == plays && sim.use { $0.playing } && screen.playing && screen.diagnosticsNow().operation == nil
+            }
+            check(sim.use { $0.created } == created && sim.count("category-set") == 1, "WRONG_STAGE", report)
         }
         // Reports of replaced players change nothing, also mixed with a current one.
         let stale = sim.use { $0.delegates.dropLast() }, current = sim.use { $0.delegates.last! }
@@ -271,6 +322,7 @@ private let single: [String: AudioCase] = [
         sim.use { $0.hold = ["position-get"] }
         await until("NO_REGULAR_CHECK") { sim.use { $0.held != nil } }
         current.audioPlayerDecodeErrorDidOccur(player, error: nil)
+        current.audioPlayerDidFinishPlaying(player, successfully: true)
         for _ in 0..<500 { for old in stale { old.audioPlayerDidFinishPlaying(player, successfully: false) } }
         sim.release.signal()
         await recovers("CURRENT_REPORT_LOST", created: 4, screen)
@@ -297,11 +349,15 @@ private let single: [String: AudioCase] = [
     "asset": {
         let valid = sim.use { $0.asset! }
         let damaged = FileManager.default.temporaryDirectory.appendingPathComponent("damaged-\(getpid()).wav")
-        try! (Data(contentsOf: valid).dropLast() + [1]).write(to: damaged)
+        let bytes = try! Data(contentsOf: valid)
+        var otherRate = bytes
+        otherRate[25] = 0 // 64 frames per second.
         defer { try? FileManager.default.removeItem(at: damaged) }
-        for (file, message) in [(nil, "missing"), (damaged, "integrity")] as [(URL?, String)] {
+        for (content, message) in [(nil, "missing"), (bytes.dropLast() + [1], "integrity"), (otherRate, "integrity"),
+                                   (bytes + [0, 0], "integrity")] as [(Data?, String)] {
             let screen = makeScreen(interval: 0.01)
-            sim.use { $0.asset = file }
+            if let content { try! content.write(to: damaged) }
+            sim.use { $0.asset = content.map { _ in damaged } }
             let before = sim.count("asset")
             screen.on()
             await until("BAD_FILE_NOT_REPORTED") { screen.text.contains(message) }
@@ -330,10 +386,18 @@ private let single: [String: AudioCase] = [
         sim.use { $0.reject["deactivate"] = 1 }
         screen.off()
         await until("FAILED_RELEASE_NOT_SHOWN") { screen.text.hasPrefix("Off; session release failed:") }
+        for name in BackgroundKeepAlive.audioNotifications { AudioSim.post(name) }
         await pause(0.1)
         check(sim.count("deactivate") == 1, "OFF_WORKED_BY_ITSELF")
         screen.off()
         await until("REPEATED_OFF_DID_NOT_RELEASE") { sim.count("deactivate") == 2 && screen.text == "Off" }
+        // On does not wait for a release that the system refuses.
+        await screen.startPlaying()
+        sim.use { $0.reject["deactivate"] = 1 }
+        screen.off()
+        await until("FAILED_RELEASE_NOT_SHOWN") { screen.text.hasPrefix("Off; session release failed:") }
+        await screen.startPlaying()
+        check(sim.count("deactivate") == 3, "REFUSED_RELEASE_HELD_UP_ON")
         await screen.close()
     },
     "still-player": {
@@ -446,6 +510,12 @@ private let receipts: [String: AudioCase] = [
         sim.use { $0.repeatReceipt = true }
         await screen.startPlaying()
         check(sim.count("player-init") == 1 && sim.count("play") == 1, "REPEATED_ANSWER_STARTED_AGAIN")
+        sim.use { $0.holdReceipt = ["deactivate"] }
+        screen.off()
+        await until("NO_REQUEST") { sim.use { !$0.receipts.isEmpty } }
+        await pause(0.05)
+        check(!screen.ended, "REPEATED_ANSWER_ENDED_THE_RELEASE", screen.text)
+        sim.deliver()
         await screen.close()
     },
     "receipt-after-release": {

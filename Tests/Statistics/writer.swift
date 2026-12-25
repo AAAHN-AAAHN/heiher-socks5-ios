@@ -15,6 +15,14 @@ import HevSocks5Server
     }
 
     static func main() {
+        // The engine gives away a released writer without bytes again.
+        let first = hev_socks5_server_io_writer_new()
+        hev_socks5_server_io_writer_free(first)
+        _ = SocketIOWriter()
+        let last = hev_socks5_server_io_writer_new()
+        precondition(last == first, "the writer is not released")
+        hev_socks5_server_io_writer_free(last)
+
         var screen = TrafficStatisticsSampler()
         screen.sample()
         precondition(!screen.isOutdated && screen.total.received == 0 && screen.endpoints.rows.isEmpty)

@@ -30,7 +30,7 @@ final class Disk: @unchecked Sendable {
         let real = SettingsStore.Storage()
         return .init(read: { url in try self.run(.load) { try real.read(url) } },
                      write: { data, url in try self.run(.write) { try real.write(data, url) } },
-                     imported: { url in try self.run(.pick) { try real.imported(url) } })
+                     imported: { url, coordinator in try self.run(.pick) { try real.imported(url, coordinator) } })
     }
 
     private func run<Value>(_ operation: Operation, _ work: () throws -> Value) throws -> Value {

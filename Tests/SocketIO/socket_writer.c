@@ -1,14 +1,29 @@
 /* The writer that other parts of the app use for their own sockets. The counter
- * module is included only to hold its registry closed. */
+ * module is included only to hold its registry closed and to refuse memory. */
 #include <arpa/inet.h>
 #include <assert.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include "hev-main.h"
-#include "worker_meter.c"
+
+static int no_memory;
+
+static void *
+fixture_calloc (size_t count, size_t size)
+{
+    if (!no_memory)
+        return calloc (count, size);
+    errno = ENOMEM;
+    return NULL;
+}
+
+#define calloc fixture_calloc
+#include "hev-worker-meter.c"
+#undef calloc
 
 static atomic_int recorded;
 
@@ -79,6 +94,7 @@ main (void)
                      { "fe80::9%3", 2, 4 },
                      { "fe80::9%4", 6, 8 } };
     HevSocks5EndpointStats rows[5];
+    uint64_t total[2] = { 7, 7 };
     pthread_t threads[2];
     void *writer;
 
@@ -121,9 +137,13 @@ main (void)
         assert (!pthread_join (threads[i], NULL));
     check (20094, 40111);
 
-    /* A server that starts closes the registry for a moment. A known address
-     * does not need it, a new one waits and loses nothing. */
+    /* A server that starts closes the registry for a moment and rejects the
+     * readings. A known address does not need it, a new one waits and loses
+     * nothing. */
     atomic_store (&registry_users, COLLECTING);
+    assert (hev_socks5_server_endpoint_try_stats (&total[0], &total[1]) == -1);
+    assert (total[0] == 7 && total[1] == 7);
+    assert (hev_socks5_server_endpoint_try_rows (rows, 5) == -1);
     record (writer, "192.0.2.9", 0, 1, 1);
     assert (!pthread_create (threads, NULL, record_new_address, writer));
     usleep (20000);
@@ -131,8 +151,13 @@ main (void)
     atomic_store (&registry_users, 0);
     assert (!pthread_join (threads[0], NULL));
     check (20096, 40114);
+
+    /* Without memory for an address its bytes are counted all the same. */
+    no_memory = 1;
+    record (writer, "192.0.2.11", 0, 1, 1);
+    no_memory = 0;
     hev_socks5_server_io_writer_free (writer);
-    check (20096, 40114);
+    check (20097, 40115);
     puts ("PASS socket writer");
     return 0;
 }

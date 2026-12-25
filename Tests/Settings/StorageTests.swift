@@ -28,13 +28,17 @@ import Combine
     /// Values that differ from the defaults in every field.
     static func example(_ index: Int = 0) -> AppSettings {
         var settings = AppSettings()
-        settings.server = ServerSettings()
         settings.server.workers = "2"
         settings.server.listenAddress = "0.0.0.0"
         settings.server.listenPort = String(19081 + index)
+        settings.server.udpListenAddress = "127.0.0.1"
         settings.server.udpListenPort = "0"
+        settings.server.bindIPv4Address = "127.0.0.2"
+        settings.server.bindIPv6Address = "::1"
+        settings.server.bindInterface = "en0"
         settings.server.authUsername = "user"
         settings.server.authPassword = "secret'\(index)"
+        settings.server.listenIPv6Only = true
         settings.serverRunning = true
         settings.background = .init(continuousLocation: true, silentAudio: true, periodicUDPEcho:
             .init(enabled: true, destinations: "192.0.2.\(index)", period: "250"))
@@ -126,13 +130,18 @@ import Combine
 
     static func editsDuringASave() async throws {
         let fixture = try Fixture(example()), store = await fixture.loaded(), disk = fixture.disk
+        // A file that is replaced and not rewritten stays complete in whatever still refers to it.
+        let replaced = fixture.folder.appendingPathComponent("replaced"), before = try fixture.bytes
+        try FileManager.default.linkItem(at: fixture.file, to: replaced)
         disk.hold(.write)
         store.set(\.background.silentAudio, false)
         await disk.reached()
         for _ in 0..<10_000 { store.set(\.background.silentAudio, false) }
+        check(store.savePending, "An equal choice hides the running save")
         disk.release()
         try await store.flush()
         check(disk.count(.write) == 1, "An equal choice during its save was written again")
+        check(try Data(contentsOf: replaced) == before, "A save can leave half a file")
 
         disk.hold(.write)
         store.set(\.server.workers, "3")
@@ -172,6 +181,19 @@ import Combine
         disk.fail(.write, false)
         try await store.flush()
         check(try fixture.saved == store.value && !store.savePending && store.errorMessage == nil)
+
+        // The failed save has replaced the file, and the user returns to the former value.
+        let former = store.value
+        disk.fail(.write)
+        disk.hold(.write, afterwards: true)
+        store.set(\.server.workers, "4")
+        await disk.reached()
+        disk.release()
+        _ = await failure { try await store.flush() }
+        disk.fail(.write, false)
+        store.set(\.server.workers, former.server.workers)
+        for _ in 0..<5000 where store.savePending { try await Task.sleep(for: .milliseconds(1)) }
+        check(try store.value == former && fixture.saved == former && store.errorMessage == nil, "The failed save stayed in the file")
 
         // An actual error, and a repeated choice instead of a retry.
         let parked = fixture.folder.appendingPathComponent("parked")
@@ -216,12 +238,20 @@ import Combine
             check(try fixture.bytes == next.encoded() && !store.savePending && store.errorMessage == nil && !store.isImporting)
             check(store.importFailure == nil)
         }
+        // The values lie beyond 65,536 bytes, unlike the spaces above.
+        var large = next
+        large.background.periodicUDPEcho.destinations = (0..<65_536).map { "10.1.\($0 / 256).\($0 % 256)" }.joined(separator: ",")
+        try await store.importFile(fixture.document(large))
+        let relaunched = await fixture.loaded()
+        check(store.value == large && relaunched.value == large, "A long file was cut")
+        try await store.importFile(fixture.document(next))
         let before = store.change, bytes = try fixture.bytes
         var shown: String?
         let observation = store.objectWillChange.sink { _ in shown = store.importFailure }
         func refuse(_ document: URL, _ what: String) async throws {
             let reason = "The file was not imported. " + (await failure { try await store.importFile(document) })
             check(shown == reason && store.importFailure == reason, "Nobody learns why \(what) was refused")
+            check(!reason.contains("another setting was changed"), "\(what) has the reason of a cancelled import")
             check(try store.value == next && store.change == before && fixture.bytes == bytes, "\(what) changed the settings")
             check(try !store.savePending && store.errorMessage == nil && fixture.backups.isEmpty)
         }
@@ -282,6 +312,27 @@ import Combine
                 try fixture.end()
             }
         }
+        // Without a former file none is left behind, even if the newer choice cannot be saved.
+        let empty = try Fixture(), former = "background.silentAudio"
+        empty.defaults.set(true, forKey: former)
+        empty.disk.fail(.write)
+        let first = await empty.loaded()
+        _ = await failure { try await first.flush() }
+        let chosen = try empty.document(example(2))
+        check(!(await failure { try await first.importFile(chosen) }).contains("rollback"), "There was no file to remove")
+        empty.disk.fail(.write, false)
+        empty.disk.hold(.write, afterwards: true)
+        let superseded = Task { try await first.importFile(chosen) }
+        await empty.disk.reached()
+        first.set(\.serverRunning, false)
+        empty.disk.fail(.write)
+        empty.disk.release()
+        _ = await failure { try await superseded.value }
+        _ = await failure { try await first.flush() }
+        check(!FileManager.default.fileExists(atPath: empty.file.path), "The next launch would find a rejected import")
+        check(empty.defaults.bool(forKey: former), "A rejected import discarded the former switches")
+        try empty.end()
+
         // The former file comes back even if it could not be read.
         let corrupt = Data("not JSON".utf8)
         let fixture = try Fixture(corrupt), store = await fixture.loaded()
@@ -290,15 +341,19 @@ import Combine
         let task = Task { try await store.importFile(document) }
         await fixture.disk.reached()
         store.set(\.background.silentAudio, false)
+        store.retryLoad()
+        check(store.loadState == .failed && !store.canRetryLoad, "The file is read again while an import has replaced it")
         fixture.disk.release()
         _ = await failure { try await task.value }
-        check(try fixture.bytes == corrupt && store.loadState == .failed)
+        check(try fixture.bytes == corrupt && store.loadState == .failed && store.canRetryLoad)
         try fixture.end()
         print("PASS: a choice made during an import wins, also an equal Off, and the import says why it ended")
     }
 
     static func tabs() async throws {
-        for operation in [Disk.Operation.pick, .write] {
+        // The second time the user returns to the tab of the import. The last time no tab is opened meanwhile.
+        for (operation, opened) in [(Disk.Operation.pick, [AppSettings.Tab.statistics]),
+                                    (.write, [.statistics, .settings]), (.write, [])] {
             let fixture = try Fixture(example(1)), store = await fixture.loaded()
             store.set(\.selectedTab, .settings)
             try await store.flush()
@@ -306,12 +361,12 @@ import Combine
             let document = try fixture.document(example(2))
             let task = Task { try await store.importFile(document) }
             await fixture.disk.reached()
-            store.set(\.selectedTab, .statistics)
+            for tab in opened { store.set(\.selectedTab, tab) }
             check(store.isImporting)
             fixture.disk.release()
             try await task.value
             var expected = example(2)
-            expected.selectedTab = .statistics
+            expected.selectedTab = opened.last ?? expected.selectedTab
             check(store.value == expected && store.change.origin == .imported, "Opening a tab changed the import")
             try await store.flush()
             check(try fixture.saved == expected && !store.savePending)
@@ -414,7 +469,8 @@ import Combine
         disk.fail(.load)
         let store = await fixture.loaded()
         check(store.loadState == .failed && store.value == AppSettings(), "An unreadable file was taken for a first launch")
-        check(store.errorMessage!.contains("could not be loaded") && store.errorMessage!.contains("The saved file is unchanged"))
+        check(store.errorMessage!.hasPrefix("Settings could not be loaded: "))
+        check(store.errorMessage!.contains(" The saved file is unchanged. Until it can be read, the locked inputs show defaults, "))
         editDefaults(store)
         store.set(\.background.silentAudio, false)
         store.set(\.selectedTab, .settings)
@@ -600,7 +656,7 @@ import Combine
                 store.set(\.serverRunning, false)
                 _ = await failure { try await store.importFile(fixture.document(Data("not JSON".utf8))) }
                 check(store.loadState == .failed && disk.count(.load) == 1, "A refused import was adopted by a retry")
-                check(store.errorMessage!.contains("Import a valid configuration"))
+                check(!store.canRetryLoad && store.errorMessage!.contains(". Import a valid configuration"))
                 try await store.importFile(fixture.document(example(3)))
                 check(try store.loadState == .ready && store.value == example(3) && fixture.saved == example(3))
             } else {
@@ -619,9 +675,9 @@ import Combine
         await fixture.disk.reached()
         try FileManager.default.removeItem(at: fixture.backups[0])
         fixture.disk.release()
-        _ = await failure { try await task.value }
-        check(try store.value == example(2) && fixture.saved == example(2) && !store.savePending && store.errorMessage != nil)
-        _ = await failure { try await store.flush() }
+        do { try await task.value } catch { preconditionFailure("A committed import counts as failed: \(error)") }
+        check(try store.value == example(2) && fixture.saved == example(2) && !store.savePending && store.errorMessage == nil)
+        try await store.flush()
         check(fixture.disk.count(.write) == 1, "A committed import was written again")
         try fixture.end()
         print("PASS: an import that cannot be undone is shown, and a retry or a valid import replaces it")
@@ -651,8 +707,25 @@ import Combine
             check(store.value == example(2), "The file of the provider was not read")
             check(Provider.scopes == (grants ? both : [both[0]]), "The access to the chosen file is not balanced")
         }
+
+        // A provider that does not answer. The second time the newer choice comes just before the wait.
+        let wait = DispatchSemaphore(value: 0)
+        Provider.cancelled = { wait.signal() }
+        defer { Provider.created = {}; Provider.cancelled = {} }
+        for early in [false, true] {
+            Provider.created = { if early { DispatchQueue.main.sync { store.set(\.serverRunning, true) } } }
+            Provider.answer = { _, error, _ in
+                if !early { DispatchQueue.main.sync { store.set(\.serverRunning, false) } }
+                check(wait.wait(timeout: .now() + 5) == .success, "A cancelled import still waits for its provider")
+                error!.pointee = failing
+            }
+            let reason = await failure { try await store.importFile(chosen) }
+            check(reason.contains("another setting was changed"), "The end of the wait hides its reason")
+            try await store.flush()
+            check(try fixture.saved.serverRunning == early && !store.isImporting)
+        }
         try fixture.end()
-        print("PASS: an import reads the file that the provider names and gives its access back")
+        print("PASS: an import reads the file that the provider names, gives its access back, and stops waiting when it is cancelled")
         #else
         print("NOT RUN: Linux alone replaces the document provider")
         #endif

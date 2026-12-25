@@ -39,7 +39,7 @@
 #define UNKNOWN_SIZE 0
 #endif
 
-static int fail_allocation, fail_receive, small_hint, peeks;
+static int fail_allocation, fail_receive, small_hint, cut_error, peeks;
 
 static void *
 test_malloc (size_t size)
@@ -58,6 +58,12 @@ test_recv (int fd, void *buf, size_t len, int flags, HevTaskIOYielder yielder,
         /* A larger datagram arrives after an empty queue was seen. */
         if (small_hint)
             return 1;
+        /* Windows reports a datagram that does not fit as an error. */
+        if (cut_error && hev_task_io_socket_recv (fd, buf, len, flags, yielder,
+                                                  data) == (ssize_t)len) {
+            errno = EMSGSIZE;
+            return -1;
+        }
     }
     return hev_task_io_socket_recv (fd, buf, len, flags, yielder, data);
 }
@@ -154,6 +160,19 @@ expect_steps (unsigned int size)
     assert (buffer.steps == (size + 499) / 500 - 3);
 }
 
+/* The recorded need is the size that arrived, not the room for it. */
+static void
+expect_need (unsigned int size)
+{
+    unsigned int now = hev_socks5_udp_time_ms ();
+    unsigned int steps = buffer.steps;
+
+    while (steps &&
+           now - buffer.need_ts[steps - 1] >= UDP_BUFFER_HOLD_SECONDS * 1000)
+        steps--;
+    assert (steps == (size + 499) / 500 - 3);
+}
+
 static void
 release (void)
 {
@@ -226,10 +245,21 @@ sizes (int family)
     expect (1, 2048);
     expect (2, 7);
     expect_steps (2048);
+    expect_need (2048);
     assert (receive () == 2);
     expect (0, 48001);
     expect (1, 1200);
     expect_steps (48001);
+    release ();
+
+    /* A datagram of 1500 bytes also occupies the block if its size is unknown. */
+    submit (1500);
+    submit (2048);
+    assert (receive () == 2 - UNKNOWN_SIZE);
+    expect (0, 1500);
+    if (UNKNOWN_SIZE)
+        assert (receive () == 1);
+    expect (1 - UNKNOWN_SIZE, 2048);
     release ();
 
     /* No memory: that datagram is cut and marked, the next one is intact. */
@@ -349,7 +379,7 @@ control (void)
 }
 
 int
-main (int argc, char *argv[])
+main (void)
 {
     struct sockaddr_storage addr;
     socklen_t len;
@@ -362,9 +392,13 @@ main (int argc, char *argv[])
 
     sizes (AF_INET);
     puts ("PASS: IPv4 sizes 0 to 65507, mixed queue, no memory, late growth");
-    if (argc < 2) {
-        sizes (AF_INET6);
-        puts ("PASS: the same with IPv6");
+    sizes (AF_INET6);
+    puts ("PASS: the same with IPv6");
+    if (UNKNOWN_SIZE) {
+        cut_error = 1;
+        sizes (AF_INET);
+        cut_error = 0;
+        puts ("PASS: the same if a cut datagram is an error");
     }
     errors ();
     puts ("PASS: pending errors hide no datagram, lasting errors end");

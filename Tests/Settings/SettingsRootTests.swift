@@ -4,6 +4,7 @@ import Foundation
 @main @MainActor struct SettingsRootTests {
     static func main() async throws {
         try await restoredStart()
+        try await fields()
         try await failedRestoredStart()
         try await editsAfterAFailedStart()
         try await importedStart()
@@ -100,7 +101,41 @@ import Foundation
         await window.settle(50)
         check(EngineProbe.starts == starts + 1 && window.texts.contains("Stopped") && !window.button("Stop").enabled)
         check(window.field("Listen Port").text.wrappedValue == "20001")
+
+        // iOS can discard the first window before the settings have been read.
+        process = try launch(settings(port: 20001, running: true).encoded())
+        _ = AppWindow(process)
+        AppWindow.current = nil
+        try await Task.sleep(for: .milliseconds(200))
+        window = AppWindow(process)
+        await window.expect("the server of settings that were read without a window") { window.texts.contains("Running") }
+        check(EngineProbe.starts == starts + 2)
+        await stop(window)
         print("PASS: a saved Start runs once per launch, also with a new window; a saved Stop stays stopped")
+    }
+
+    static func fields() async throws {
+        var expected = settings(port: 20020, running: false)
+        let window = AppWindow(try launch(expected.encoded()))
+        await form(window)
+        let texts: [(String, WritableKeyPath<ServerSettings, String>)] = [
+            ("Workers", \.workers), ("Listen Address", \.listenAddress), ("Listen Port", \.listenPort),
+            ("UDP Listen Address", \.udpListenAddress), ("UDP Listen Port", \.udpListenPort),
+            ("Bind IPv4 Address", \.bindIPv4Address), ("Bind IPv6 Address", \.bindIPv6Address),
+            ("Bind Interface", \.bindInterface), ("Auth Username", \.authUsername), ("Auth Password", \.authPassword)]
+        for (number, (name, path)) in texts.enumerated() {
+            window.field(name).text.wrappedValue = "value \(number)"
+            expected.server[keyPath: path] = "value \(number)"
+        }
+        window.visit { node, _ in
+            if let toggle = node.element as? ToggleElement, node.texts == ["Listen IPv6 only"] { toggle.isOn.wrappedValue = true }
+        }
+        expected.server.listenIPv6Only = true
+        await window.expect("every option in the file") { (try? saved) == expected }
+        for (number, (name, _)) in texts.enumerated() {
+            check(window.field(name).text.wrappedValue == "value \(number)", "\(name) shows another option")
+        }
+        print("PASS: each field shows and saves its own option")
     }
 
     static func failedRestoredStart() async throws {
@@ -130,7 +165,7 @@ import Foundation
         await form(window)
         await window.replace("Listen Port", with: "99999")
         await window.press("Start")
-        let refusal = "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535."
+        let refusal = "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535. Then press Start."
         await window.expect("the refusal") { window.texts.contains(refusal) && window.button("Stop").enabled }
         await window.replace("Listen Port", with: "20004")
         await window.settle(50)
@@ -230,6 +265,9 @@ import Foundation
         try await whileReading(window, settings(port: 20012, running: true)) {
             await window.press("Server")
             await window.press("Stop")
+            await window.press("Settings")
+            check(window.texts.contains("Saving changes..."), "Nobody sees that Stop is not saved yet")
+            await window.press("Server")
         }
         await window.expect("the reason on the opened tab") {
             window.alert == notImported + SettingsError.superseded.localizedDescription && !window.button("Start").enabled
@@ -358,6 +396,7 @@ import Foundation
             await window.press("Server")
             await window.expect("the reason") { notice().contains("The saved file is unchanged") }
             check(!window.field("Workers").enabled && !window.button("Start").enabled && !window.button("Stop").enabled)
+            check(window.texts.filter { $0 == notice() }.count == 1, "The reason is shown twice")
             await window.press("Settings")
             check(!window.button("Export JSON").enabled && window.button("Import JSON").enabled && !notice().isEmpty)
             await window.press("Retry Loading")
@@ -372,11 +411,12 @@ import Foundation
             if recovery == "activation" { await window.enter(.background); await window.enter(.active) }
             if recovery == "button" { await window.press("Retry Loading") }
             if recovery == "import" {
-                await window.press("Import JSON")
-                await window.pick(.success(try document(broken)))
+                try await whileReading(window, settings(port: 99999, running: false)) {
+                    check(!window.button("Retry Loading").enabled, "A retry is offered that would do nothing")
+                }
                 await window.expect("the refused import") { window.alert != nil }
                 await window.press("OK")
-                check(try Data(contentsOf: file) == broken && !notice().isEmpty)
+                check(try Data(contentsOf: file) == broken && !notice().isEmpty && window.button("Retry Loading").enabled)
                 await window.press("Import JSON")
                 await window.pick(.success(try document(valid.encoded())))
             }
@@ -410,6 +450,7 @@ import Foundation
         }
         func importing(_ result: Result<URL, any Error>) async { await window.press("Import JSON"); await window.pick(result) }
 
+        check(window.texts.contains { $0.contains("password in plain text") }, "Nobody learns what an export contains")
         var exporter = await export()
         check(try AppSettings.decoded(exporter.data) == start)
         await finish(exporter)
@@ -430,6 +471,7 @@ import Foundation
         exporter.finish(.failure(SettingsError.invalid("Old error")))
         await noAlert(window, "The error of an older export covers a newer import")
         exporter = await export()
+        check(try AppSettings.decoded(exporter.data) == other, "A later export holds older settings")
         await finish(exporter)
         let latest = await export()
         exporter.finish(.failure(SettingsError.invalid("Old error")))

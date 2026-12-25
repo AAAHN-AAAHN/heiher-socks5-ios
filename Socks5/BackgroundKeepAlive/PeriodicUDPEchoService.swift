@@ -7,7 +7,6 @@ import Glibc
 
 /// Owns scheduling and target policy; all network I/O belongs to Socks5UDPClient.
 final class PeriodicUDPEchoService: @unchecked Sendable {
-    typealias IOObserver = @Sendable (Socks5UDPClient.Address, Int, Bool) -> Void
     typealias ServerResolver = @Sendable () -> Socks5UDPClient.Configuration?
 
     struct State: Sendable, Equatable {
@@ -42,6 +41,7 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
     /// One address family: its association and its rounds.
     private final class Slot {
         var client: Socks5UDPClient?
+        let sockets = DispatchGroup()   // Its open sockets, which outlive the client for a moment.
         var usedAt: UInt64?         // Last use of a ready association.
         var idleEnd: UInt64 = 0     // How long the last association was unused when it ended.
         var retries = 0
@@ -57,7 +57,7 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
         var isPrepared: Bool { client.map(\.isReady) ?? (retryAt != nil && error == nil) }
     }
 
-    private let queue = DispatchQueue(label: "background.udp-echo.network", qos: .utility)
+    private let queue = DispatchQueue(label: "Socks5.udp-echo.network", qos: .utility)
     private let admission = Socks5UDPClient.Admission()
     private let ingress = NSLock()
     private var latest = PeriodicUDPEchoSettings()
@@ -67,7 +67,6 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
     private var runID: UUID?
     private var pending: Request?
     private var queued = false
-    private var closed = false
 
     private var timer: DispatchSourceTimer!
     private var current: Request?
@@ -75,8 +74,8 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
     private var server: Socks5UDPClient.Configuration?
     private var slots = [Slot(), Slot()]
     private var prepareAt: UInt64?
-    private var observer: IOObserver?
-    private let prepareObserver: (@Sendable () -> IOObserver?)?
+    private var observer: Socks5UDPClient.IOObserver?
+    private let prepareObserver: (@Sendable () -> Socks5UDPClient.IOObserver?)?
     private let onState: @Sendable (State) -> Void
     private var shown: State?
     private var sentCount: UInt64 = 0
@@ -93,7 +92,7 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
     /// unread ones; a larger round would overflow it before the server reads.
     private static let batchLimit = 512
 
-    init(prepareObserver: (@Sendable () -> IOObserver?)? = nil,
+    init(prepareObserver: (@Sendable () -> Socks5UDPClient.IOObserver?)?,
          onState: @escaping @Sendable (State) -> Void) {
         self.prepareObserver = prepareObserver
         self.onState = onState
@@ -133,25 +132,9 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
         }
     }
 
-    func shutdown() {
-        ingress.lock()
-        guard !closed else { ingress.unlock(); return }
-        closed = true
-        pending = nil
-        _ = admission.begin(enabled: false)
-        ingress.unlock()
-        queue.async {
-            self.timer.cancel()
-            self.slots.forEach(self.close)
-            self.current = nil
-            self.plan = nil
-            self.observer = nil
-        }
-    }
-
     private func enqueue(_ change: () -> UInt64?) {
         ingress.lock()
-        guard !closed, let generation = change() else { ingress.unlock(); return }
+        guard let generation = change() else { ingress.unlock(); return }
         pending = Request(settings: latest, resolver: resolver, generation: generation,
                           edit: edit, episode: episode)
         let start = !queued
@@ -243,7 +226,7 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
             guard raw.utf8.distance(from: first, to: end) <= 45,
                   let address = Socks5UDPClient.Address(host: String(raw[first..<end]), port: 7),
                   !address.requiresScope else {
-                throw InputError.invalid("Enter numeric IPv4 or IPv6 addresses without interface scopes or link-local scopes.")
+                throw InputError.invalid("Enter numeric IPv4 or IPv6 addresses that need no interface scope.")
             }
             if seen.insert(address).inserted {
                 guard seen.count <= 65_536 else {
@@ -272,8 +255,12 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
         return Plan(targets: targets, interval: milliseconds * 1_000_000)
     }
 
+    /// The sockets are closed after this turn. Only then the slot can connect again.
     private func close(_ slot: Slot) {
-        slot.client?.stop()
+        if let client = slot.client {
+            client.stop()
+            slot.sockets.notify(queue: queue) { [weak self] in self?.drive() }
+        }
         slot.client = nil
         slot.usedAt = nil
         slot.cursor = nil
@@ -323,8 +310,9 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
                 client.advance(now: now)
             } else if slot.retryAt.map({ now >= $0 }) ?? true {
                 slot.retryAt = nil
-                let client = Socks5UDPClient(queue: queue, admission: admission,
-                                            generation: current.generation, onEvent: { [weak self] event in
+                guard slot.sockets.wait(timeout: .now()) == .success else { continue }
+                let client = Socks5UDPClient(queue: queue, admission: admission, generation: current.generation,
+                                            sockets: slot.sockets, onEvent: { [weak self] event in
                     self?.event(event, index: index)
                 }, observe: observer)
                 slot.client = client

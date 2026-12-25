@@ -1,4 +1,3 @@
-import AVFAudio
 import Combine
 import SwiftUI
 
@@ -25,7 +24,6 @@ struct BackgroundKeepAliveView: View {
                         .accessibilityIdentifier("background.audioState")
                     if !keepAlive.audioDetail.isEmpty {
                         Text(keepAlive.audioDetail).font(.footnote)
-                            .accessibilityIdentifier("background.audioDetail")
                     }
                     if keepAlive.audioIsBestEffort {
                         Text("Running inside another app: playback is best effort.").font(.footnote)
@@ -84,7 +82,6 @@ struct BackgroundKeepAliveView: View {
                         .accessibilityIdentifier("background.udpEcho.state")
                     if let echoLock {
                         Text(echoLock).font(.footnote)
-                            .accessibilityIdentifier("background.udpEcho.lock")
                     }
                     LabeledContent("Sent") {
                         Text(String(udpEcho.sentCount))

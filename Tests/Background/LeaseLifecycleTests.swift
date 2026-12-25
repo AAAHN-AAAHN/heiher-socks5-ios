@@ -75,6 +75,16 @@ let leaseCases: [String: AudioCase] = [
         unused.lease!.start()
         check(unused.requests.use { $0 } == 0, "REQUEST_AFTER_THE_END")
 
+        // Asked again while the request still runs, and after it.
+        let repeated = Request(during: { request in
+            if request.requests.use({ $0 }) == 1 { request.lease!.start() }
+        })
+        repeated.lease!.start()
+        repeated.lease!.start()
+        check(repeated.requests.use { $0 } == 1, "REQUESTED_TWICE")
+        repeated.lease!.finish()
+        repeated.expect(ends: 1, expirations: 0, "REQUESTED_TWICE")
+
         let released = Request()
         released.lease!.start()
         released.lease = nil

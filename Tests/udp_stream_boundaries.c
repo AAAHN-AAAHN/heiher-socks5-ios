@@ -24,6 +24,7 @@ enum
 {
     FRONT = 19,
     BACK = 23,
+    CONTROL = 29,
 };
 
 /* The stream from the client and what the relay writes back to it. */
@@ -45,7 +46,7 @@ typedef struct
 
 static const Call *calls;
 static int call_count, call_index;
-static unsigned int delivered, unresolved;
+static unsigned int delivered, unresolved, truncated;
 static int binds, bind_result, resolved;
 static int receive_errors, receive_errno;
 
@@ -73,6 +74,8 @@ test_recv (int fd, void *buf, size_t len, int flags, HevTaskIOYielder yielder,
         errno = receive_errno;
         return -1;
     }
+    if (fd == CONTROL)
+        return 0;
     if (fd == BACK) {
         assert (flags & MSG_PEEK);
         if (replies < 4)
@@ -103,7 +106,7 @@ test_recvmsg (int fd, struct msghdr *mh, int flags, HevTaskIOYielder yielder,
         addr.sin6_addr.s6_addr[10] = addr.sin6_addr.s6_addr[11] = 0xff;
         memcpy (mh->msg_name, &addr, sizeof (addr));
         memcpy (mh->msg_iov->iov_base, payloads[replies], lengths[replies]);
-        mh->msg_flags = 0;
+        mh->msg_flags = truncated & (1 << replies) ? MSG_TRUNC : 0;
         return lengths[replies++];
     }
 
@@ -242,6 +245,7 @@ associate (int type)
 {
     memset (&base, 0, sizeof (base));
     HEV_OBJECT (&base)->klass = &klass.base;
+    base.fd = CONTROL;
     base.type = type;
     base.timeout = 1000;
     base.udp_associated = 1;
@@ -256,7 +260,7 @@ reset (int type)
     end_result = -1;
     replies = 4;
     call_index = 0;
-    delivered = unresolved = 0;
+    delivered = unresolved = truncated = 0;
     binds = bind_result = resolved = bodies = stream_sends = 0;
 }
 
@@ -323,7 +327,12 @@ receive (int atype, size_t len, size_t cut, int before, int managed)
     }
     /* More than 1500 bytes are on the heap, only when they are needed. */
     if (managed && total - 3 > UDP_BUF_SIZE && cut >= 5) {
+        unsigned int age;
+
         assert (buffer.steps == (total - 3 + 499) / 500 - 3);
+        /* Only a frame that arrived completely needed the memory. */
+        age = hev_socks5_udp_time_ms () - buffer.need_ts[buffer.steps - 1];
+        assert ((age < UDP_BUFFER_HOLD_SECONDS * 1000) == (cut == total));
         hev_free (buffer.need_ts);
     } else {
         assert (!buffer.steps);
@@ -423,7 +432,8 @@ backward (void)
 
     for (i = 0; i < 4; i++) {
         iov[i].iov_base = UDP_BUF_SLOT (buf, 4, i, 1);
-        iov[i].iov_len = UDP_BUF_SIZE;
+        /* Pending replies find the size of a large one, which must not stay. */
+        iov[i].iov_len = UDP_BUF_SIZE * (replies ? 1 : 2);
         vec[i].msg_hdr.msg_name = &addr[i];
         vec[i].msg_hdr.msg_namelen = sizeof (addr[i]);
         vec[i].msg_hdr.msg_iov = &iov[i];
@@ -572,6 +582,19 @@ backward_sends (void)
         assert (call_index == call_count && delivered == sends[i].delivered);
     }
 
+    /* An answer that was cut for lack of memory is dropped alone. */
+    for (i = 0; i < 16; i++) {
+        const Call call = { 15 & ~i, __builtin_popcount (15 & ~i) };
+
+        reset (HEV_SOCKS5_TYPE_UDP_IN_UDP);
+        replies = 0;
+        truncated = i;
+        calls = &call;
+        call_count = i < 15;
+        assert (backward () == 1);
+        assert (call_index == call_count && delivered == call.offered);
+    }
+
     /* After a short write the stream has lost its frames for good. */
     for (i = 0; i < 4; i++)
         total += 10 + lengths[i];
@@ -655,6 +678,30 @@ receive_failures (void)
     puts ("PASS: errors of single datagrams end no direction, lasting ones do");
 }
 
+/*
+ * Traffic without a pause does not delay the cleanup. The closed control
+ * connection ends the loop after its first round.
+ */
+static void
+busy_cleanup (void)
+{
+    static const Call all[] = { { 15, 4 } };
+    HevSocks5UDPBuffer buffer = { 0 };
+    HevSocks5UDPStage stage = { .established = 1 };
+    int res_f = -2, res_b = 0, bind = 1;
+
+    reset (HEV_SOCKS5_TYPE_UDP_IN_UDP);
+    calls = all;
+    call_count = 1;
+    replies = 0;
+    assert (udp_buffer_grow (&buffer, 48001));
+    buffer.clean_ts -= UDP_BUFFER_CLEANUP_SECONDS * 1000;
+    assert (udp_splice_active (self, BACK, &res_f, &res_b, &bind, &stage,
+                               &buffer) == -1);
+    assert (delivered == 15 && res_b == 1 && !buffer.steps);
+    puts ("PASS: memory returns while traffic goes on");
+}
+
 int
 main (void)
 {
@@ -670,6 +717,7 @@ main (void)
     backward_sends ();
     frame_names ();
     receive_failures ();
+    busy_cleanup ();
 
     return 0;
 }

@@ -28,30 +28,162 @@ ENVIRONMENT = {**os.environ, 'TSAN_OPTIONS': 'atexit_sleep_ms=0'}
 
 # The case and marker that notice a missing protection, its file, its code and the code without it.
 PROTECTIONS = (
+    # The latest choice and what waits for it.
     ('service/pending-off-on', 'RELEASE_BARRIER_LOST', 'LoopAudioService',
      'next.stop != current.stop', 'next.stop != current.stop && !WITHOUT'),
     ('service/pending-off-on', 'ON_DOES_NOT_SHOW_THAT_IT_WAITS', 'LoopAudioService',
      '!job.ticket.on || job.ticket.stop != current.stop', '!WITHOUT && (!job.ticket.on || job.ticket.stop != current.stop)'),
-    ('service/pending-reset', 'RESULT_FROM_LOST_RESOURCES_ACCEPTED', 'LoopAudioService',
-     'current.epoch != job.ticket.epoch', 'current.epoch != job.ticket.epoch && !WITHOUT'),
-    ('service/flapping-player', 'RESTARTS_WITHOUT_PACING', 'LoopAudioService',
-     'row.count <= policy.burst', 'row.count <= policy.burst || WITHOUT'),
-    ('service/repeated-failure-notice', 'REPEATED_NOTICE_PULLED_THE_RETRY', 'LoopAudioService',
-     '(playing || work != nil)', '(playing || work != nil || WITHOUT)'),
-    ('service/late-publication', 'PLAYING_OF_AN_OLDER_CHOICE_SHOWN', 'LoopAudioService',
-     'let stale = stop != ticket.stop', 'let stale = stop != ticket.stop && !WITHOUT'),
-    ('service/asset', 'BAD_FILE_IS_READ_AGAIN_AND_AGAIN', 'LoopAudioService',
-     'reply.invalidAsset && !restart', 'reply.invalidAsset && !restart && !WITHOUT'),
-    ('service/finite-failure', 'EPISODE_CLAIM_NOT_ENDED_BY_PLAYBACK', 'LoopAudioService',
-     'if lease == nil {', 'if lease == nil || WITHOUT {'),
     ('endpoint/off-at-play', 'AUDIO_WORK_AFTER_OFF', 'LoopAudioService',
      'ticket.on && ticket.stop == input.stop', 'WITHOUT || ticket.on && ticket.stop == input.stop'),
-    ('endpoint/media-reset', 'RESET_SESSION_NOT_CONFIGURED_AGAIN', 'LoopAudioService',
+    ('service/off-ignores-signals', 'SIGNAL_WORKED_WHILE_OFF', 'LoopAudioService',
+     'ticket.on && enqueueLocked()', '(ticket.on || WITHOUT) && enqueueLocked()'),
+    ('service/off-ends-the-failure', 'ON_WAITED_FOR_THE_OLD_FAILURE', 'LoopAudioService',
+     'retryAt = 0\n', 'if !WITHOUT { retryAt = 0 }\n'),
+    ('service/off-ends-the-failure', 'OLD_CLAIM_KEPT_AFTER_OFF', 'LoopAudioService',
+     '            endEpisode()\n            if !current.on {', '            if !WITHOUT { endEpisode() }\n            if !current.on {'),
+    ('endpoint/release-failure', 'REFUSED_RELEASE_HELD_UP_ON', 'LoopAudioService',
+     'releaseBarrier = false //', 'releaseBarrier = WITHOUT && reply.error != nil //'),
+    ('service/duplicate-completion', 'DUPLICATE_COMPLETION_STARTED_AGAIN', 'LoopAudioService',
+     'timing.id == job.id, timing.resultAvailableAt == nil', 'timing.id == job.id, WITHOUT || timing.resultAvailableAt == nil'),
+    ('service/late-publication', 'PLAYING_OF_AN_OLDER_CHOICE_SHOWN', 'LoopAudioService',
+     'let stale = stop != ticket.stop', 'let stale = stop != ticket.stop && !WITHOUT'),
+    ('service/late-publication-after-off', 'PLAYING_SHOWN_AFTER_OFF', 'LoopAudioService',
+     'state.text.hasPrefix("Off") ? state.text', 'WITHOUT || state.text.hasPrefix("Off") ? state.text'),
+
+    # What a signal does, and how often.
+    ('service/storm', 'SIGNALS_QUEUED_UP', 'LoopAudioService',
+     'guard !drainQueued else', 'guard !drainQueued || WITHOUT else'),
+    ('service/repeated-failure-notice', 'REPEATED_NOTICE_PULLED_THE_RETRY', 'LoopAudioService',
+     '(playing || work != nil)', '(playing || work != nil || WITHOUT)'),
+    ('service/flapping-player', 'RESTARTS_WITHOUT_PACING', 'LoopAudioService',
+     'row.count <= policy.burst', 'row.count <= policy.burst || WITHOUT'),
+    ('service/burst-returns', 'BURST_DID_NOT_RETURN', 'LoopAudioService',
+     '{ row.count = 0 }', '{ if !WITHOUT { row.count = 0 } }'),
+    ('service/opportunity-flood', 'OPPORTUNITY_FLOOD_MULTIPLIED_RETRIES', 'LoopAudioService',
+     '|| resumed ||', '|| resumed || WITHOUT && signals.resume ||'),
+    ('service/opportunity-flood', 'OPPORTUNITY_FLOOD_MULTIPLIED_RETRIES', 'LoopAudioService',
+     'usable = signals.available && early(.available)', 'usable = signals.available && (WITHOUT || early(.available))'),
+    ('service/stops-in-a-row', 'RESTARTS_WITHOUT_PACING', 'LoopAudioService',
+     'signals.resume && early(.resume)', 'signals.resume && (WITHOUT && interrupted || early(.resume))'),
+    ('service/stops-in-a-row', 'NEXT_STOP_NOT_CHECKED', 'LoopAudioService',
+     'signals.hint || stopped && !interrupted', 'signals.hint || stopped && !interrupted && !WITHOUT'),
+    ('service/hint-flood', 'HINT_FLOOD_MULTIPLIED_CHECKS', 'LoopAudioService',
+     '&& early(.hint)', '&& (WITHOUT || early(.hint))'),
+    ('service/stop-during-check', 'STOP_NOT_SHOWN', 'LoopAudioService',
+     'if current.on && !assetBlocked', 'if current.on && !assetBlocked && !WITHOUT'),
+    ('service/still-player', 'ROUTE_CHANGE_KEPT_OLD_SAMPLES', 'LoopAudioService',
+     'if signals.route', 'if signals.route && !WITHOUT'),
+
+    # The stages of a recovery.
+    ('endpoint/interruption', 'INTERRUPTED_PLAYER_WAS_REPLACED', 'LoopAudioService',
+     'case .interrupted: inbox.stopped = true', 'case .interrupted: inbox.stopped = true; if WITHOUT { inbox.invalidated = true }'),
+    ('service/stop-during-start', 'CLAIM_ENDED_BEFORE_THE_LOOK', 'LoopAudioService',
+     'restart = true; check = true', 'restart = true; check = !WITHOUT'),
+    ('service/stops-in-a-row', 'STOP_NOT_RECOVERED_AT_ONCE', 'LoopAudioService',
+     'check = false\n', 'check = false; if WITHOUT { restart = false }\n'),
+    ('service/stops-in-a-row', 'STOP_NOT_RECOVERED_AT_ONCE', 'LoopAudioService',
+     '!restart, Self.now < retryAt', 'WITHOUT || !restart, Self.now < retryAt'),
+    ('service/stop-during-check', 'STOP_DURING_CHECK_NOT_RECOVERED', 'LoopAudioService',
+     'job.command == .inspect && !playing', 'job.command == .inspect && !playing && !WITHOUT'),
+    ('service/pending-reset', 'RESULT_FROM_LOST_RESOURCES_ACCEPTED', 'LoopAudioService',
+     'releaseBarrier || rebuild ||', 'releaseBarrier || rebuild && !WITHOUT ||'),
+    ('service/reset-with-the-result', 'RESULT_FROM_LOST_RESOURCES_ENDED_THE_EPISODE', 'LoopAudioService',
+     '        take()\n        work = nil', '        if !WITHOUT { take() }\n        work = nil'),
+    ('service/stop-during-check', 'STOP_DURING_CHECK_WAITED_FOR_THE_INTERVAL', 'LoopAudioService',
+     'case .mediaLost: inbox.stopped = true', 'case .mediaLost: inbox.stopped = !WITHOUT'),
+    ('service/failing-decoder', 'DECODER_ERROR_NOT_RECOVERED', 'LoopAudioService',
+     'interrupted || signals.broken ||', 'interrupted || signals.broken && !WITHOUT ||'),
+    ('service/stages', 'WRONG_ORDER_OF_THE_STAGES', 'LoopAudioService',
+     'reply.knownFailure != .stopped', '(WITHOUT || reply.knownFailure != .stopped)'),
+    ('service/stages', 'WRONG_ORDER_OF_THE_STAGES', 'LoopAudioService',
+     'if job.command == .start(rebuild: true)', 'if job.command == .start(rebuild: true) || WITHOUT && job.command != .inspect'),
+    ('service/stages', 'WRONG_ORDER_OF_THE_STAGES', 'LoopAudioService',
+     'lease = nil; renewAt = 0', 'lease = nil; if !WITHOUT { renewAt = 0 }'),
+    ('endpoint/unreported-reset', 'UNREPORTED_RESET_NOT_RECOVERED', 'LoopAudioService',
+     'renewAt = Self.now + policy.renewal; invalidate()', 'renewAt = Self.now + policy.renewal; if !WITHOUT { invalidate() }'),
+    ('endpoint/unreported-reset-in-a-call', 'RESET_IN_A_CALL_NOT_RECOVERED', 'LoopAudioService',
+     'renewAt = Self.now + policy.renewal', 'renewAt = Self.now + (WITHOUT ? .infinity : policy.renewal)'),
+    ('endpoint/unreported-reset-in-a-call', 'RESET_IN_A_CALL_NOT_RECOVERED', 'LoopAudioService',
+     'if resumed ||', 'if resumed && !WITHOUT ||'),
+    ('endpoint/unreported-reset-in-a-call', 'RESET_IN_A_CALL_NOT_RECOVERED', 'LoopAudioService',
+     'usable { renewAt', 'usable && !WITHOUT { renewAt'),
+    ('endpoint/failure-100', 'RETRY_REPEATED_THE_CONFIGURATION', 'LoopAudioService',
+     ', Self.now >= renewAt {', ', Self.now >= renewAt || WITHOUT {'),
+    ('endpoint/media-reset', 'RESET_NOT_RECOVERED', 'LoopAudioService',
      'configuredEpoch != context.epoch', 'configuredEpoch != context.epoch && !WITHOUT'),
+    ('endpoint/configuration-drift', 'CHANGED_CONFIGURATION_NOT_REPAIRED', 'LoopAudioService',
+     'if player != nil { discard(context) }', 'if player != nil && !WITHOUT { discard(context) }'),
+    ('endpoint/delegate', 'WRONG_STAGE', 'LoopAudioService',
+     'inbox.broken = true', 'inbox.broken = !WITHOUT'),
+    ('endpoint/delegate', 'WRONG_STAGE', 'LoopAudioService',
+     'decoder: !flag', 'decoder: !flag && !WITHOUT'),
+    ('endpoint/delegate', 'CURRENT_REPORT_LOST', 'LoopAudioService',
+     'receipt.decoder || (', 'receipt.decoder || !WITHOUT && ('),
+
+    # Execution time.
+    ('service/finite-failure', 'EPISODE_CLAIM_NOT_ENDED_BY_PLAYBACK', 'LoopAudioService',
+     'if lease == nil {', 'if lease == nil || WITHOUT {'),
+    ('service/stop-during-check', 'NO_CLAIM_WHILE_A_CALL_RUNS', 'LoopAudioService',
+     '!playing, lease == nil', '!playing, lease == nil, !WITHOUT'),
+    ('service/pending-off-on', 'CLAIM_WHILE_ON_WAITS', 'LoopAudioService',
+     'if job.command == .inspect, !playing', 'if WITHOUT || job.command == .inspect, !playing'),
+    ('service/stop-during-check', 'CLAIM_DURING_HEALTHY_PLAYBACK', 'LoopAudioService',
+     '.inspect, !playing,', '.inspect, WITHOUT || !playing,'),
+    ('service/blocked-early-claim', 'CONTROL_WAITS_FOR_THE_CLAIM', 'LoopAudioService',
+     'DispatchQueue.global(qos: .userInitiated).async { claim.start() }',
+     'if WITHOUT { claim.start() } else { DispatchQueue.global(qos: .userInitiated).async { claim.start() } }'),
+    ('service/stop-during-start', 'CLAIM_ENDED_BEFORE_THE_LOOK', 'LoopAudioService',
+     'if !check {', 'if !check || WITHOUT {'),
+    ('endpoint/blocked-activate', 'OFF_KEPT_THE_EXECUTION_TIME', 'LoopAudioService',
+     '            endEpisode()\n            if work != nil {', '            if !WITHOUT { endEpisode() }\n            if work != nil {'),
+    ('lease/orders', 'REQUESTED_TWICE', 'RecoveryExecutionLease',
+     '!ended && !requested', '!ended && (WITHOUT || !requested)'),
     ('lease/orders', 'EXPIRATION_BEFORE_THE_REQUEST_RETURNED', 'RecoveryExecutionLease',
      'let late = ended', 'let late = ended && !WITHOUT'),
     ('lease/orders', 'END_THEN_EXPIRATION', 'RecoveryExecutionLease',
      'let end = giveBack\n        giveBack = nil', 'let end = giveBack\n        if !WITHOUT { giveBack = nil }'),
+
+    # The timer, the progress and what the screen shows.
+    ('service/wait-without-signals', 'DELAY_NOT_SHOWN', 'LoopAudioService',
+     'if current.on { schedule(', 'if current.on && !WITHOUT { schedule('),
+    ('service/still-player', 'POSITION_NOT_PROBED_IN_A_GROUP', 'LoopAudioService',
+     'Self.now + result.nextDelay', 'Self.now + (WITHOUT ? 0.5 : result.nextDelay)'),
+    ('service/healthy-hints', 'UNCHANGED_STATE_SENT_TO_THE_SCREEN', 'LoopAudioService',
+     'guard state != lastState', 'guard WITHOUT || state != lastState'),
+    ('service/main-thread-busy', 'STATES_QUEUED_UP_ON_THE_MAIN_THREAD', 'LoopAudioService',
+     'let enqueue = !deliveryQueued', 'let enqueue = !deliveryQueued || WITHOUT'),
+    ('service/diagnostics', 'ENDLESS_ERROR_TEXT', 'LoopAudioService',
+     'message.prefix(384)', 'message.prefix(WITHOUT ? 100_000 : 384)'),
+    ('service/diagnostics', 'ENDLESS_ERROR_TEXT', 'LoopAudioService',
+     '.prefix(256)', '.prefix(WITHOUT ? 100_000 : 256)'),
+    ('progress/undecidable', 'UNDECIDABLE_POSITION_WAS_JUDGED', 'PlaybackProgressMonitor',
+     'explained() ? 0', 'explained() && !WITHOUT ? 0'),
+    ('progress/undecidable', 'WHOLE_LOOPS_APART_WERE_JUDGED', 'PlaybackProgressMonitor',
+     'if elapsed.allSatisfy(returns)', 'if elapsed.allSatisfy(returns) && !WITHOUT'),
+    ('progress/unusable-samples', 'UNUSABLE_SAMPLE_WAS_JUDGED', 'PlaybackProgressMonitor',
+     'a.rate == b.rate', '(WITHOUT || a.rate == b.rate)'),
+    ('progress/windows', 'SAMPLES_PILE_UP', 'PlaybackProgressMonitor',
+     'if still.count == 8', 'if still.count == 8 && !WITHOUT'),
+    ('progress/rebuild-budget', 'MORE_THAN_ONE_REBUILD_PER_EPISODE', 'PlaybackProgressMonitor',
+     '&& !rebuilt && now - rebuiltAt >= Self.rebuildSpacing', '&& (WITHOUT || !rebuilt && now - rebuiltAt >= Self.rebuildSpacing)'),
+
+    # The file, the session and the process.
+    ('service/asset', 'BAD_FILE_IS_READ_AGAIN_AND_AGAIN', 'LoopAudioService',
+     'reply.invalidAsset && !restart', 'reply.invalidAsset && !restart && !WITHOUT'),
+    ('endpoint/asset', 'BAD_FILE_NOT_REPORTED', 'LoopAudioService',
+     'bytes.count == 844', '(WITHOUT || bytes.count == 844)'),
+    ('endpoint/asset', 'BAD_FILE_NOT_REPORTED', 'LoopAudioService',
+     'Array(bytes.prefix(44)) == header', '(WITHOUT || Array(bytes.prefix(44)) == header)'),
+    ('endpoint/failure-1', 'PLAYED_WITHOUT_AN_ACTIVE_SESSION', 'LoopAudioService',
+     'guard success else', 'guard success || WITHOUT else'),
+    ('endpoint/healthy', 'WRONG_ARGUMENT', 'LoopAudioService',
+     'setPrefersNoInterruptionsFromSystemAlerts(true)', 'setPrefersNoInterruptionsFromSystemAlerts(!WITHOUT)'),
+    ('endpoint/healthy', 'WRONG_ARGUMENT', 'LoopAudioService',
+     'setPrefersInterruptionOnRouteDisconnect(false)', 'setPrefersInterruptionOnRouteDisconnect(WITHOUT)'),
+    ('endpoint/healthy', 'WRONG_ARGUMENT', 'LoopAudioService',
+     'deactivate(options: [.notifyOthersOnDeactivation]', 'deactivate(options: WITHOUT ? [] : [.notifyOthersOnDeactivation]'),
+    ('endpoint/healthy legacy', 'WRONG_ARGUMENT', 'LoopAudioService',
+     'active ? [] : [.notifyOthersOnDeactivation]', 'active || WITHOUT ? [] : [.notifyOthersOnDeactivation]'),
     ('facade/process-extension', 'WRONG_PROTECTION_FOR_THE_PROCESS', 'RecoveryExecutionLease',
      'image.contains(".appex/")', 'image.contains(".appex/") && !WITHOUT'),
     ('facade/process-extension-of-hidden-host', 'WRONG_PROTECTION_FOR_THE_PROCESS', 'RecoveryExecutionLease',
@@ -62,21 +194,41 @@ PROTECTIONS = (
      'ProcessKind.current == .guest', 'ProcessKind.current == .guest && !WITHOUT'),
     ('facade/process-guest-of-hidden-host', 'PREFERENCES_OF_ANOTHER_APP_CHANGED', 'RecoveryExecutionLease',
      'getenv("LC_HOME_PATH") == nil', 'getenv("LC_HOME_PATH") == nil || WITHOUT'),
+    ('facade/process-guest-with-similar-name', 'PREFERENCES_OF_ANOTHER_APP_CHANGED', 'RecoveryExecutionLease',
+     ' + "/")', ' + (WITHOUT ? "" : "/"))'),
     ('facade/process-app-with-inserted-library', 'PREFERENCES_NOT_SET', 'RecoveryExecutionLease',
      'header?.pointee.filetype == UInt32(MH_EXECUTE)', 'header?.pointee.filetype == UInt32(MH_EXECUTE) || WITHOUT'),
     ('facade/process-app-through-link', 'PREFERENCES_NOT_SET', 'RecoveryExecutionLease',
      'resolved(Bundle.main.bundlePath)', '(WITHOUT ? Bundle.main.bundlePath : resolved(Bundle.main.bundlePath))'),
-    ('progress/undecidable', 'UNDECIDABLE_POSITION_WAS_JUDGED', 'PlaybackProgressMonitor',
-     'explained() ? 0', 'explained() && !WITHOUT ? 0'),
-    ('progress/rebuild-budget', 'MORE_THAN_ONE_REBUILD_PER_EPISODE', 'PlaybackProgressMonitor',
-     '&& !rebuilt && now - rebuiltAt >= Self.rebuildSpacing', '&& (WITHOUT || !rebuilt && now - rebuiltAt >= Self.rebuildSpacing)'),
+
+    # The switches.
     ('facade/nested-off', 'OLDER_ON_OVERWROTE_NESTED_OFF', 'BackgroundKeepAlive',
      'if changed || stopping { objectWillChange.send() }',
      'if changed || stopping { objectWillChange.send() }\n        if WITHOUT { audioEnabled = enabled }'),
     ('facade/own-release-reported-late', 'OWN_RELEASE_STOPPED_NEWER_PLAYBACK', 'BackgroundKeepAlive',
      'context?.source == .app ? .hint', 'context?.source == .app && !WITHOUT ? .hint'),
+    ('facade/opened-app', 'OPENED_APP_DID_NOT_TRY', 'BackgroundKeepAlive',
+     'if audioEnabled { audio.notify', 'if audioEnabled && !WITHOUT { audio.notify'),
+    ('facade/notifications', 'OFF_NOT_SHOWN_AT_ONCE', 'BackgroundKeepAlive',
+     'let stopping = !enabled', 'let stopping = !WITHOUT && !enabled'),
+    ('facade/owner', 'UNCHANGED_STATE_PUBLISHED', 'BackgroundKeepAlive',
+     'guard audioState != state.text', 'guard WITHOUT || audioState != state.text'),
     ('facade/location', 'OLD_LOCATION_CALLBACK_WAS_USED', 'BackgroundKeepAlive',
      'locationEnabled && manager === locationManager\n', 'WITHOUT || locationEnabled && manager === locationManager\n'),
+    ('facade/location', 'UNCHANGED_LOCATION_PUBLISHED', 'BackgroundKeepAlive',
+     'if previous != locationValues', 'if WITHOUT || previous != locationValues'),
+    ('facade/location-permission', 'LOCATION_START_AFTER_NEW_PERMISSION', 'BackgroundKeepAlive',
+     'UIApplication.shared.applicationState != .active {',
+     'UIApplication.shared.applicationState != .active && (!WITHOUT || manager.authorizationStatus == .authorizedWhenInUse) {'),
+    ('facade/location-permission', 'NEW_CHOICE_DID_NOT_ASK', 'BackgroundKeepAlive',
+     'requestedPermission = false\n            locationState = "Off"', 'requestedPermission = requestedPermission && WITHOUT\n            locationState = "Off"'),
+    ('facade/location-permission', 'WITHDRAWN_REFUSAL_DID_NOT_ASK', 'BackgroundKeepAlive',
+     'requestedPermission = false\n            locationState = "Location', 'requestedPermission = requestedPermission && WITHOUT\n            locationState = "Location'),
+    ('facade/location-permission', 'REFUSED_LOCATION_NOT_STOPPED', 'BackgroundKeepAlive',
+     'enable it in iOS Settings"\n            manager.stopUpdatingLocation()',
+     'enable it in iOS Settings"\n            if !WITHOUT { manager.stopUpdatingLocation() }'),
+    ('facade/location-callback-in-stop', 'OLDER_STOP_UNDID_A_NEWER_CALLBACK', 'BackgroundKeepAlive',
+     'guard isCurrentLocationManager(manager), !updating else', 'guard WITHOUT || isCurrentLocationManager(manager) && !updating else'),
 )
 
 # Lets the tests reach the actual adapter, whose type is private to its file.
@@ -89,10 +241,9 @@ extension LoopAudioService {
             return AudioEndpoint(queue: queue, event: event)
         }
     }
-    var testQueueQualities: [DispatchQoS] { queueOwner.testQueueQualities }
-}
-extension LoopAudioQueueOwner {
     var testQueueQualities: [DispatchQoS] { [control.qos, io.qos] }
+    /// Asks as a signal does, so it is only meant for a moment when a block already waits.
+    var testSignalNeedsBlock: Bool { lock.lock(); defer { lock.unlock() }; return enqueueLocked() }
 }
 '''
 
@@ -169,13 +320,14 @@ def main():
     parser.add_argument('--jobs', type=int, default=2, help='cases that run at the same time')
     options = parser.parse_args()
     failures = runs = 0
+    if not root_view():
+        print('NOT RUN: facade/root-*, because the owner of the settings tests how it stores the choice')
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
         for flags in BUILDS:
             executable = build(options.out / flags[0].strip('-'), flags)
             cases = subprocess.run([executable], capture_output=True, text=True, check=True).stdout.splitlines()
             if not root_view():
                 cases = [case for case in cases if not case.startswith('facade/root-')]
-                print('Not run: facade/root-*. The owner of the settings tests how it stores the choice.')
             cases = [case for case in cases if not options.only or any(re.search(only, case) for only in options.only)]
             if not cases:
                 raise SystemExit('FAIL: no such case')
