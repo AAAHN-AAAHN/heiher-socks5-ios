@@ -14,7 +14,7 @@ One set of tools builds and verifies every branch. The tools contain no feature 
 | `product` | macOS | Patched `HevSocks5Server.xcframework`, SDK tests, iOS archive with version 3.0.0 build 1 and its content |
 | `ipa` | macOS | Unsigned IPA, symbols, framework, source, history, build information and SHA-256 list from that archive |
 
-An IPA is built only when `ipa` is named. `Build/ui_tests.py NAME` runs one UI test file against the application and the framework of the `product` stage on a new Simulator.
+An IPA is built only when `ipa` is named. `Build/ui_tests.py NAME` builds the application of the same commit in its Debug configuration with the framework of the `product` stage and runs one UI test file against it on a new Simulator.
 
 The workflow `.github/workflows/verify-build.yml` runs `checks` on Ubuntu and macOS, `product` once, and every UI test as its own job, for each push to a branch of the structure. A manual run with the option `ipa` packages the IPA after all other jobs of the same commit have passed.
 
@@ -55,7 +55,7 @@ UI tests are separate jobs so that each has a fresh device and its own time limi
 | Engine and host tests | Behavior of the real engine or model with real sockets or controlled inputs | Behavior of iOS |
 | Framework and archive | The engine compiles for every platform of the framework and links with the application for iOS; warnings are errors except in the YAML library | That it runs |
 | Package check | Version, minimum system, permissions, resources and matching symbols of the archive | Installation |
-| Simulator | The real application and its screens on an iPhone 16, those of the integrated release also on an iPad (A16), with the newest iOS 27 of the build machine, iOS 27.2 with Xcode 27.1 | Signing, SideStore, LiveContainer, hotspot, suspension, power use |
+| Simulator | The real application as a Debug build and its screens on an iPhone 16, those of the integrated release also on an iPad (A16), with the newest iOS 27 of the build machine, iOS 27.2 with Xcode 27.1 | Signing, SideStore, LiveContainer, hotspot, suspension, power use |
 | Device | Only a recorded run on that device counts | Other installation methods or situations |
 
 `Tests/build_contract.py` and `Tests/documentation_contract.py` feed the tools damaged repositories, patches, test results, documents and packages and require the intended rejection for each. `Tests/tcp_smoke.py` opens a real connection through the built engine, and `Tests/tcp_smoke_contract.py` shows that it notices wrong replies.
@@ -64,7 +64,7 @@ No result replaces another. A test that the host cannot run is reported as `NOT 
 
 ## Operation and limitations
 
-Use a clean clone with complete history. Python 3.12, a C compiler, Swift 6 and clang-format 18 are required. The engine tests need IPv6 on the loopback interface. On macOS, and for UDP port 7, they use `sudo -n` where the user has no right to add a loopback address or to open the port. On Linux, upstream's tests also need root or sudo, iproute2 and nftables. `product` needs Xcode 27. Results and logs are in the artifacts folder of the repository, intermediate files in its .build folder; both are ignored by Git.
+Use a clean clone with complete history. Python 3.12, a C compiler, Swift 6 and clang-format 18 are required. The engine tests need IPv6 on the loopback interface. On macOS, and for UDP port 7, they use `sudo -n` where the user has no right to add a loopback address or to open the port. On Linux, upstream's tests also need root or sudo, iproute2 and nftables. `product` needs Xcode 27. Results and logs are in the artifacts folder of the repository, intermediate files in its .build folder; both are ignored by Git. After a run that failed or was stopped, and after a change of the engine commits, delete `.build/core` first; the next run fetches the engine again.
 
 ```bash
 bash Build/build.sh checks
