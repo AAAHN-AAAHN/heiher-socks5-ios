@@ -6,7 +6,7 @@
     {"file": "hev-server-startup-stop.patch", "repository": "."},
     {"file": "hev-server-signals.patch", "repository": "."}
   ],
-  "owns": ["Socks5.xcodeproj/", "Socks5/AppRoot.swift", "Socks5/Socks5App.swift", "Socks5/Settings/", "Tests/Settings/"],
+  "owns": ["Socks5.xcodeproj/project.pbxproj", "Socks5/AppRoot.swift", "Socks5/Socks5App.swift", "Socks5/Settings/", "Tests/Settings/"],
   "checks": [
     {"name": "tcp-smoke", "stage": "native", "command": ["python3", "Tests/tcp_smoke.py", "{core}/bin/hev-socks5-server"]},
     {"name": "server-control", "stage": "host", "command": ["python3", "Tests/ServerControl/run_checks.py"]},

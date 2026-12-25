@@ -100,6 +100,11 @@ final class SettingsPersistenceUITests: XCTestCase {
         app.launch()
         for (name, orientation) in orientations {
             XCUIDevice.shared.orientation = orientation
+            XCTAssertTrue(waitUntil { reason.exists }, "The first screen tells why nothing is restored")
+            capture("first-screen-unreadable-\(name)")
+        }
+        for (name, orientation) in orientations {
+            XCUIDevice.shared.orientation = orientation
             open("Server", in: app)
             XCTAssertTrue(waitUntil { reason.exists && workers.exists })
             XCTAssertFalse(workers.isEnabled || start.isEnabled || stop.isEnabled, "Defaults must not replace unread settings")
