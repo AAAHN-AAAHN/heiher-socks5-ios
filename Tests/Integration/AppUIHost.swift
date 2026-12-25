@@ -46,7 +46,6 @@ extension Font {
     enum Weight { case regular, bold }
     static var body: Font { .headline }
     static var callout: Font { .headline }
-    static var caption: Font { .footnote }
     func weight(_: Weight) -> Font { self }
 }
 extension Edge {
