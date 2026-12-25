@@ -81,7 +81,7 @@ associate (HevSocks5Session **session, int client, int *port)
 
     listener = bound (SOCK_STREAM, &addr);
     control = socket (AF_INET6, SOCK_STREAM, 0);
-    assert (!listen (listener, 1));
+    assert (!listen (listener, SOMAXCONN));
     assert (!connect (control, (struct sockaddr *)&addr, sizeof (addr)));
     fd = accept (listener, NULL, NULL);
     assert (fd >= 0 && !fcntl (fd, F_SETFL, O_NONBLOCK));
