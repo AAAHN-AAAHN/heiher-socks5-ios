@@ -21,10 +21,10 @@ One full-size image is the format Xcode expects for current systems and needs no
 | Environment | State |
 | --- | --- |
 | Minimum system | iOS 17.2 |
-| Target system | iPhone with iOS 27 through SideStore or LiveContainer |
+| Target system | iPhone or iPad with iOS 27, installed through SideStore or run as a guest in LiveContainer |
 | Build | Xcode 27.1 and its iOS SDK on GitHub Actions |
 | Executed | Source check on Linux and macOS, compiled package, home screen of an iPhone 16 Simulator with iOS 27.2 |
-| Not executed | A device, SideStore, LiveContainer, iPad |
+| Not executed | The home screen of an iPad, and the application on a device, in SideStore or in LiveContainer |
 
 `Tests/AppIcon/check_icon.py` decodes the complete image and rejects a wrong size or format, transparency, damaged data, extra catalog files and an image that only repeats the pixels of a smaller one. It cannot recognize a smoothed enlargement. `Tests/AppIcon/check_package.py` reads the archived application, requires the icon entries for iPhone and iPad, and compares the compiled images with the source artwork. `Tests/AppIcon/AppIconUITests.swift` finds the icon on the Simulator's home screen and keeps a screenshot.
 
@@ -36,3 +36,5 @@ LiveContainer may show the icon of a guest with its own frame, and iOS or an ins
 
 - [Shared baseline](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/main-baseline.md)
 - [Build and verification](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md)
+- [Documentation rules](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/documentation.md)
+- [Governing principles](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/top-level-principles.md)
