@@ -15,6 +15,10 @@ struct TrafficStatisticsTests {
         value = TrafficStatistics()
         value.sample(received: 100_000, sent: 200_000, at: 60)
         precondition(value.receiveRate == 0 && value.sent == 200_000)
+        value.sample(received: 99_999, sent: 200_001, at: 60.25)
+        precondition(value.receiveRate == 0 && value.sendRate == 0, "only In is smaller")
+        value.sample(received: 100_000, sent: 200_000, at: 60.5)
+        precondition(value.receiveRate == 0 && value.sendRate == 0, "only Out is smaller")
         value.sample(received: 1, sent: 2, at: 61)
         precondition(value.receiveRate == 0 && value.sendRate == 0)
         precondition(TrafficStatistics.capacity(999) == "1.00 KB")
@@ -55,6 +59,6 @@ struct TrafficStatisticsTests {
             precondition(value.sendRate == Double(outgoing) / interval)
         }
         print("PASS: 10000 generated samples, large UInt64 deltas, clock boundaries and total conversion")
-        print("PASS: direction deltas, elapsed time, idle, re-entry, counter decrease and SI units")
+        print("PASS: direction deltas, elapsed time, idle, counter decrease and SI units")
     }
 }

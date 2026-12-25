@@ -153,9 +153,19 @@ check (int function, int flags, const int results[4], int stop, int result,
 }
 
 static void
+count_own (int fd, const struct sockaddr *addr, socklen_t addr_len,
+           size_t bytes, int writing, void *data)
+{
+    assert (!addr && !addr_len);
+    *(size_t *)data += bytes;
+}
+
+static void
 run_cases (void *data)
 {
     const int again = -EAGAIN, failed = -EIO;
+    size_t own = 0;
+    char buf[10];
     int function;
 
     hev_task_io_set_observer (observer, &function);
@@ -199,16 +209,15 @@ run_cases (void *data)
             check (function, peek, (int[4]){ 7 }, 0, 1, 0, 0);
 #endif
     }
+    /* A caller that does not ask for the sender. */
+    hev_task_io_set_observer (count_own, &own);
+    script[position = 0] = 5;
+    assert (hev_task_io_socket_recvfrom (99, buf, 10, 0, NULL, NULL, yielder,
+                                         script) == 5 &&
+            own == 5);
     hev_task_io_set_observer (NULL, NULL);
     check (RECV, 0, (int[4]){ 6 }, 0, 6, 0, 0);
     tasks_done++;
-}
-
-static void
-count_own (int fd, const struct sockaddr *addr, socklen_t addr_len,
-           size_t bytes, int writing, void *data)
-{
-    *(size_t *)data += bytes;
 }
 
 /* Tasks take turns, each has its own observer. */

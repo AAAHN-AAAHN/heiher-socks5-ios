@@ -11,6 +11,7 @@
 #include "hev-main.h"
 
 void wait_for_workers (int count);
+extern int worker_ports[];
 
 static pthread_t server;
 
@@ -35,13 +36,23 @@ stop (void)
     assert (!pthread_join (server, NULL));
 }
 
+/* A reading fails only at the moment in which a counter changes. */
+static void
+try_again (void)
+{
+    static int tries;
+
+    assert (++tries < 50000);
+    usleep (100);
+}
+
 static void
 print_total (void)
 {
     uint64_t received, sent;
 
     while (hev_socks5_server_endpoint_try_stats (&received, &sent) < 0)
-        usleep (100);
+        try_again ();
     printf ("STATS %" PRIu64 " %" PRIu64 "\n", received, sent);
 }
 
@@ -52,7 +63,7 @@ print_rows (void)
     ptrdiff_t count;
 
     while ((count = hev_socks5_server_endpoint_try_rows (rows, 256)) < 0)
-        usleep (100);
+        try_again ();
     assert (count <= 256);
     printf ("CLIENTS %td\n", count);
     for (int i = 0; i < count; i++)
@@ -81,6 +92,10 @@ main (int argc, char **argv)
                     hev_socks5_server_endpoint_generation ());
         } else if (!strcmp (command, "clients\n")) {
             print_rows ();
+        } else if (!strcmp (command, "ports\n")) {
+            for (int i = 0; i < atoi (argv[2]); i++)
+                printf ("%d ", worker_ports[i]);
+            putchar ('\n');
         } else {
             print_total ();
         }

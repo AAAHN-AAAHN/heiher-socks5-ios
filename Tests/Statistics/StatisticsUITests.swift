@@ -30,6 +30,21 @@ final class StatisticsUITests: XCTestCase {
         }
     }
 
+    @MainActor func testSpeedsOfOneDirection() throws {
+        let app = launch()
+        startServer(in: app)
+        let (control, datagrams, service) = try associate(from: "::1")
+        defer { [control, datagrams, service].forEach { close($0) } }
+        // The service never answers.
+        let timer = stream(datagram(Array(repeating: 0, count: 1000), for: service), from: datagrams)
+        defer { timer.cancel() }
+        show("Statistics", in: app)
+        checkSpeeds("::1", moving: "out", still: "in", in: app)
+        checkSpeeds("127.0.0.1", moving: "in", still: "out", in: app)
+        capture("statistics-speeds")
+        stopServer(in: app)
+    }
+
     @MainActor func testEveryVisitKeepsTheLastValues() throws {
         let app = launch()
         startServer(in: app)
@@ -137,7 +152,7 @@ final class StatisticsUITests: XCTestCase {
 
     /// Selects a tab and waits for its screen, because a tap returns before the app has handled it.
     @MainActor private func show(_ name: String, in app: XCUIApplication) {
-        let tab = app.tabBars.buttons[name]
+        let tab = app.tab(name)
         let screen = name == "Server" ? app.buttons["Start"] : app.navigationBars[name]
         XCTAssertTrue(waitUntil { tab.exists })
         tab.tap(until: { tab.isSelected && screen.exists })
@@ -204,7 +219,7 @@ final class StatisticsUITests: XCTestCase {
             for _ in 0..<20 {
                 let shown = texts(in: app).sorted { $0.frame.minY < $1.frame.minY }
                 for text in shown where !found.contains(text.label) {
-                    let title = text.identifier.range(of: "^(total-title|client-[0-9]+)$", options: .regularExpression)
+                    let title = text.identifier.range(of: "^(total-title|address-[0-9]+)$", options: .regularExpression)
                     if title != nil { found.append(text.label) }
                 }
                 if shown.contains(where: { $0.identifier == "measurement-speed" }) { break }
@@ -259,6 +274,20 @@ final class StatisticsUITests: XCTestCase {
         }
     }
 
+    /// The speeds of one table while bytes move in one direction only.
+    @MainActor private func checkSpeeds(_ title: String, moving: String, still: String, in app: XCUIApplication) {
+        let header = text(title, in: app)
+        reveal([header], in: app)
+        let names = [moving, still, "sum"].map { header.identifier + "-speed-" + $0 }
+        reveal(names.map { app.staticTexts[$0] }, in: app)
+        var speeds: [String] = []
+        XCTAssertTrue(waitUntil {
+            let shown = texts(in: app)
+            speeds = names.compactMap { name in shown.first { $0.identifier == name }?.label }
+            return speeds.count == 3 && speeds[0] != "0.00 Kbps" && speeds[1] == "0.00 Kbps" && speeds[2] == speeds[0]
+        }, "\(title) shows \(speeds) for \(moving), \(still) and both")
+    }
+
     @MainActor private func checkNoTraffic(in app: XCUIApplication) {
         show("Statistics", in: app)
         checkTable("Total", in: app)
@@ -276,11 +305,10 @@ final class StatisticsUITests: XCTestCase {
 
     // MARK: Traffic
 
-    /// Sends datagrams of these sizes through the server to a service on 127.0.0.1, which returns them.
-    private func relay(from client: String, sizes: [Int] = [64, 2048, 48001]) throws {
+    /// Opens a UDP association of a client and a service on 127.0.0.1. The caller closes the sockets.
+    private func associate(from client: String) throws -> (control: Int32, datagrams: Int32, service: Int32) {
         let datagrams = open(SOCK_DGRAM, client), service = open(SOCK_DGRAM, "127.0.0.1")
         var control: Int32 = -1
-        defer { [control, datagrams, service].forEach { close($0) } }
         XCTAssertTrue(waitUntil {
             control = open(SOCK_STREAM, client)
             if withAddress(client, 1080, { connect(control, $0, $1) }) { return true }
@@ -301,10 +329,17 @@ final class StatisticsUITests: XCTestCase {
         let relayPort = try XCTUnwrap(bound.first) * 256 + XCTUnwrap(bound.last)
         XCTAssertTrue(withAddress(client, relayPort) { connect(datagrams, $0, $1) })
         count(client, received: 2 + (head.last == 1 ? 10 : 22), sent: 3 + request.count)
+        return (control, datagrams, service)
+    }
 
+    /// Sends datagrams of these sizes through the server to the service, which returns half of each, so that
+    /// In and Out of a table differ.
+    private func relay(from client: String, sizes: [Int] = [64, 2048, 48001]) throws {
+        let (control, datagrams, service) = try associate(from: client)
+        defer { [control, datagrams, service].forEach { close($0) } }
         for size in sizes {
-            let payload = (0..<size).map { UInt8($0 % 251) }
-            let packet = [0, 0, 0, 1, 127, 0, 0, 1] + port(service) + payload
+            let payload = (0..<size).map { UInt8($0 % 251) }, reply = payload.prefix(size / 2)
+            let packet = datagram(payload, for: service)
             transmit(packet, datagrams)
             var peer = sockaddr_storage()
             var length = socklen_t(MemoryLayout<sockaddr_storage>.size)
@@ -312,16 +347,29 @@ final class StatisticsUITests: XCTestCase {
             let returned = withUnsafeMutablePointer(to: &peer) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                     recvfrom(service, &data, data.count, 0, $0, &length) == size
-                        && sendto(service, data, size, 0, $0, length) == size
+                        && sendto(service, data, reply.count, 0, $0, length) == reply.count
                 }
             }
             XCTAssertTrue(returned && Array(data.prefix(size)) == payload, "\(size) bytes at the service")
             let answer = receive(65536, datagrams)
-            XCTAssertTrue(answer.count > 3 && answer.count == size + (answer[3] == 1 ? 10 : 22)
-                          && Array(answer.suffix(size)) == payload, "\(size) bytes at the client")
+            XCTAssertTrue(answer.count > 3 && answer.count == reply.count + (answer[3] == 1 ? 10 : 22)
+                          && answer.suffix(reply.count) == reply, "\(reply.count) bytes at the client")
             count(client, received: answer.count, sent: packet.count)
-            count("127.0.0.1", received: size, sent: size)
+            count("127.0.0.1", received: size, sent: reply.count)
         }
+    }
+
+    /// Sends a datagram twenty times a second until the timer is cancelled.
+    private func stream(_ packet: [UInt8], from datagrams: Int32) -> DispatchSourceTimer {
+        let timer = DispatchSource.makeTimerSource()
+        timer.setEventHandler { send(datagrams, packet, packet.count, 0) }
+        timer.schedule(deadline: .now(), repeating: 0.05)
+        timer.resume()
+        return timer
+    }
+
+    private func datagram(_ payload: [UInt8], for service: Int32) -> [UInt8] {
+        [0, 0, 0, 1, 127, 0, 0, 1] + port(service) + payload
     }
 
     private func count(_ peer: String, received: Int, sent: Int) {

@@ -1,6 +1,6 @@
 import Foundation
 
-@main struct ClientModelTests {
+@main struct EndpointModelTests {
     static func main() {
         var model = EndpointTrafficStatistics()
         model.sample(id: 0, address: "Unattributed", received: 0, sent: 0, at: 1)
@@ -15,7 +15,7 @@ import Foundation
         precondition(model.rows[0].traffic.receiveRate == 100 && model.rows[0].traffic.sendRate == 50)
         precondition(model.rows[1].traffic.receiveRate == 0)
         precondition(model.rows[0].traffic.sumRate == 150)
-        model.sample(id: 0, address: "Unattributed", received: 10, sent: 5, at: 3)
+        model.sample(id: 0, address: "Unattributed", received: 0, sent: 5, at: 3)
         precondition(model.rows.map(\.id) == [0, 2, 1])
         model.sample(id: 2, address: "127.0.0.1", received: 300, sent: 160, at: 4)
         precondition(model.rows[1].traffic.receiveRate == 0 && model.rows[1].traffic.received == 300)
@@ -75,12 +75,12 @@ import Foundation
         }
         let large = Double(UInt64.max) + Double(UInt64.max)
         precondition(large.isFinite && TrafficStatistics.capacity(large).hasSuffix(" PB"))
-        var clients = EndpointTrafficStatistics()
-        clients.sample(id: 2, address: "::1", received: 0, sent: 0, at: 0)
-        clients.sample(id: 1, address: "127.0.0.1", received: 0, sent: 0, at: 0)
-        clients.sample(id: 1, address: "127.0.0.1", received: 1, sent: 1, at: 2)
-        precondition(clients.rows.map(\.id) == [2, 1])
-        precondition(TrafficStatistics.speed(clients.rows[1].traffic.sumRate) == "0.01 Kbps")
+        var endpoints = EndpointTrafficStatistics()
+        endpoints.sample(id: 2, address: "::1", received: 0, sent: 0, at: 0)
+        endpoints.sample(id: 1, address: "127.0.0.1", received: 0, sent: 0, at: 0)
+        endpoints.sample(id: 1, address: "127.0.0.1", received: 1, sent: 1, at: 2)
+        precondition(endpoints.rows.map(\.id) == [2, 1])
+        precondition(TrafficStatistics.speed(endpoints.rows[1].traffic.sumRate) == "0.01 Kbps")
         print("PASS: 10001 independent decimal controls, half-up boundaries, two digits, raw-first Sum, unmodified counter/rate baselines, per-IP order")
     }
 

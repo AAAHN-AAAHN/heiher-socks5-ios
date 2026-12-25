@@ -14,7 +14,7 @@ LIBRARIES = ('bin/libhev-socks5-server.a', 'third-part/yaml/bin/libyaml.a',
              'third-part/hev-task-system/bin/libhev-task-system.a')
 TESTS = (
     (HERE / 'model.swift', 'TrafficStatistics.swift'),
-    (HERE / 'client_model.swift', 'TrafficStatistics.swift'),
+    (HERE / 'endpoint_model.swift', 'TrafficStatistics.swift'),
     (HERE / 'sampler.swift', 'TrafficStatistics.swift', 'TrafficStatisticsSampler.swift'),
     (HERE / 'writer.swift', 'TrafficStatistics.swift', 'TrafficStatisticsSampler.swift', 'SocketIOWriter.swift'),
 )

@@ -81,7 +81,7 @@ visit (uint64_t id, uint64_t order, const char *address, uint64_t in,
 static void
 check (Row *rows, size_t count)
 {
-    expect (wm_try_snapshot (visit, rows, NULL, NULL), count);
+    expect (hev_worker_meter_try_snapshot (visit, rows, NULL, NULL), count);
 }
 
 static int
@@ -146,7 +146,7 @@ test_connect (HevSocks5 *base)
                                                              "::1";
             int accepted;
 
-            wm_begin_session ();
+            hev_worker_meter_begin_session ();
             addr = listening;
             if (unspecified)
                 addr.sin6_addr = in6addr_any;
@@ -179,11 +179,11 @@ test_sockets (HevSocks5 *base)
     int pair[2];
     int udp[2];
 
-    wm_begin_session ();
+    hev_worker_meter_begin_session ();
     expect (socketpair (AF_UNIX, SOCK_STREAM, 0, pair), 0);
     base->fd = pair[0];
-    base->io_peers[0] =
-        wm_peer (base->io_worker, (struct sockaddr *)&client, sizeof (client));
+    base->io_peers[0] = hev_worker_meter_peer (
+        base->io_worker, (struct sockaddr *)&client, sizeof (client));
     transfer (pair[0], pair[1]);
 
     for (int i = 0; i < 2; i++)
@@ -239,7 +239,7 @@ test_drain (HevSocks5 *base)
     socklen_t len = sizeof (sender);
     int fd = open_socket (SOCK_DGRAM, "::", &relay);
 
-    wm_begin_session ();
+    hev_worker_meter_begin_session ();
     base->io_peers[1] = NULL;
     for (int i = 0; i < 2; i++) {
         int other = open_socket (SOCK_DGRAM, names[i], &sender);
@@ -251,7 +251,8 @@ test_drain (HevSocks5 *base)
     }
     expect (connect (fd, (struct sockaddr *)&sender, len), 0);
     /* The second one can still arrive, it comes from the connected address. */
-    for (int i = 0; i < 5000 && wm_try_snapshot (NULL, NULL, NULL, NULL) < 3;
+    for (int i = 0;
+         i < 5000 && hev_worker_meter_try_snapshot (NULL, NULL, NULL, NULL) < 3;
          i++) {
         hev_socks5_server_udp_drain (fd);
         usleep (1000);
@@ -283,7 +284,7 @@ sendmmsg (int fd, struct mmsghdr *msgv, unsigned int num, int flags)
 
 /* Linux accepts equal datagrams as one segmented send, which counts once. */
 static void
-test_segments (WmWorker *worker, const char *ip, const char *name)
+test_segments (HevWorkerMeter *worker, const char *ip, const char *name)
 {
     static const struct
     {
@@ -312,7 +313,7 @@ test_segments (WmWorker *worker, const char *ip, const char *name)
         HevSocks5UDPMsg msgv[65];
         size_t sent = 0;
 
-        wm_begin_session ();
+        hev_worker_meter_begin_session ();
         for (int k = 0; k < count; k++) {
             msgv[k].addr = &target;
             msgv[k].buf = data;
@@ -349,7 +350,7 @@ run (void *data)
     HEV_OBJECT (base)->klass = HEV_OBJECT_CLASS (&klass);
     base->fd = -1;
     base->timeout = -1;
-    base->io_worker = wm_worker_new ();
+    base->io_worker = hev_worker_meter_new ();
     assert (base->io_worker);
     hev_socks5_meter_run (base);
     test_connect (base);
@@ -359,7 +360,7 @@ run (void *data)
     test_segments (base->io_worker, "::1", "::1");
     test_segments (base->io_worker, "::ffff:127.0.0.1", "127.0.0.1");
 #endif
-    wm_worker_release (base->io_worker);
+    hev_worker_meter_release (base->io_worker);
     finished = 1;
 }
 

@@ -4,6 +4,7 @@
 The expected values come only from what the clients and services of this test send and receive.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import socket
 import struct
@@ -43,9 +44,9 @@ def answer(data):
 class Host:
     """The server and what its statistics must show."""
 
-    def __init__(self, binary, out, workers=4, auth=False, udp_listen=None):
+    def __init__(self, binary, out, workers=4, auth=False, udp_listen=None, port=None):
         out.mkdir(parents=True, exist_ok=True)
-        self.port = free_port()
+        self.port = free_port() if port is None else port
         config = out / 'config.yml'
         config.write_text(f"main:\n  workers: {workers}\n  listen-address: '::'\n  port: {self.port}\n"
                           "  udp-port: 0\n  bind-address-v4: ''\n  bind-address-v6: ''\n"
@@ -116,8 +117,10 @@ class Host:
         self.negotiate(client, source)
         return client
 
-    def connect(self, source, ip, port, command=1, domain=False):
-        client = self.control(source)
+    def connect(self, source, ip, port, command=1, domain=False, client=None):
+        """A given client is a stream that already leads to the worker which gets the request."""
+        client = client or self.open(source)
+        self.negotiate(client, source)
         request = bytes([5, command, 0]) + encode(ip, port, domain)
         client.sendall(request)
         relay = reply(client)
@@ -248,6 +251,40 @@ def idle_stream(host, source, ip):
                 host.check(f'TCP {source} to {ip} after {pause} s')
 
 
+def all_workers(host, source, ip):
+    """One stream passes all workers in turn, so that they transfer and count at the same time.
+
+    Each worker has its own port here, because some systems give all clients of a port to one worker.
+    """
+    host.port, *others = map(int, host.command('ports'))
+    client, links = None, []
+    with socket.create_server((ip, 0), family=family(ip)) as listener:
+        for target in [('127.0.0.1', port) for port in others] + [(ip, listener.getsockname()[1])]:
+            client, _ = host.connect(source, *target, client=client)
+            links.append(sum(host.rows[source]))  # What passed before there was this connection.
+        service, _ = listener.accept()
+        service.settimeout(LIMIT)
+
+    def send(connection, blocks):
+        for _ in range(blocks):
+            connection.sendall(bytes(1 << 20))
+        connection.shutdown(socket.SHUT_WR)
+
+    def receive(connection, blocks):
+        same(sum(iter(lambda: len(connection.recv(1 << 16)), 0)), blocks << 20, 'length of the stream')
+
+    with client, service, ThreadPoolExecutor() as pool:
+        for job in [pool.submit(send, client, 32), pool.submit(receive, service, 32),
+                    pool.submit(send, service, 24), pool.submit(receive, client, 24)]:
+            job.result()
+    host.add(source, 24 << 20, 32 << 20)
+    host.add(ip, 32 << 20, 24 << 20)
+    for before in links[:-1]:
+        carried = sum(host.rows[source]) - before  # Counted by both workers of the connection.
+        host.add('127.0.0.1', carried, carried)
+    host.check(f'stream through {len(links)} workers')
+
+
 def udp_datagrams(host, source, ip):
     with Echo(ip, udp=True) as service, datagram(source) as client:
         control, relay = host.connect(source, '::' if ':' in source else '0.0.0.0', 0, command=3)
@@ -338,7 +375,13 @@ def suite(binary, out, workers, auth):
         fixed_udp_peer(fixed)
     finally:
         fixed.close()
-    print(f'PASS network: workers {workers}, auth {auth}, {host.checks + fixed.checks} checks, total {host.total}')
+    chain = Host(binary, out / 'chain', workers, auth, port=0)
+    try:
+        all_workers(chain, '127.0.0.2', '127.0.0.3')
+    finally:
+        chain.close()
+    print(f'PASS network: workers {workers}, auth {auth}, {host.checks + fixed.checks + chain.checks} checks, '
+          f'total {host.total}')
 
 
 if __name__ == '__main__':

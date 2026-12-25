@@ -1,12 +1,12 @@
 diff --git a/src/hev-main.c b/src/hev-main.c
-index 14b82e5..d6ed70d 100644
+index 14b82e5..ed4601c 100644
 --- a/src/hev-main.c
 +++ b/src/hev-main.c
 @@ -20,6 +20,7 @@
  #include "hev-config.h"
  #include "hev-config-const.h"
  #include "hev-logger.h"
-+#include "worker_meter.h"
++#include "hev-worker-meter.h"
  #include "hev-socks5-proxy.h"
  
  #include "hev-main.h"
@@ -32,13 +32,13 @@ index 14b82e5..d6ed70d 100644
 +EXPORT_SYMBOL uint32_t
 +hev_socks5_server_endpoint_generation (void)
 +{
-+    return wm_generation ();
++    return hev_worker_meter_generation ();
 +}
 +
 +EXPORT_SYMBOL int
 +hev_socks5_server_endpoint_try_stats (uint64_t *received, uint64_t *sent)
 +{
-+    if (wm_try_snapshot (NULL, NULL, received, sent) == SIZE_MAX)
++    if (hev_worker_meter_try_snapshot (NULL, NULL, received, sent) == SIZE_MAX)
 +        return -1;
 +
 +    return 0;
@@ -68,10 +68,10 @@ index 14b82e5..d6ed70d 100644
 +                                     size_t capacity)
 +{
 +    EndpointRows copy = { rows, capacity };
-+    WmVisit visit = rows ? endpoint_row_copy : NULL;
++    HevWorkerMeterVisit visit = rows ? endpoint_row_copy : NULL;
 +    size_t count;
 +
-+    count = wm_try_snapshot (visit, &copy, NULL, NULL);
++    count = hev_worker_meter_try_snapshot (visit, &copy, NULL, NULL);
 +    if (count == SIZE_MAX)
 +        return -1;
 +
@@ -82,7 +82,7 @@ index 14b82e5..d6ed70d 100644
  main (int argc, char *argv[])
  {
 diff --git a/src/hev-main.h b/src/hev-main.h
-index b3f71b5..6c19d81 100644
+index b3f71b5..7fad7d1 100644
 --- a/src/hev-main.h
 +++ b/src/hev-main.h
 @@ -10,10 +10,36 @@
@@ -145,7 +145,7 @@ index b3f71b5..6c19d81 100644
 + * Get the sum over all addresses without waiting for the server.
 + *
 + * Returns: returns zero on successful, otherwise returns -1 if a counter was
-+ * just being updated, then nothing is stored.
++ * just being updated or a server run was just starting, then nothing is stored.
 + */
 +int hev_socks5_server_endpoint_try_stats (uint64_t *received, uint64_t *sent);
 +
@@ -158,8 +158,8 @@ index b3f71b5..6c19d81 100644
 + * appears meanwhile is left out, otherwise an earlier one could be missing.
 + *
 + * Returns: returns the number of existing rows, which can exceed @capacity,
-+ * otherwise returns -1 if a counter was just being updated, then the content of
-+ * @rows is invalid.
++ * otherwise returns -1 if a counter was just being updated or a server run was
++ * just starting, then the content of @rows is invalid.
 + */
 +ptrdiff_t hev_socks5_server_endpoint_try_rows (HevSocks5EndpointStats *rows,
 +                                               size_t capacity);
@@ -168,14 +168,14 @@ index b3f71b5..6c19d81 100644
  }
  #endif
 diff --git a/src/hev-socks5-proxy.c b/src/hev-socks5-proxy.c
-index f903f7f..8cc0868 100644
+index f903f7f..218c0a8 100644
 --- a/src/hev-socks5-proxy.c
 +++ b/src/hev-socks5-proxy.c
 @@ -26,6 +26,7 @@
  #include "hev-compat.h"
  #include "hev-config.h"
  #include "hev-logger.h"
-+#include "worker_meter.h"
++#include "hev-worker-meter.h"
  #include "hev-socks5-worker.h"
  #include "hev-socket-factory.h"
  #include "hev-socks5-user-mark.h"
@@ -183,19 +183,19 @@ index f903f7f..8cc0868 100644
      if (atomic_fetch_and (&tsync, ~SYNC_STOP) & SYNC_STOP)
          return;
  
-+    wm_begin_session ();
++    hev_worker_meter_begin_session ();
      atomic_fetch_or (&tsync, SYNC_CONT);
  
      task = hev_task_new (-1);
 diff --git a/src/hev-socks5-worker.c b/src/hev-socks5-worker.c
-index ba51ec9..f043b93 100644
+index ba51ec9..972126a 100644
 --- a/src/hev-socks5-worker.c
 +++ b/src/hev-socks5-worker.c
 @@ -23,6 +23,7 @@
  #include "hev-config.h"
  #include "hev-logger.h"
  #include "hev-compiler.h"
-+#include "worker_meter.h"
++#include "hev-worker-meter.h"
  #include "hev-socks5-session.h"
  
  #include "hev-socks5-worker.h"
@@ -203,7 +203,7 @@ index ba51ec9..f043b93 100644
      int run;
      atomic_int tsync;
  
-+    WmWorker *meter;
++    HevWorkerMeter *meter;
      HevTask *task_event;
      HevTask *task_worker;
      HevList session_set;
@@ -228,8 +228,8 @@ index ba51ec9..f043b93 100644
          }
  
 +        HEV_SOCKS5 (s)->io_worker = self->meter;
-+        HEV_SOCKS5 (s)->io_peers[0] =
-+            wm_peer (self->meter, (struct sockaddr *)&peer, peer_len);
++        HEV_SOCKS5 (s)->io_peers[0] = hev_worker_meter_peer (
++            self->meter, (struct sockaddr *)&peer, peer_len);
 +
          task = hev_task_new (stack_size);
          if (!task) {
@@ -238,7 +238,7 @@ index ba51ec9..f043b93 100644
          goto exit;
      }
  
-+    self->meter = wm_worker_new ();
++    self->meter = hev_worker_meter_new ();
 +    if (!self->meter) {
 +        LOG_E ("socks5 worker meter");
 +        goto exit;
@@ -252,7 +252,7 @@ index ba51ec9..f043b93 100644
          hev_task_unref (self->task_event);
  
 +    if (self->meter)
-+        wm_worker_release (self->meter);
++        hev_worker_meter_release (self->meter);
 +
      if (self->fd >= 0)
          hev_task_io_close (self->fd);
