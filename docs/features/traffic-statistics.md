@@ -44,7 +44,7 @@ Speeds are bits per second from Kbps to Pbps, volumes are bytes from KB to PB, b
 
 The screen reads the counters as soon as it comes to the front and then aims at each .0 and .5 second of the device clock. Speeds and volumes of all tables change together. A speed is the growth since the previous reading divided by the time that really passed, measured with a clock that never jumps. A reading that comes late does not cause additional ones.
 
-The screen is in front while its tab is selected and the scene is active. At all other times it reads, calculates and draws nothing, while the engine continues to count. On return it shows its last volumes until the first reading replaces them. The speeds are zero until the second reading, because the first one has no predecessor in this visit.
+The screen is in front while its tab is selected and the scene is active. At all other times it reads, calculates and draws nothing, while the engine continues to count. On return it shows its last values until the first reading replaces them. The speeds are then zero until the second reading, because the first one has no predecessor in this visit.
 
 An address that appears while the counters are being read gets its table at the next reading, because an earlier address could be missing in this one. A reading that meets a counter in the middle of an update is dropped as a whole. One without room for all rows, because more than a thousand addresses appeared meanwhile, renews Total and the tables that it has room for, but adds none. In the last two cases the other values stay, a line below the tables says that an update is awaited, and the next reading follows at the next half second.
 
