@@ -97,10 +97,10 @@ class Repository:
                        or data != self.files['main'].get(path)}
         return merged
 
-    def commit(self, name, files=None, owns=None, checks=(LOG,), parents=None, merge=None):
+    def commit(self, name, files=None, owns=None, takes=None, checks=(LOG,), parents=None, merge=None):
         parents = {parent: self.heads[parent] for parent in PARENTS[name]} if parents is None else parents
         features = {'name': 'fixture', 'patches': [], 'ui': [], 'checks': list(checks),
-                    'owns': sorted(self.changes[name]) if owns is None else owns}
+                    'owns': sorted(self.changes[name]) if owns is None else owns, 'takes': takes or {}}
         manifest = {'branch': name, 'parents': parents}
         return commit(self.root, (files or self.files[name]) | {'Build/features.json': json.dumps(features),
                       'docs/documentation.json': json.dumps(manifest)}, merge or list(parents.values()))
@@ -113,7 +113,8 @@ def inheritance(root):
         if name != 'upstream':
             git(root, 'reset', '-q', '--hard', fixture.heads[name])
             expect('inheritance of ' + name, root, '', 'inheritance')
-    files = fixture.files[background]
+    files, merged = fixture.files[background], fixture.files[release]
+    chosen = {'files': merged | {'Socks5/App.swift': 'background'}, 'owns': [], 'takes': {'Socks5/App.swift': background}}
     newer = fixture.commit('feature/udp-compat', fixture.files['feature/udp-compat'] | {'Patches/udp.patch': 'newer'})
     cases = [
         ('changed parent file', background, {'files': files | {'Patches/udp.patch': 'other'}}, 'Undeclared change of an inherited file: Patches/udp.patch'),
@@ -122,7 +123,15 @@ def inheritance(root):
         ('stale ownership', background, {'owns': ['Socks5/', 'Tests/']}, 'Unused ownership: Tests/'),
         ('lost parent check', background, {'checks': ()}, 'checks of feature/udp-compat are missing or reordered'),
         ('undeclared merge of two changes', release, {'owns': []}, 'Undeclared change of an inherited file: Socks5/App.swift'),
-        ('older version of a file', release, {'files': fixture.files[release] | {'Socks5/Server.swift': 'server'}}, 'Undeclared change of an inherited file: Socks5/Server.swift'),
+        ('version of one parent', release, chosen, ''),
+        ('older version of a chosen file', release, chosen | {'files': merged | {'Socks5/App.swift': 'app'}}, 'Socks5/App.swift is not the version of feature/background'),
+        ('version that both parents changed', release, chosen | {'files': merged | {'Socks5/App.swift': 'app'}, 'takes': {'Socks5/App.swift': 'feature/app-icon'}},
+         'feature/app-icon does not provide a version of Socks5/App.swift to choose'),
+        ('version that a later parent changed', release, {'files': merged | {'Socks5/Server.swift': 'server'}, 'takes': {'Socks5/Server.swift': 'feature/server-control'}},
+         'feature/server-control does not provide a version of Socks5/Server.swift to choose'),
+        ('choice without a conflict', release, chosen | {'takes': {'Socks5/Icon.png': 'feature/app-icon'}},
+         'feature/app-icon does not provide a version of Socks5/Icon.png to choose'),
+        ('older version of a file', release, {'files': merged | {'Socks5/Server.swift': 'server'}}, 'Undeclared change of an inherited file: Socks5/Server.swift'),
         ('other application commit', 'main', {'files': fixture.files['main'] | {'Build/upstream.json': json.dumps(
             {'upstream_app': fixture.heads['main'], 'sources': {}})}}, 'names another application commit'),
         ('unmerged parent', background, {'merge': [fixture.heads['main']]}, 'is not merged into HEAD'),

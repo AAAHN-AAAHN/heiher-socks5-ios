@@ -39,16 +39,24 @@ def inheritance():
     for name, parents in PARENTS.items():
         above[name] = set(parents).union(*(above[parent] for parent in parents))
 
+    def owners(name, path):
+        """The branches that provide a path to name, several if none of them has the changes of the others."""
+        found = {origin(parent, path) for parent in PARENTS[name]}
+        return found - set().union(*(above[owner] for owner in found))
+
     @cache
     def origin(name, path):
         """The branch that provides name's version of a path."""
-        found = {origin(parent, path) for parent in PARENTS[name]}
-        found -= set().union(*(above[owner] for owner in found))
+        found = owners(name, path)
         versions = {trees[owner].get(path) for owner in found}
         return min(found) if versions == {trees[name].get(path)} else name
 
     own = [path for path in sorted(set().union(*trees.values()))
            if not document(path) and path not in (MANIFEST, FEATURES) and origin(branch, path) == branch]
+    for path, parent in CONFIG.get('takes', {}).items():
+        require(path in own and parent in owners(branch, path), f'{parent} does not provide a version of {path} to choose')
+        require(trees[branch].get(path) == trees[parent].get(path), f'{path} is not the version of {parent}')
+        own.remove(path)
     for path in own:
         require(path.startswith(tuple(CONFIG['owns'])), 'Undeclared change of an inherited file: ' + path)
     for prefix in CONFIG['owns']:

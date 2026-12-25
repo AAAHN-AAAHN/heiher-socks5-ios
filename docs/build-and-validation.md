@@ -27,12 +27,13 @@ The workflow `.github/workflows/verify-build.yml` runs `checks` on Ubuntu and ma
 | `name` | Name of the composition and of its result folder |
 | `patches` | Native patches in application order, each with its engine repository and the upstream tests it `replaces` |
 | `owns` | Path prefixes that the branch adds to or changes from its parents |
+| `takes` | Files that several parents changed and the branch takes unchanged from the one named; absent if there are none |
 | `checks` | Test commands with a name and a stage |
 | `ui` | UI test files with an optional host fixture, final check, device and bundle identifier |
 
 Checks belong to one of five stages: `source` (patched engine source), `native` (built engine, once with buffered and on Linux also with splice transfers), `host` (host compilers and the buffered engine), `apple` (macOS with the patched framework) and `package` (the archived application). A command receives the paths it needs through the placeholders `{core}`, `{mode}`, `{out}` and `{app}`. The final check of a UI test receives `{out}` and `{container}`, the data folder of the application.
 
-`Build/check.py` verifies the source. Its inheritance check reads the real parent commits and determines for every file which branch provides it. A file that differs from its owner's version must be covered by `owns`, two parents that changed the same file require a declared merge, and the patches, checks and UI tests of a parent must all be present in their order. No branch-specific hash or source text is stored in a tool.
+`Build/check.py` verifies the source. Its inheritance check reads the real parent commits and determines for every file which branch provides it. A file that differs from its owner's version must be covered by `owns`. For a file that several parents changed, the branch declares a version of its own in `owns` or the unchanged version of one parent in `takes`. The patches, checks and UI tests of a parent must all be present in their order. No branch-specific hash or source text is stored in a tool.
 
 `Tests/upstream_tests.py` runs the functional tests that the engine's authors ship with the pinned source on the patched engine. A patch that changes upstream behavior on purpose names the affected tests, and exactly those must fail. Any other difference from the original is therefore reported. A few of these tests can fail by chance on every engine, for example because they send a signal just before the server can handle it. If up to three other tests fail, each of them is repeated alone and has to pass three times in a row.
 
