@@ -57,6 +57,15 @@ def commit(root, files, parents=()):
     return sha
 
 
+def stand_ins(folder, answers):
+    """The environment in which shell scripts answer for the tools that are missing here or take long."""
+    folder.mkdir()
+    for name, answer in answers.items():
+        (folder / name).write_text(f'#!/bin/sh\n{answer}\n')
+        (folder / name).chmod(0o755)
+    return os.environ | {'PATH': f'{folder}:{os.environ["PATH"]}'}
+
+
 def expect(name, root, reason, *arguments, **environment):
     """The checker succeeds, or fails with exactly this kind of reason."""
     result = subprocess.run([sys.executable, str(root / 'Build/check.py'), *map(str, arguments)],
@@ -157,10 +166,12 @@ def composition(root):
     library, project, text = 'HevSocks5Server.xcframework/library.a', 'Socks5.xcodeproj/project.pbxproj', 'import SwiftUI\n'
     record = {'sources': {'.': 40 * '1'}, 'files': {'library.a': hashlib.sha256(b'library').hexdigest()}}
     features = {'name': 'fixture', 'patches': [{'repository': '.', 'file': 'a.patch'}], 'checks': [LOG], 'ui': []}
-    objects = 24 * 'A' + ' /* MainApp.swift in Sources */ = {isa = PBXBuildFile; };\n'
+    entry = 24 * 'A' + ' /* MainApp.swift in Sources */'
+    objects = entry + ' = {isa = PBXBuildFile; };\n'
     good = {path: (ROOT / path).read_text() for path in ('Build/check.py', 'Build/repository.py')}
     good |= {'Build/upstream.json': json.dumps(record), 'Build/baseline-framework.json': json.dumps(record), library: 'library',
-             'Build/features.json': json.dumps(features), 'Patches/a.patch': 'patch', project: objects, 'Socks5/MainApp.swift': text}
+             'Build/features.json': json.dumps(features), 'Patches/a.patch': 'patch', 'Socks5/MainApp.swift': text,
+             project: objects + f'files = ({entry});\n'}
     for name, change, reason, command in [
             ('composition', {}, '', 'composition'),
             ('framework of other sources', {'Build/upstream.json': '{"sources": {}}'}, 'has other engine sources', 'composition'),
@@ -171,6 +182,7 @@ def composition(root):
             ('repeated name', {'Build/features.json': json.dumps(features | {'checks': [LOG, LOG]})}, 'Duplicate name in checks', 'composition'),
             ('repeated object', {project: 2 * objects}, 'Duplicate Xcode object', 'composition'),
             ('file outside the project', {'Socks5/App.swift': text}, 'Not compiled: App.swift', 'composition'),
+            ('file outside the sources', {project: objects}, 'Not compiled: MainApp.swift', 'composition'),
             ('Swift format', {'Socks5/MainApp.swift': text + '\t\n'}, 'Swift source format: MainApp.swift', 'composition'),
             ('composition name', {'Build/features.json': json.dumps(features | {'name': '../name'})}, 'Invalid composition name', 'name')]:
         shutil.rmtree(root)
@@ -380,14 +392,12 @@ def build(root):
 
 def steps(root):
     """A complete run takes every step in its order. Stand-ins answer for the checker, make and the Apple and archive tools."""
-    tools = root.parent / 'tools'
-    tools.mkdir()
-    for name, answer in (('make', 'echo "make $*"'), ('shasum', ''), ('zip', ': > "$2"'), ('unzip', 'mkdir "$4"'),
-                         ('ditto', 'case $1 in -c) : > "$5" ;; *) cp -R "$1" "$2" ;; esac'),
-                         ('xcodebuild', 'while [ "$1" != -archivePath ]; do shift; done\n'
-                                        'mkdir -p "$2/Products/Applications/Socks5.app"')):
-        (tools / name).write_text(f'#!/bin/sh\n{answer}\n')
-        (tools / name).chmod(0o755)
+    environment = stand_ins(root.parent / 'tools', {
+        'make': 'echo "make $*"', 'shasum': '', 'zip': ': > "$2"',
+        'unzip': 'mkdir -p "$4/HevSocks5Server.xcframework/committed"',
+        'ditto': 'case $1 in -c) : > "$5" ;; *) cp -R "$1" "$2" ;; esac',
+        'xcodebuild': 'echo "$*"\n[ "$(ls "${3%/*}/HevSocks5Server.xcframework")" = patched ] || exit\n'
+                      'while [ "$1" != -archivePath ]; do shift; done\nmkdir -p "$2/Products/Applications/Socks5.app"'})
     scripts = ('Build/check_documentation.py', 'Tests/documentation_contract.py', 'Tests/build_contract.py',
                'Tests/tcp_smoke_contract.py', 'Tests/upstream_tests.py')
     checker = ("import os, sys\nprint('fixture' if sys.argv[1] == 'name' else ' '.join(['check', *sys.argv[1:]]))\n"
@@ -396,7 +406,7 @@ def steps(root):
                   **dict.fromkeys(scripts, '')})
     core, logs = root / '.build/core', root / 'artifacts/fixture'
     (core / '.git').mkdir(parents=True)
-    (core / 'build-apple.sh').write_text('#!/bin/sh\nmkdir HevSocks5Server.xcframework\n')
+    (core / 'build-apple.sh').write_text('#!/bin/sh\nmkdir -p HevSocks5Server.xcframework/patched\n')
     (core / 'build-apple.sh').chmod(0o755)
     modes = [['engine-' + mode, *['upstream-tests-' + mode] * (sys.platform == 'linux'), 'check run native ' + mode]
              for mode in ('splice', 'buffered') if mode == 'buffered' or sys.platform == 'linux']
@@ -408,7 +418,6 @@ def steps(root):
               'ipa': ['pack']}
     logs.mkdir(parents=True)
     (logs / 'Socks5-old-unsigned.ipa').write_text('earlier result')
-    environment = os.environ | {'PATH': f'{tools}:{os.environ["PATH"]}'}
     result = subprocess.run(['bash', 'Build/build.sh', *wanted], cwd=root, capture_output=True, text=True, env=environment)
     found = [re.sub(r'^\d\d:\d\d:\d\d ', '', line) for line in result.stdout.splitlines()]
     assert found[:-1] == ['source-before', *sum(wanted.values(), []), 'source-after'] and found[-1].startswith('PASS: fixture '), result
@@ -416,6 +425,7 @@ def steps(root):
                           ('product-source', 'source'), ('package', 'package'), ('pack', 'ipa'), ('source-after', 'source')):
         assert f'check {command}' in (logs / (name + '.log')).read_text(), name
     assert (logs / 'framework.log').read_text() == 'make clean\n', 'The framework contains objects of an earlier build'
+    assert 'SWIFT_TREAT_WARNINGS_AS_ERRORS=YES' in (logs / 'archive.log').read_text()
     assert [path.name for path in logs.glob('*.ipa')] == ['Socks5-fixture-unsigned.ipa']
     print('PASS every step of a complete build')
     for stage, reason in (('product', 'check run package'), ('ipa', 'The product stage has not passed for')):
@@ -450,18 +460,12 @@ def simulator(folder):
         summary = json.dumps({'passedTests': passed, 'failedTests': failed, 'skippedTests': skipped})
         ui_tests.output = lambda *command, **options: summary
         assert ui_tests.results(folder, 2) == ((passed, failed, skipped) == (2, 0, 0)), summary
-    (folder / 'UITests.swift').write_text('func testScreen() {}\n')
-    ui_tests.CONFIG = {'name': 'fixture', 'ui': [{'name': 'empty', 'tests': 'Build/ui_tests.py'},
-                                                 {'name': 'screen', 'tests': folder / 'UITests.swift'}]}
-    ui_tests.PRODUCT = folder       # Without the commit that a passed product stage writes.
     ready = 'import sys; print(\'{"env": {}}\', flush=True); '
     signal.signal(signal.SIGALRM, lambda *_: sys.exit('stopped'))
     for name, function, arguments, reason in [
             ('failed command', ui_tests.run, (folder / 'a.log', 9, 'false'), 'FAIL: a: 1'),
             ('command without an end', ui_tests.run, (folder / 'b.log', 1, *ENDLESS), 'no result after 1 s'),
             ('stopped command', lambda *command: signal.alarm(1) or ui_tests.run(*command), (folder / 'c.log', 9, *ENDLESS), 'stopped'),
-            ('test file without a test', ui_tests.main, ('empty',), 'no test method in Build/ui_tests.py'),
-            ('product of another commit', ui_tests.main, ('screen',), 'the product stage has not passed for'),
             ('fixture that does not start', ui_tests.fixture, ([sys.executable, '-c', ''], folder), 'the fixture is not ready'),
             ('fixture that ends', ui_tests.fixture, ([sys.executable, '-c', ready + 'sys.exit(3)'], folder), 'fixture ended with 3')]:
         try:
@@ -476,10 +480,58 @@ def simulator(folder):
     require_end((folder / 'c.log').read_text())
 
 
+def screens(root):
+    """A complete run on the declared device, with stand-ins for Apple's tools. It never leaves a device behind."""
+    runtime = {'name': 'iOS 27.2', 'identifier': 'iOS', 'buildversion': '1', 'isAvailable': True,
+               'supportedDeviceTypes': [{'name': name, 'identifier': name} for name in ('iPhone 16', 'iPad (A16)')]}
+    log = root.parent / 'simctl.log'
+    environment = stand_ins(root.parent / 'apple', {
+        'plutil': 'cat "$5"',
+        'xcodebuild': 'while [ $# -gt 1 ]; do [ "$1" != -resultBundlePath ] || mkdir "$2"; shift; done',
+        'xcrun': f'echo "$*" >> "{log}"\ncase $2 in\n'
+                 f"list) echo '{json.dumps({'runtimes': [runtime]})}' ;;\n"
+                 'create) echo device ;;\nbootstatus) sleep "$DELAY" ;;\n'
+                 'get) echo "{\\"passedTests\\": $PASSED, \\"failedTests\\": 0, \\"skippedTests\\": 0}" ;;\n'
+                 'export) mkdir "$7" && echo "[]" > "$7/manifest.json" ;;\nesac'})
+    objects = {'project': {'targets': ['app'], 'mainGroup': 'group', 'productRefGroup': 'group'}, 'group': {'children': []},
+               'app': {'buildConfigurationList': 'list'}, 'list': {'buildConfigurations': ['debug']}, 'debug': {'buildSettings': {}}}
+    entries = [{'name': 'screen', 'tests': 'UITests.swift', 'device': 'iPad (A16)'}, {'name': 'empty', 'tests': '.gitignore'}]
+    head = commit(root, {'Build/ui_tests.py': (ROOT / 'Build/ui_tests.py').read_text(),
+                         'Build/repository.py': (ROOT / 'Build/repository.py').read_text(), 'Build/UITestSupport.swift': '',
+                         'Build/features.json': json.dumps({'name': 'fixture', 'ui': entries}), 'HevSocks5Server.xcframework/library': '',
+                         'Socks5.xcodeproj/project.pbxproj': json.dumps({'rootObject': 'project', 'objects': objects}),
+                         'UITests.swift': 'func testScreen() {}\n', '.gitignore': '.build/\nartifacts/\n'})
+    product = root / '.build/fixture'
+    (product / 'HevSocks5Server.xcframework').mkdir(parents=True)
+    device = ['simctl list runtimes --json', 'simctl create Socks5 UI tests iPad (A16) iOS', 'simctl boot device']
+    for name, test, built, passed, delay, reason in [
+            ('test file without a test', 'empty', head, 0, 0, 'FAIL: no test method in .gitignore'),
+            ('product of another commit', 'screen', 'another commit', 1, 0, 'FAIL: the product stage has not passed for ' + head),
+            ('complete UI run', 'screen', head, 1, 0, ''),
+            ('UI run without a test', 'screen', head, 0, 0, 'FAIL: screen: expected 1 passed tests'),
+            ('stopped UI run', 'screen', head, 1, 99, 'FAIL: stopped')]:
+        (product / 'commit').write_text(built + '\n')
+        log.write_text('')
+        process = subprocess.Popen([sys.executable, 'Build/ui_tests.py', test], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, env=environment | {'PASSED': str(passed), 'DELAY': str(delay)})
+        while delay and process.poll() is None and 'bootstatus' not in log.read_text():
+            time.sleep(0.05)
+        if delay:
+            process.terminate()
+        result, calls = process.communicate(timeout=30), log.read_text().splitlines()
+        assert result[1].strip() == reason and process.returncode == bool(reason), (name, result)
+        assert reason or result[0].endswith('PASS: screen: 1 tests\n'), (name, result)
+        if reason.startswith(('FAIL: no', 'FAIL: the')):
+            assert not calls, calls
+        else:
+            assert calls[:3] == device and calls[-2:] == ['simctl shutdown device', 'simctl delete device'], calls
+        print('PASS', name)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='build-contract-') as directory:
         folder = Path(directory).resolve()
-        for name in ('branches', 'composition', 'engine', 'build', 'packages', 'archive', 'suite', 'steps', 'ui'):
+        for name in ('branches', 'composition', 'engine', 'build', 'packages', 'archive', 'suite', 'steps', 'ui', 'screens'):
             (folder / name).mkdir()
         inheritance(folder / 'branches')
         composition(folder / 'composition')
@@ -489,9 +541,12 @@ def main():
         stages(folder / 'build')
         if sys.platform == 'linux':     # Upstream's tests, and so the tool that runs them, support only Linux.
             upstream(folder / 'build', folder / 'suite')
+        else:
+            print('NOT RUN: the tool for the tests of upstream needs Linux')
         build(folder / 'build')
         steps(folder / 'steps')
         simulator(folder / 'ui')
+        screens(folder / 'screens' / 'repository')
 
 
 if __name__ == '__main__':
