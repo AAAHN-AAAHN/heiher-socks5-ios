@@ -113,6 +113,15 @@ extension XCUIElement {
         XCTFail("No effect of \(self)", file: file, line: line)
     }
 
+    /// Whether this element or one inside it has the keyboard focus. Without it typing ends the test, but
+    /// XCTest has no public name for it.
+    @MainActor var acceptsTyping: Bool {
+        func focused(_ element: XCUIElementSnapshot) -> Bool {
+            (element as? NSObject)?.value(forKey: "hasKeyboardFocus") as? Bool == true || element.children.contains { focused($0) }
+        }
+        return (try? snapshot()).map { focused($0) } ?? false
+    }
+
     /// Replaces the text of a visible field and requires the new text in it.
     ///
     /// A tap puts the caret at the nearest end of a word, so it goes to the end of the text. A busy
@@ -121,7 +130,8 @@ extension XCUIElement {
         let end = Date().addingTimeInterval(60)
         repeat {
             coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.8)).tap()
-            // Without the focus, typing ends the test.
+            // The Simulator can lose the tap too.
+            guard waitUntil(10, { acceptsTyping }) else { continue }
             _ = XCUIApplication().keyboards.firstMatch.waitForExistence(timeout: 10)
             let old = value as? String ?? ""
             if !old.isEmpty { typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count)) }
