@@ -98,7 +98,8 @@ jobs:
 
   ipa:
     needs: [checks, product, ui]
-    if: inputs.ipa && !failure() && !cancelled()
+    # A job that got no machine is cancelled, and that alone would not stop this one.
+    if: inputs.ipa && !failure() && !cancelled() && !contains(needs.*.result, 'cancelled')
     runs-on: xcode-27
     timeout-minutes: 15
     steps:
