@@ -116,24 +116,23 @@ final class StatisticsUITests: XCTestCase {
 
     @MainActor private func startServer(in app: XCUIApplication) {
         show("Server", in: app)
-        press(app.buttons["Start"], in: app)
-        XCTAssertTrue(waitUntil { app.buttons["Stop"].isEnabled && !app.buttons["Start"].isEnabled })
+        press("Start", in: app) { app.buttons["Stop"].isEnabled && !app.buttons["Start"].isEnabled }
         expected = [:]
     }
 
     @MainActor private func stopServer(in app: XCUIApplication) {
         show("Server", in: app)
-        press(app.buttons["Stop"], in: app)
-        XCTAssertTrue(waitUntil { app.buttons["Start"].isEnabled && !app.buttons["Stop"].isEnabled })
+        press("Stop", in: app) { app.buttons["Start"].isEnabled && !app.buttons["Stop"].isEnabled }
     }
 
-    @MainActor private func press(_ button: XCUIElement, in app: XCUIApplication) {
+    @MainActor private func press(_ name: String, in app: XCUIApplication, until done: () -> Bool) {
+        let button = app.buttons[name]
         XCTAssertTrue(waitUntil {
             if button.isHittable { return button.isEnabled }
             scroll(in: app) { app.scrollViews.firstMatch.swipeUp() }
             return false
         })
-        button.tap()
+        button.tap(until: done)
     }
 
     /// Selects a tab and waits for its screen, because a tap returns before the app has handled it.
@@ -141,8 +140,7 @@ final class StatisticsUITests: XCTestCase {
         let tab = app.tabBars.buttons[name]
         let screen = name == "Server" ? app.buttons["Start"] : app.navigationBars[name]
         XCTAssertTrue(waitUntil { tab.exists })
-        tab.tap()
-        XCTAssertTrue(waitUntil { screen.exists })
+        tab.tap(until: { tab.isSelected && screen.exists })
     }
 
     // MARK: The Statistics screen
