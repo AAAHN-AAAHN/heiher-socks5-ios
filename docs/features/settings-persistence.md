@@ -41,7 +41,7 @@ A change takes effect at once and is saved in the background. A failed save does
 
 Export writes the current values through the system dialog to a JSON file, `Socks5-settings` by default. It contains the password in plain text, which the Settings tab states.
 
-Import reads the whole file and checks it before anything changes: every key, every type, the version, and a server configuration that passes the checks of a start. Then it saves and applies the complete document, and starts, replaces or stops the server as the document says. A refused file changes nothing, and an alert gives the reason. Unfinished server options can be saved and exported, but not imported.
+Import reads the whole file and checks it before anything changes: every key, every type, the version, and a server configuration that passes the checks of a start. Then it saves and applies the complete document, and starts, replaces or stops the server as the document says. If iOS has discarded the window meanwhile, the document is applied when the next one opens. A refused file changes nothing, and an alert gives the reason. Unfinished server options can be saved and exported, but not imported.
 
 An import can take a while, for example if the file has to be downloaded. The Settings tab shows it. Opening another tab meanwhile does not disturb it, and the opened tab stays. Any other change is newer than the import and wins: the import is cancelled and has to be repeated. Of several imports the last one counts.
 

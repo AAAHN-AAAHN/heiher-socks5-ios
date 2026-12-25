@@ -26,7 +26,7 @@ The engine supports IPv4 and IPv6, the SOCKS5 `CONNECT` and `UDP ASSOCIATE` comm
 
 `Build/upstream.json` pins the original application commit and the engine commit with its three submodules. `HevSocks5Server.xcframework` is built from these engine sources without patches; `Build/baseline-framework.json` records the commit that built it, the Xcode and SDK versions and the hash of every file.
 
-A change belongs to the branch that owns the behavior and reaches other branches only by merging. Each branch records its parents in `docs/documentation.json` and declares in `Build/features.json` its native patches in order, the files it adds or changes, its checks and its UI tests. The tools in `Build` read this data. They are owned by main and identical in every branch.
+A change belongs to the branch that owns the behavior and reaches other branches only by merging. The one exception is a native patch that two branches need although neither inherits from the other: both hold the same file. Each branch records its parents in `docs/documentation.json` and declares in `Build/features.json` its native patches in order, the files it adds or changes, its checks and its UI tests. The tools in `Build` read this data. They are owned by main and identical in every branch.
 
 Children contain the documents of their parents unchanged. The README of a parent is kept under docs/branches, and the original application README under `docs/upstream`.
 
@@ -53,7 +53,7 @@ The checks compare every inherited file with its owner, the engine with its pinn
 Limits of the original that main keeps:
 
 - The screen places the credentials in a quoted configuration text without escaping. A username or password with an apostrophe does not work here or in a feature without server control.
-- Stop has an effect only after the engine has started. A Stop during startup can be lost. With more than one worker, which is the default, the engine then accepts connections without answering them. Another Stop usually ends it, but every later start has the same fault until the application is restarted.
+- The engine does not handle a Stop correctly that arrives before it has started. With more than one worker, which is the default, the engine then accepts connections without answering them. Another Stop usually ends it, but every later start has the same fault until the application is restarted.
 - The engine fills its class tables without a lock when the first connection arrives. If two workers receive the first two connections at the same moment, the whole process can end. Server control fills the tables before the workers start.
 - Every worker listens on a socket of its own and leaves it to the system to share out the connections. Linux does so. The published source of the Darwin kernel always selects the same socket, so on iOS one worker serves all clients, and more workers do not make the server faster. This follows from the source; it has not been measured on a device.
 - On iOS an address in the settings that cannot be resolved causes a memory fault, because the engine does not recognize the positive error numbers of Darwin. A wrong listen address ends the application at the start. A wrong bind or UDP listen address ends it when a client first needs the address, or leaves a worker that answers nobody, keeps a processor core busy and does not stop. UDP compatibility and server control correct this.

@@ -33,7 +33,7 @@ One file holds the choices of all tabs. A launch applies it once: the server sta
 
 An import replaces the server, the Background choices and the tab together. Echo sends nothing to its old destinations any more once the new ones are shown.
 
-While the file is being read or cannot be read, the server options, Start, Stop, the Echo inputs and Export are locked and the reason is shown, because one edit could save defaults over the real values. The switches of audio and location work at once and are merged into the file as soon as it can be read.
+While the file is being read or cannot be read, the server options, Start, Stop, the Echo inputs and Export are locked, because one edit could save defaults over the real values. Their tabs show the reason, and so does the Statistics tab, which the application opens if it cannot read the file. The switches of audio and location work at once and are merged into the file as soon as it can be read.
 
 If a choice cannot be saved, it applies nevertheless, and the reason appears on the Server, Background and Settings tabs until a later save contains it.
 
