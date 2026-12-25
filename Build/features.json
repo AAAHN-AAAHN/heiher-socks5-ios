@@ -22,11 +22,13 @@
   "owns": [
     "Socks5.xcodeproj/",
     "Socks5/AppRoot.swift",
-    "Socks5/ContentView.swift",
-    "Socks5/Info.plist",
     "Socks5/Socks5App.swift",
     "Tests/Integration/"
   ],
+  "takes": {
+    "Socks5/ContentView.swift": "feature/server-control",
+    "Socks5/Info.plist": "feature/background"
+  },
   "checks": [
     {"name": "tcp-smoke", "stage": "native", "command": ["python3", "Tests/tcp_smoke.py", "{core}/bin/hev-socks5-server"]},
     {"name": "udp", "stage": "native", "command": ["python3", "Tests/udp_checks.py", "--core", "{core}", "--mode", "{mode}", "--out", "{out}"]},

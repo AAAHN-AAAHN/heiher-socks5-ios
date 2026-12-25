@@ -53,7 +53,7 @@ Statistics starts from zero with each run of the server. `Sent` on the Backgroun
 | `Build/features.json` | All patches in one order, and every test |
 | `Tests/Integration` | Tests of the combination |
 
-Every other file is an identical copy from the branch that owns it. `Build/check.py inheritance` verifies that. Two features bring a server screen and an `Info.plist` of their own: `ContentView.swift` is the one of server control, and `Info.plist` the one of Background, which contains both entries of server control.
+Every other file is an identical copy from the branch that owns it. `Build/check.py inheritance` verifies that. Two features bring a server screen and an `Info.plist` of their own. `takes` in `Build/features.json` names the one used: `ContentView.swift` of server control, and `Info.plist` of Background, which contains both entries of server control.
 
 The store of settings persistence is the only owner of saved values. Background opens neither its preferences nor its Echo file here; it receives loaded and imported values, and its choices go to the store. A choice of audio or location reaches its service first and the store afterwards, so that saving neither delays nor prevents it.
 
