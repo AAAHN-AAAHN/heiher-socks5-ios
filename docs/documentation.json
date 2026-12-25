@@ -1,14 +1,14 @@
 {
   "branch": "release/integrated",
   "parents": {
-    "feature/udp-compat": "99ee0512fbdecb6f52b10c8f92024bcbe307bd87",
-    "feature/traffic-statistics": "418bd0d5fbf3d5718a649495cffa2bdd14f8b5ad",
-    "feature/background": "211a04ba059e620f5beeea631f3373fb4dfafa72",
-    "feature/server-control": "7371e5f56b58143e53b4573abeb5a9a2d21a9050",
-    "feature/settings-persistence": "e5a50031a57230f0c7fc5140e96e45fdd8e795b4",
-    "feature/app-icon": "b7d41c5716f4966cb7fa0acbba56bc3f4ebaa7e4"
+    "feature/udp-compat": "c7151b952642c463ef1b7ada94943ba4606996f3",
+    "feature/traffic-statistics": "aee8e449ca595699e103f319a59500dfb2a42752",
+    "feature/background": "fed764ee326d13ca3121d2cc221b6f5582605342",
+    "feature/server-control": "91e10468b711c6aafe07da389a2842bc9e8e105b",
+    "feature/settings-persistence": "c01d60533b27eca7f71d6f584a92fd5685876a5a",
+    "feature/app-icon": "f701917d56c7f3b9a241e65637a0ccf5b48cc1c5"
   },
-  "frozen_source": "19a277604e6531f79ba6557a4cd8179d4e128490",
+  "frozen_source": "fe02ca41561bd1530b5db5603a3fc0362332d438",
   "owned_documents": [
     "README.md",
     "docs/features/integrated.md"
