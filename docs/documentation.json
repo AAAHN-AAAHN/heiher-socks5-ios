@@ -1,9 +1,9 @@
 {
   "branch": "feature/traffic-statistics",
   "parents": {
-    "feature/udp-compat": "99ee0512fbdecb6f52b10c8f92024bcbe307bd87"
+    "feature/udp-compat": "c7151b952642c463ef1b7ada94943ba4606996f3"
   },
-  "frozen_source": "de94aee15718b89c0b92cc4ddbe61be13318d3ca",
+  "frozen_source": "9a7023fb15b3e0b9164baf3ef814441d84bcb7c8",
   "owned_documents": [
     "README.md",
     "docs/features/traffic-statistics.md"
