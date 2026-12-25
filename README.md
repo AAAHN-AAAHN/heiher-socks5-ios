@@ -18,16 +18,20 @@ Only the user ends On; no error or interruption changes the choice. The applicat
 
 | What happens | What the application does |
 | --- | --- |
-| Interruption, media services lost or reset, decoder error | Starts again at once, then every 0.5 seconds without a limit. Such a signal during a start gives up that start and begins a new one at once. |
+| Interruption | Starts the same player again at once. |
+| Decoder error | Starts a new player at once. |
+| Media services lost or reset | Sets up the session again and starts a new player at once. |
 | Interruption ended, resuming recommended, application opened, files readable again | Tries at once if audio does not play. Otherwise checks playback at once. |
 | Change of route, mute state, rendering or application state, advice not to resume | Checks playback at once. A pending retry keeps its time. |
 | Player stopped without a signal, session settings changed | The next check finds it. A stopped player is started again; changed settings get a new player. |
-| WAV file missing or damaged | Shows it and reads the file again only after On, a signal of the second row or reset media services. |
+| WAV file missing or damaged | Shows it and reads the file again only after On, reset media services or a signal of the row `Interruption ended`. |
 | Off | Ends every retry at once, stops the player and releases the audio session. If iOS refuses the release, the screen says so and another Off tries again. |
+
+If a start fails, the next one follows 0.5 seconds later and goes one step further: the same player, then a new player, then a new setup of the session with a new player. After that, new players are tried at the same interval without a limit. The setup is repeated every 30 seconds, and also when a try after a signal of the row `Interruption ended` fails. Another report of a stop during such a wait does not shorten it. A signal during a running call is not lost: playback is checked or started again as soon as that call has returned.
 
 Each kind of signal acts at once at most three times in a row. Then the interval of 0.5 seconds holds until such signals have paused for a second, so a flood of them cannot cause a flood of starts.
 
-A running system call cannot be cancelled. Off and On are accepted meanwhile, but nothing else starts before the call returns, and On after Off always waits for the release of the session. The screen shows such a wait. While On is chosen it says after 2 seconds that the transition is delayed and after 10 seconds that the application waits for the audio system, both with the step that has not returned. After Off it shows `Off — waiting for system completion` until the call returns.
+A running system call cannot be cancelled. Off and On are accepted meanwhile, but no other audio call starts before the call returns, and On after Off always waits for the release of the session. The screen shows such a wait. While On is chosen it says after 2 seconds that the transition is delayed and after 10 seconds that the application waits for the audio system, both with the step that has not returned. After Off it shows `Off — waiting for system completion` until the call returns.
 
 The line below the state shows what the checks found. `Playback position advancing` and `Playback reported by the system` are both normal; the second one appears when the position gave no further evidence. `Playback progress is suspect` means that the system reports playback although the position has stood still for more than six seconds.
 
@@ -53,9 +57,9 @@ All rounds keep the times that the first one sets. A round without a connection 
 
 Decisions run on one serial queue and all audio calls, one at a time, on another. Neither waits for the main thread. iOS posts its audio notifications there, so a blocked main thread delays them; the check every 0.5 seconds does not depend on it. Choices and signals go through one small inbox in which equal signals merge. Every operation carries the numbers of the Off and of the resource loss that it knows, and checks before each call that they are still current. A late result or a report of an older player therefore changes nothing.
 
-Two audio types are `@unchecked Sendable`, because the compiler cannot see their rules. In the private owner behind `LoopAudioService`, decisions belong to the first queue, the player and session to the second, and the rest to a lock that is never held during an outside call. In `RecoveryExecutionLease` everything changeable is behind one lock.
+Two audio types are `@unchecked Sendable`, because the compiler cannot see their rules. In `LoopAudioService`, decisions belong to the first queue, the player and session to the second, the subscriptions to the main actor, and the rest to a lock that is never held during an outside call. In `RecoveryExecutionLease` everything changeable is behind one lock.
 
-A recovery asks for finite execution time before its first audio call, once per failure and without renewal. It ends exactly once: on the calling thread when playback works again or Off is chosen, or in the handler of the system when time runs out. The recovery itself then goes on as long as iOS lets the application run.
+A recovery asks for finite execution time once per failure and without renewal: before its first audio call, or at once if a check still runs when a stop is reported. It ends exactly once: on the calling thread when playback works again or Off is chosen, or in the handler of the system when time runs out. The recovery itself then goes on as long as iOS lets the application run.
 
 `ProcessKind` tells once at the start what kind of process runs the application. It takes the path of the program that iOS has started from the list of loaded images and compares it, with links resolved, with the main bundle:
 
@@ -107,7 +111,7 @@ The application's server ends an association after 60 seconds without a datagram
 
 No test therefore shows how a device treats the application in the background: during calls, Siri, other audio applications, route changes and a locked screen, or over hours. Statements about LiveContainer come from its source code.
 
-`python3 Tests/Background/check_audio.py --out DIR` runs the host tests for audio and location. It compiles the production files with stand-ins for the Apple frameworks. Every case has its own process and runs with and without optimization, those that reach the audio session also with the API before iOS 27. On Linux the build without optimization also reports data races. The cases cover the table of Functional behavior, Off and blocked calls at every audio call, overlapping and flooding signals, execution time and session requests in all three kinds of process, position checks for all usual buffer lengths, permission changes, the order of choices and their storage, and random sequences. A last pass removes one protection at a time, which the named test has to notice.
+`python3 Tests/Background/check_audio.py --out DIR` runs the host tests for audio and location. It compiles the production files with stand-ins for the Apple frameworks. Every case has its own process and runs with and without optimization, those that reach the audio session also with the API before iOS 27. On Linux the build without optimization also reports data races. The cases cover the table of Functional behavior, the steps of a recovery, Off and blocked calls at every audio call, overlapping and flooding signals, execution time and session requests in all three kinds of process, position checks for all usual buffer lengths, permission changes, the order of choices and their storage, and random sequences. A last pass removes one protection at a time, which the named test has to notice.
 
 On macOS, `bash Tests/Background/check_audio_sdk.sh` checks the audio and location code against the iOS SDK and decodes the WAV file with Apple's decoder. `Tests/Background/AsyncAudioUITests.swift` operates the audio switch in the Simulator: repeated and fast changes, relaunch and a stay behind the home screen. It expects the line about best effort only when it sets LiveContainer's variable. The run fails if iOS reports an audio call on the main thread.
 

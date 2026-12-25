@@ -56,21 +56,13 @@ final class BackgroundKeepAlive: NSObject, @MainActor ObservableObject, @preconc
 
     deinit { audio.unregister(audioOwner) }
 
-    // Both the subscriber and handler use this registry: no unhandled new names.
-    // Keep the legacy notification for compatibility alongside the iOS 27 signals.
-    private static let sessionLifecycleNotifications: [Notification.Name] = {
-        var names = [AVAudioSession.interruptionNotification,
-                     AVAudioSession.mediaServicesWereLostNotification,
-                     AVAudioSession.mediaServicesWereResetNotification]
-        if #available(iOS 27.0, *) {
-            names += [AVAudioSession.didBecomeInactiveNotification,
-                      AVAudioSession.resumptionRecommendationNotification]
-        }
-        return names
-    }()
-
+    /// What the audio service observes. A name that `audioEventValue` does not know only
+    /// leads to a check.
     static let audioNotifications: [Notification.Name] = {
-        var names = sessionLifecycleNotifications + [
+        var names = [
+            AVAudioSession.interruptionNotification,
+            AVAudioSession.mediaServicesWereLostNotification,
+            AVAudioSession.mediaServicesWereResetNotification,
             AVAudioSession.routeChangeNotification,
             AVAudioSession.silenceSecondaryAudioHintNotification,
             AVAudioSession.spatialPlaybackCapabilitiesChangedNotification,
@@ -86,7 +78,10 @@ final class BackgroundKeepAlive: NSObject, @MainActor ObservableObject, @preconc
                       AVAudioSession.userIntentToUnmuteOutputNotification]
         }
         if #available(iOS 27.0, *) {
-            names.append(AVAudioSession.didBecomeActiveNotification)
+            // The life cycle of the session, which includes its interruptions.
+            names += [AVAudioSession.didBecomeActiveNotification,
+                      AVAudioSession.didBecomeInactiveNotification,
+                      AVAudioSession.resumptionRecommendationNotification]
         }
         return names
     }()
@@ -118,10 +113,8 @@ final class BackgroundKeepAlive: NSObject, @MainActor ObservableObject, @preconc
     }
 
     private func openLocation() {
-        guard locationEnabled else { return }
         if locationManager == nil {
             let manager = CLLocationManager()
-            guard locationEnabled, locationManager == nil else { return }
             locationManager = manager
             // Coordinates are discarded; navigation-grade accuracy is unnecessary.
             manager.desiredAccuracy = kCLLocationAccuracyThreeKilometers
@@ -130,17 +123,13 @@ final class BackgroundKeepAlive: NSObject, @MainActor ObservableObject, @preconc
             manager.showsBackgroundLocationIndicator = true
             manager.pausesLocationUpdatesAutomatically = false
             // A delegate may report authorization immediately; configure first.
-            guard isCurrentLocationManager(manager) else { return }
             manager.delegate = self
         }
         if let manager = locationManager { authorizeAndStart(manager) }
     }
 
     private func authorizeAndStart(_ manager: CLLocationManager) {
-        guard isCurrentLocationManager(manager) else { return }
-        let authorization = manager.authorizationStatus
-        guard isCurrentLocationManager(manager) else { return }
-        switch authorization {
+        switch manager.authorizationStatus {
         case .notDetermined:
             // Authorization can return here after a reset or temporary grant.
             locationState = "Waiting for location permission"
@@ -148,22 +137,18 @@ final class BackgroundKeepAlive: NSObject, @MainActor ObservableObject, @preconc
                 updating = false
                 manager.stopUpdatingLocation()
             }
+            // A callback during the stop may have brought a permission or a newer choice.
             guard isCurrentLocationManager(manager), !updating else { return }
-            let stillUndetermined = manager.authorizationStatus == .notDetermined
-            guard isCurrentLocationManager(manager), stillUndetermined else { return }
-            let active = UIApplication.shared.applicationState == .active
-            if isCurrentLocationManager(manager), !updating, !requestedPermission, active {
+            if !requestedPermission, UIApplication.shared.applicationState == .active {
                 requestedPermission = true
                 manager.requestAlwaysAuthorization()
             }
         case .authorizedAlways, .authorizedWhenInUse:
             requestedPermission = false
             guard !updating else { return }
-            // A new When-In-Use background session must be started in foreground.
-            // Do not interrupt a session that was already started there.
-            let active = UIApplication.shared.applicationState == .active
-            guard isCurrentLocationManager(manager), !updating else { return }
-            if authorization == .authorizedWhenInUse, !active {
+            // Whatever the permission, iOS soon ends a session started in background.
+            // Do not interrupt a session that was already started in foreground.
+            if UIApplication.shared.applicationState != .active {
                 locationState = "Return to the app to start the location session"
                 return
             }
@@ -190,7 +175,7 @@ final class BackgroundKeepAlive: NSObject, @MainActor ObservableObject, @preconc
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard manager === locationManager, locationEnabled, updating, !locations.isEmpty else { return }
+        guard isCurrentLocationManager(manager), updating, !locations.isEmpty else { return }
         let previous = locationValues
         // Keep only diagnostic count/time, never coordinates or a location history.
         readCount += 1
@@ -203,11 +188,9 @@ final class BackgroundKeepAlive: NSObject, @MainActor ObservableObject, @preconc
         guard isCurrentLocationManager(manager) else { return }
         let previous = locationValues
         defer { publishLocationChange(from: previous) }
-        let message = "Location error: \(error.localizedDescription)"
-        guard isCurrentLocationManager(manager) else { return }
         // Commit diagnostics before a stop call can deliver a newer callback.
         // A temporary failure must not erase the user's saved preference.
-        locationState = message
+        locationState = "Location error: \(error.localizedDescription)"
         if (error as? CLError)?.code == .denied {
             updating = false
             manager.stopUpdatingLocation()

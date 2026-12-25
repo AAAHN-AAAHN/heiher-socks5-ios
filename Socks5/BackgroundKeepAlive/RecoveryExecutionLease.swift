@@ -15,6 +15,7 @@ final class RecoveryExecutionLease: @unchecked Sendable {
     private let provider: Provider
     private let expired: @Sendable () -> Void
     private let lock = NSLock()
+    private var requested = false
     private var ended = false
     private var giveBack: (@Sendable () -> Void)?
 
@@ -23,10 +24,12 @@ final class RecoveryExecutionLease: @unchecked Sendable {
         self.expired = expired
     }
 
-    /// Returns when the request has returned, with or without a grant.
+    /// Only the first call requests the time, and returns with the answer. Another one
+    /// returns at once.
     func start() {
         lock.lock()
-        let wanted = !ended
+        let wanted = !ended && !requested
+        requested = true
         lock.unlock()
         guard wanted else { return }
         let granted = provider { [weak self] in

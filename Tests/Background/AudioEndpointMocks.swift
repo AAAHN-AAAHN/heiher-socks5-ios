@@ -23,6 +23,7 @@ final class AudioSim: @unchecked Sendable {
         var peakPlayers = 0
         var created = 0
         var typeHints: [String?] = []
+        var wrong: Set<String> = [] // Calls with another argument than the app should give.
         var delegates: [any AVAudioPlayerDelegate] = []
         // The state of the simulated system.
         var asset: URL?
@@ -33,6 +34,7 @@ final class AudioSim: @unchecked Sendable {
         var playing = false
         var servicesUp = true
         var server = 0 // Raised by a reset of the media services; older players are dead.
+        var configured: Int? // The server for which the session was set up.
         var refusesActivation = false
         var stillAt: Double? // The player claims to play but stays at this position.
         var deviceClock = true // False: no player is connected, the clock reads 0.
@@ -45,7 +47,8 @@ final class AudioSim: @unchecked Sendable {
         var hook: [String: @Sendable () -> Void] = [:] // Runs once inside the next such call.
         var holdReceipt: Set<String> = [] // The next such request is answered by `deliver`.
         var receipts: [@Sendable () -> Void] = []
-        var repeatReceipt = false
+        var repeatReceipt = false // Every answer comes twice, and once more during the next request.
+        var answered: (@Sendable () -> Void)?
     }
     private let lock = NSLock()
     private var world = World()
@@ -80,6 +83,8 @@ final class AudioSim: @unchecked Sendable {
         }
         return accepted
     }
+    /// The app ignores some errors, so a wrong argument is kept until the test looks.
+    func expect(_ condition: Bool, _ name: String) { if !condition { use { _ = $0.wrong.insert(name) } } }
     func deliver() {
         let receipts = use { world -> [@Sendable () -> Void] in
             defer { world.receipts = [] }
@@ -109,9 +114,9 @@ final class AudioSim: @unchecked Sendable {
                    AVAudioSessionInterruptionOptionKey: shouldResume ? AVAudioSession.InterruptionOptions.shouldResume.rawValue : 0])
     }
     /// The session reports the same configuration afterwards, although it is gone.
-    func resetServices() {
+    func resetServices(posts: Bool = true) {
         use { $0.active = false; $0.playing = false; $0.servicesUp = true; $0.server += 1 }
-        Self.post(AVAudioSession.mediaServicesWereResetNotification)
+        if posts { Self.post(AVAudioSession.mediaServicesWereResetNotification) }
     }
 }
 
@@ -175,13 +180,15 @@ final class AVAudioSession: @unchecked Sendable {
     var ioBufferDuration: Double { sim.enter("buffer-get"); return 0.0213 }
     func setCategory(_ category: Category, mode: Mode, options: CategoryOptions = []) throws {
         guard sim.enter("category-set"), sim.use({ $0.servicesUp }) else { throw AudioSim.error(1) }
-        sim.use { $0.category = category; $0.mode = mode; $0.options = options }
+        sim.use { $0.category = category; $0.mode = mode; $0.options = options; $0.configured = $0.server }
     }
     func setPrefersNoInterruptionsFromSystemAlerts(_ value: Bool) throws {
-        if !sim.enter("alerts") || !value { throw AudioSim.error(2) }
+        sim.expect(value, "alerts")
+        if !sim.enter("alerts") { throw AudioSim.error(2) }
     }
     func setPrefersInterruptionOnRouteDisconnect(_ value: Bool) throws {
-        if !sim.enter("disconnect") || value { throw AudioSim.error(3) }
+        sim.expect(!value, "disconnect")
+        if !sim.enter("disconnect") { throw AudioSim.error(3) }
     }
     private func change(_ active: Bool, _ accepted: Bool) -> NSError? {
         sim.use { world in
@@ -195,10 +202,13 @@ final class AVAudioSession: @unchecked Sendable {
         let name = active ? "activate" : "deactivate"
         let accepted = sim.enter(name)
         let receipt: @Sendable () -> Void = {
-            let error = self.change(active, accepted)
-            handler(error == nil, error)
-            if self.sim.use({ $0.repeatReceipt }) { handler(error == nil, error) }
+            let error = self.change(active, accepted), answer: @Sendable () -> Void = { handler(error == nil, error) }
+            answer()
+            guard self.sim.use({ $0.repeatReceipt }) else { return }
+            answer()
+            self.sim.use { $0.answered = answer }
         }
+        sim.use { $0.answered }?()
         let held = sim.use { world -> Bool in
             guard world.holdReceipt.remove(name) != nil else { return false }
             world.receipts.append(receipt)
@@ -210,10 +220,13 @@ final class AVAudioSession: @unchecked Sendable {
         request(true, completionHandler)
     }
     func deactivate(options: AVAudioSessionDeactivationOptions, completionHandler: @escaping @Sendable (Bool, Error?) -> Void) {
+        sim.expect(options == .notifyOthersOnDeactivation, "deactivate")
         request(false, completionHandler)
     }
     func setActive(_ active: Bool, options: SetActiveOptions) throws {
-        if let error = change(active, sim.enter(active ? "activate" : "deactivate")) { throw error }
+        let name = active ? "activate" : "deactivate"
+        sim.expect(options == (active ? [] : .notifyOthersOnDeactivation), name)
+        if let error = change(active, sim.enter(name)) { throw error }
     }
 }
 
@@ -267,7 +280,7 @@ final class AVAudioPlayer: @unchecked Sendable {
     func play() -> Bool {
         guard sim.enter("play"), alive, numberOfLoops == -1 else { return false }
         return sim.use { world in
-            guard world.active else { return false }
+            guard world.active, world.configured == world.server else { return false }
             startedAt = AudioSim.now
             world.playing = true
             return true
