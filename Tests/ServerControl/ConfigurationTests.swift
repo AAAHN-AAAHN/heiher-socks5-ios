@@ -61,30 +61,39 @@ import Foundation
                 expect(value, "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535.")
             }
         }
-        print("PASS: worker and port limits")
+        // The engine keeps seven characters of a port, so a number is written without a sign and leading zeros.
+        for (workers, port) in [("+4", "+1080"), ("04", "0001080")] {
+            var value = ServerSettings()
+            value.workers = workers; value.listenPort = port; value.udpListenPort = port
+            let written = try value.configuration()
+            precondition(written == defaults, "A number is not written in its shortest form")
+        }
+        print("PASS: worker and port limits and the form of the numbers")
 
+        let textRule = "Text fields must be one line of at most 255 UTF-8 bytes without control characters. Set both authentication fields or leave both empty."
         // One credential alone would otherwise start a server without the intended login.
         for path in [\ServerSettings.authUsername, \ServerSettings.authPassword] {
             var value = ServerSettings()
             value[keyPath: path] = "only"
-            expect(value, "Text fields must be single-line and at most 255 UTF-8 bytes. Set both authentication fields or leave both empty.")
+            expect(value, textRule)
         }
         print("PASS: a username or a password alone is refused")
 
         // A combining mark after an apostrophe forms one Swift character with it.
-        for mark in ["\u{301}", "\u{FE0F}", "\u{20E3}", "\u{3099}", "'"] {
-            for text in ["'\(mark)", "a'\(mark)b", "''\(mark)'"] {
-                var value = ServerSettings()
-                value.authUsername = text; value.authPassword = text; value.bindInterface = text
-                let lines = try value.configuration().split(separator: "\n")
-                for key in ["username", "password", "bind-interface"] {
-                    let line = lines.first { $0.hasPrefix("  \(key): ") }!
-                    precondition(scalar(line.dropFirst(key.count + 4)).elementsEqual(text.utf8),
-                                 "\(key) does not carry its exact bytes")
-                }
+        let apostrophes = ["\u{301}", "\u{FE0F}", "\u{20E3}", "\u{3099}", "'"].flatMap { ["'\($0)", "a'\($0)b", "''\($0)'"] }
+        // Format characters are text: the joiner of an emoji, the non-joiner of a Persian word, a soft hyphen.
+        let formatted = ["\u{1F468}\u{200D}\u{1F469}", "\u{645}\u{6CC}\u{200C}\u{62E}", "a\u{AD}b"]
+        for text in apostrophes + formatted {
+            var value = ServerSettings()
+            value.authUsername = text; value.authPassword = text; value.bindInterface = text
+            let lines = try value.configuration().split(separator: "\n")
+            for key in ["username", "password", "bind-interface"] {
+                let line = lines.first { $0.hasPrefix("  \(key): ") }!
+                precondition(scalar(line.dropFirst(key.count + 4)).elementsEqual(text.utf8),
+                             "\(key) does not carry its exact bytes")
             }
         }
-        print("PASS: every apostrophe is escaped, also before combining marks")
+        print("PASS: every apostrophe is escaped, also before combining marks, and format characters stay")
 
         let texts: [WritableKeyPath<ServerSettings, String>] = [
             \.listenAddress, \.udpListenAddress, \.bindIPv4Address, \.bindIPv6Address,
@@ -96,17 +105,17 @@ import Foundation
             value[keyPath: path] = String(repeating: "\u{ac00}", count: 85)
             _ = try value.configuration()
             value[keyPath: path] += "x"
-            expect(value, "Text fields must be single-line and at most 255 UTF-8 bytes. Set both authentication fields or leave both empty.")
-            for separator in ["\0", "\n", "\r", "\u{85}", "\u{2028}", "\u{2029}"] {
-                value[keyPath: path] = "a" + separator + "b"
-                expect(value, "Text fields must be single-line and at most 255 UTF-8 bytes. Set both authentication fields or leave both empty.")
+            expect(value, textRule)
+            for refused in ["\0", "\u{7}", "\t", "\n", "\r", "\u{7F}", "\u{85}", "\u{2028}", "\u{2029}"] {
+                value[keyPath: path] = "a" + refused + "b"
+                expect(value, textRule)
             }
             for excluded in ["\u{FFFE}", "\u{FFFF}"] {
                 value[keyPath: path] = "a" + excluded + "b"
                 expect(value, "Text fields must not contain U+FFFE or U+FFFF.")
             }
         }
-        print("PASS: text fields are one printable line of at most 255 bytes")
+        print("PASS: text fields are one line of at most 255 bytes without control characters")
 
         // Swift treats these pairs as equal; the engine and the stored file do not.
         for (composed, decomposed) in [("\u{e9}", "e\u{301}"), ("\u{ac00}", "\u{1100}\u{1161}")] {

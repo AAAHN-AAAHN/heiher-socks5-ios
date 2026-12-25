@@ -2,16 +2,17 @@ import Foundation
 
 /// The actual app, root and form on UIHost with the engine double.
 @main struct RootTests {
-    @MainActor static func main() async {
+    @MainActor static func main() async throws {
         await editsAfterAFailedStart()
         await aReplacedWindow()
+        try await everyInputReachesTheEngine()
     }
 
     @MainActor static func editsAfterAFailedStart() async {
         let window = AppWindow(AppProcess(Socks5App()))
         await window.replace("Listen Port", with: "99999")
         await window.press("Start")
-        let refusal = "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535."
+        let refusal = "Use 1-64 workers, a listen port of 1-65535, and a UDP port of 0-65535. Then press Start."
         await window.expect("the refusal") { window.texts.contains(refusal) && window.button("Stop").enabled }
         await window.replace("Listen Port", with: "20001")
         await window.replace("Workers", with: "2")
@@ -69,5 +70,28 @@ import Foundation
         await window.expect("the stopped server") { window.texts.contains("Stopped") }
         precondition(!EngineProbe.overlapped)
         print("PASS: a new window shows and stops the server that an earlier window started")
+    }
+
+    @MainActor static func everyInputReachesTheEngine() async throws {
+        let window = AppWindow(AppProcess(Socks5App()))
+        var entered = ServerSettings()
+        for (name, path, text) in [
+            ("Workers", \ServerSettings.workers, "2"), ("Listen Address", \.listenAddress, "127.0.0.1"),
+            ("Listen Port", \.listenPort, "20003"), ("UDP Listen Address", \.udpListenAddress, "127.0.0.2"),
+            ("UDP Listen Port", \.udpListenPort, "20004"), ("Bind IPv4 Address", \.bindIPv4Address, "127.0.0.3"),
+            ("Bind IPv6 Address", \.bindIPv6Address, "::1"), ("Bind Interface", \.bindInterface, "lo0"),
+            ("Auth Username", \.authUsername, "user"), ("Auth Password", \.authPassword, "secret")
+        ] {
+            await window.replace(name, with: text)
+            entered[keyPath: path] = text
+        }
+        window.visit { node, _ in (node.element as? ToggleElement)?.isOn.wrappedValue = true }
+        entered.listenIPv6Only = true
+        let configuration = try entered.configuration()
+        await window.press("Start")
+        await window.expect("a start with every input") { EngineProbe.lastConfiguration == configuration }
+        await window.press("Stop")
+        await window.expect("the stopped server") { window.texts.contains("Stopped") }
+        print("PASS: each of the eleven inputs reaches the engine as its own option")
     }
 }

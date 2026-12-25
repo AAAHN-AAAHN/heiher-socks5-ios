@@ -8,6 +8,6 @@
 		<false/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Allow devices on your hotspot or local network to connect to your SOCKS5 server.</string>
+	<string>Send data to devices on your hotspot or local network, including UDP replies to the clients of your SOCKS5 server.</string>
 </dict>
 </plist>

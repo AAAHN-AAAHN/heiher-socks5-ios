@@ -4,10 +4,10 @@ import Combine
 #endif
 import HevSocks5Server
 
-/// Owns the blocking engine call independently of which tab is visible.
+/// Owns the blocking engine call independently of any view.
 @MainActor
 final class ServerController: @MainActor ObservableObject {
-    struct Run: Equatable {
+    struct Run {
         let id: UUID
         let settings: ServerSettings
     }
@@ -64,7 +64,7 @@ final class ServerController: @MainActor ObservableObject {
             // subsequently resurrecting the old run or "Running" status.
             objectWillChange.send()
         } catch {
-            status = error.localizedDescription
+            status = error.localizedDescription + " Then press Start."
             objectWillChange.send()
         }
     }
