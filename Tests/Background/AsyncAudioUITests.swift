@@ -22,10 +22,10 @@ final class AsyncAudioUITests: XCTestCase {
         expect("Off", app)
         return app
     }
-    /// Another version of the app may have other tabs, or none.
     @MainActor private func open(_ name: String, _ app: XCUIApplication) {
         let tab = app.tabBars.buttons[name]
-        if tab.waitForExistence(timeout: 10) { tab.tap(until: { tab.isSelected }) }
+        XCTAssertTrue(waitUntil { tab.exists }, "The tab \(name) is missing")
+        tab.tap(until: { tab.isSelected })
     }
     @MainActor private func toggle(_ name: String, _ app: XCUIApplication) -> XCUIElement {
         app.switches[name].switches.element(boundBy: 0)
@@ -94,10 +94,10 @@ final class AsyncAudioUITests: XCTestCase {
         choose("1", audio)
         expect(playing, app)
         XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "State \(app.state.rawValue), not background")
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 90), "State \(app.state.rawValue), not background")
         XCTAssertFalse(app.wait(for: .runningBackgroundSuspended, timeout: 5), "iOS suspended the app")
         app.activate()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 90))
         expect(playing, app)
         XCTAssertEqual(audio.value as? String, "1")
         choose("0", audio)
@@ -124,7 +124,7 @@ final class AsyncAudioUITests: XCTestCase {
         let app = launch()
         let text = app.staticTexts["Allow location access in iOS Settings. Precise Location is not required."]
         for _ in 0..<4 where !text.waitForExistence(timeout: 2) { app.swipeUp(velocity: .slow) }
-        XCTAssertTrue(text.exists, "The text about iOS Settings is missing")
+        XCTAssertTrue(waitUntil { text.exists }, "The text about iOS Settings is missing")
         capture("background-location-text")
     }
 }

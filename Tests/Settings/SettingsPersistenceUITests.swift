@@ -118,6 +118,10 @@ final class SettingsPersistenceUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), damaged, "The app must not change a file that it cannot read")
         XCUIDevice.shared.orientation = .portrait
         XCUIDevice.shared.press(.home)
+        // The state changes only while such a call runs the loop. Without audio the app is soon suspended.
+        XCTAssertTrue(waitUntil {
+            app.wait(for: .runningBackground, timeout: 1) || app.wait(for: .runningBackgroundSuspended, timeout: 1)
+        })
         try saved.write(to: file)
         app.activate()
         open("Server", in: app)
@@ -140,9 +144,12 @@ final class SettingsPersistenceUITests: XCTestCase {
         pressExport(toSee: save, in: app)
         capture("dialog-export")
         // Cancel is not a button in every version of iOS, but a person can always drag the page away.
-        app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
-            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
-            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        for _ in 0..<3 where save.exists {
+            app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
+                .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+                .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+            _ = waitUntil(30) { !save.exists }
+        }
         waitUntilClosed(save, in: app)
         XCTAssertFalse(alert.waitForExistence(timeout: 2), "Cancelling is not an error")
 
@@ -291,7 +298,7 @@ final class SettingsPersistenceUITests: XCTestCase {
             // The number pad covers the tabs and has no return key; an address field closes it.
             let address = app.textFields.element(boundBy: 5)
             reveal(address, in: app)
-            address.tap()
+            address.tap(until: { address.acceptsTyping })
             address.typeText("\n")
             XCTAssertTrue(waitUntil { !app.keyboards.firstMatch.exists })
         }
