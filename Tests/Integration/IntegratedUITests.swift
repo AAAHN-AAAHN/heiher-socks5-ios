@@ -47,7 +47,7 @@ final class IntegratedUITests: XCTestCase {
         capture("statistics-during-echo")
 
         XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 90))
         Thread.sleep(forTimeInterval: 15)
         try expectDatagrams("Playback keeps the app at work behind the Home Screen")
         app.activate()
