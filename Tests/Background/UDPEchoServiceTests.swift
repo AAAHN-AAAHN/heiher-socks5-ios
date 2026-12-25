@@ -28,37 +28,42 @@ struct UDPEchoServiceTests {
         try parser()
         try await storage()
         try await model()
-        try await counter(server: .init(host: "127.0.0.1", port: UInt16(CommandLine.arguments[1])!)!)
-        print("PASS: UDP Echo addresses, input, storage, model and counter")
+        let server = Socks5UDPClient.Address(host: "127.0.0.1", port: UInt16(CommandLine.arguments[1])!)!
+        try await counter(server: server)
+        try await end(server: server)
+        print("PASS: UDP Echo addresses, input, storage, model, counter and end")
     }
 
     static func addresses() {
         let v4 = Socks5UDPClient.Address(host: "127.0.0.1", port: 7)!
         let mapped = Socks5UDPClient.Address(host: "::ffff:127.0.0.1", port: 7)!
-        precondition(v4 == mapped && v4.host == "127.0.0.1" && Set([v4, mapped]).count == 1)
+        precondition(v4 == mapped && v4.bytes == [127, 0, 0, 1] && Set([v4, mapped]).count == 1)
         precondition(Socks5UDPClient.Address(host: "127.0.0.1\u{0}garbage", port: 7) == nil)
         precondition(Socks5UDPClient.Address(host: "fe80::1%1", port: 7) == nil)
         precondition(Socks5UDPClient.Address(host: "fe80::1%1", port: 7, allowScope: true)!.scope == 1)
         precondition(Socks5UDPClient.Address(host: "fe80::1", port: 7)!.requiresScope)
         precondition(Socks5UDPClient.Address(host: "ff02::1", port: 7)!.requiresScope)
         precondition(!Socks5UDPClient.Address(host: "fd00::1", port: 7)!.requiresScope)
-        precondition(Socks5UDPClient.Credentials(username: "\u{e9}", password: "p") !=
-                     Socks5UDPClient.Credentials(username: "e\u{301}", password: "p"))
     }
 
     static func parser() throws {
+        precondition(PeriodicUDPEchoSettings() == .init(enabled: false, destinations: "1.1.1.1", period: "1000"))
         let input = PeriodicUDPEchoSettings(enabled: true,
-            destinations: " 1.2.3.4,::ffff:1.2.3.4\r\n::1\u{2028}2001:db8::1 ", period: " 7 ")
+            destinations: " 1.2.3.4,::ffff:1.2.3.4\r\n169.254.1.1,::1\u{2028}2001:db8::1 ", period: " 7 ")
         let plan = try PeriodicUDPEchoService.parse(input)
         precondition(plan.interval == 7_000_000)
-        precondition(plan.targets[0].map(\.host) == ["1.2.3.4"])
-        precondition(plan.targets[1].map(\.host) == ["::1", "2001:db8::1"])
+        let ending = [UInt8](repeating: 0, count: 11) + [1]
+        precondition(plan.targets[0].map(\.bytes) == [[1, 2, 3, 4], [169, 254, 1, 1]])
+        precondition(plan.targets[1].map(\.bytes) == [[0, 0, 0, 0] + ending, [0x20, 0x01, 0x0d, 0xb8] + ending])
         precondition(plan.targets.flatMap { $0 }.allSatisfy { $0.port == 7 })
-        for host in ["", "example.com", "127.0.0.1:7", "fe80::1%lo", "fe80::1", "1.1.1.1\u{0}"] {
+        for host in ["", "example.com", "127.0.0.1:7", "fe80::1%lo", "fe80::1", "ff02::1", "1.1.1.1\u{0}"] {
             do {
                 _ = try PeriodicUDPEchoService.parse(.init(enabled: true, destinations: host, period: "1"))
                 preconditionFailure("Invalid address accepted")
-            } catch PeriodicUDPEchoService.InputError.invalid {}
+            } catch PeriodicUDPEchoService.InputError.invalid(let text) {
+                precondition(text == (host.isEmpty ? "Enter at least one destination IP address." :
+                                      "Enter numeric IPv4 or IPv6 addresses that need no interface scope."), text)
+            }
         }
         for period in ["", "0", "-1", "+1", "0.5", "NaN", "18446744073709551615"] {
             do {
@@ -87,10 +92,13 @@ struct UDPEchoServiceTests {
             })
             preconditionFailure("Long period parsing ignored cancellation")
         } catch PeriodicUDPEchoService.InputError.cancelled {}
+        checks = 0
         do {
-            _ = try PeriodicUDPEchoService.parse(.init(enabled: true, destinations: many, period: "1"),
-                                                isCurrent: { false })
-            preconditionFailure("Cancelled parsing continued")
+            _ = try PeriodicUDPEchoService.parse(.init(enabled: true, destinations: many, period: "1"), isCurrent: {
+                checks += 1
+                return checks < 10
+            })
+            preconditionFailure("Long destination parsing ignored cancellation")
         } catch PeriodicUDPEchoService.InputError.cancelled {}
         let a = PeriodicUDPEchoSettings(destinations: "\u{e9}")
         let b = PeriodicUDPEchoSettings(destinations: "e\u{301}")
@@ -122,6 +130,10 @@ struct UDPEchoServiceTests {
         precondition(restored == value)
         let data = try Data(contentsOf: url)
         precondition(data.count > 65_536)
+        let reader = try FileHandle(forReadingFrom: url)
+        try await save(PeriodicUDPEchoSettings(), to: store)
+        let read = try reader.readToEnd()
+        precondition(read == data, "A save changed the file instead of replacing it")
         for invalid in ["null", "{}", #"{"enabled":null,"destinations":"","period":"1"}"#,
                         #"{"enabled":false,"destinations":7,"period":"1"}"#] {
             try Data(invalid.utf8).write(to: url, options: .atomic)
@@ -152,6 +164,20 @@ struct UDPEchoServiceTests {
         }
     }
 
+    #if canImport(Combine)
+    @MainActor private static var subscriptions = [AnyCancellable]()
+    #endif
+
+    /// Calls the body whenever the model tells its observers about a change, as SwiftUI is told.
+    @MainActor
+    static func observe(_ model: PeriodicUDPEchoModel, _ body: @escaping () -> Void) {
+        #if canImport(Combine)
+        subscriptions.append(model.objectWillChange.sink { body() })
+        #else
+        model.objectWillChange.receive = body
+        #endif
+    }
+
     @MainActor
     static func model() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -179,6 +205,46 @@ struct UDPEchoServiceTests {
             (try? JSONDecoder().decode(PeriodicUDPEchoSettings.self, from: Data(contentsOf: url))) == edited
         }
         precondition(model.storageError == nil)
+
+        // Observers see settled fields, and the state follows the switch without waiting for the service.
+        var seen = [String]()
+        let settled = PeriodicUDPEchoModel(store: nil)
+        observe(settled) { seen.append("\(settled.enabled) \(settled.period) \(settled.state)") }
+        settled.setEnabled(true)
+        settled.setPeriod("30")
+        settled.setEnabled(false)
+        precondition(seen == ["true 1000 Preparing UDP Echo", "true 30 Preparing UDP Echo", "false 30 Off"], "\(seen)")
+
+        // Two loads can overlap. The result of the second one does not undo an edit made after the first one.
+        try data.write(to: url)
+        let files = DispatchQueue(label: "echo.model.files")
+        let overlapping = PeriodicUDPEchoModel(store: PeriodicUDPEchoStore(url: url, queue: files))
+        files.sync {}
+        overlapping.retryStorage()
+        files.sync {}
+        var isEdited = false
+        observe(overlapping) {
+            guard overlapping.isLoaded, !isEdited else { return }
+            isEdited = true
+            overlapping.setPeriod("5")
+        }
+        try await wait { overlapping.isLoaded }
+        try await Task.sleep(for: .milliseconds(50))
+        precondition(overlapping.period == "5" && overlapping.destinations == stored.destinations)
+
+        // The failure of an older save says nothing about the newest one.
+        files.sync {}
+        try FileManager.default.removeItem(at: directory)
+        try Data().write(to: directory)
+        overlapping.setPeriod("6")
+        files.sync {}
+        try FileManager.default.removeItem(at: directory)
+        var showedOldFailure = false
+        observe(overlapping) { if overlapping.storageError != nil { showedOldFailure = true } }
+        overlapping.setPeriod("7")
+        files.sync {}
+        try await Task.sleep(for: .milliseconds(50))
+        precondition(!showedOldFailure && overlapping.storageError == nil)
 
         // Settings that cannot be read, here because of a folder in their place, stay as they are.
         // Retry takes them once it can.
@@ -247,13 +313,7 @@ struct UDPEchoServiceTests {
         })
         defer { gate.permit(1000) }
         var isNew = false, showedOldCount = false
-        func published() { if isNew && model.sentCount != 0 { showedOldCount = true } }
-        #if canImport(Combine)
-        let subscription = model.objectWillChange.sink { published() }
-        defer { subscription.cancel() }
-        #else
-        model.objectWillChange.receive = published
-        #endif
+        observe(model) { if isNew && model.sentCount != 0 { showedOldCount = true } }
         func startServer() { model.setServer(resolve: { .init(server: server) }, runID: UUID()) }
 
         model.setDestinations("127.0.0.1")
@@ -306,5 +366,28 @@ struct UDPEchoServiceTests {
         model.setEnabled(true)
         try await wait { model.state.contains("Enter numeric IPv4") }
         precondition(model.sentCount == 0 && gate.sent == 27)
+    }
+
+    /// The service ends with its model. The datagram on its way is the last one, and no socket is left.
+    @MainActor
+    static func end(server: Socks5UDPClient.Address) async throws {
+        let gate = Gate()
+        var model: PeriodicUDPEchoModel? = PeriodicUDPEchoModel(store: nil, prepareObserver: {
+            { _, count, sent in if sent && count == 11 { gate.pass() } }
+        })
+        model!.restore(.init(enabled: true, destinations: "127.0.0.1", period: "5"))
+        model!.setServer(resolve: { .init(server: server) }, runID: UUID())
+        gate.permit(3)
+        try await wait { gate.sent == 4 }
+        model = nil
+        gate.permit(100)
+        try await wait {
+            // After the standard streams, which can be sockets too, a program gets the lowest free descriptors.
+            !(3..<Int32(64)).contains { descriptor in
+                var type: Int32 = 0, length = socklen_t(MemoryLayout<Int32>.size)
+                return getsockopt(descriptor, SOL_SOCKET, SO_TYPE, &type, &length) == 0
+            }
+        }
+        precondition(gate.sent == 4, "\(gate.sent)")
     }
 }

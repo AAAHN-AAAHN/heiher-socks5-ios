@@ -109,7 +109,7 @@ class Peer:
                 # A client that was told to stop must not send anything more.
                 while data := connection.recv(4096):
                     association.rest += data
-            except (EOFError, ConnectionError, BrokenPipeError):
+            except (EOFError, ConnectionError):
                 pass
             except Exception as error:
                 self.errors.append(repr(error))
@@ -202,7 +202,8 @@ class Peer:
 class Probe:
     """One process with the production service. Times are its monotonic clock in seconds.
 
-    The option 'no-record' leaves out the socket calls and 'no-statistics' keeps the statistics unready.
+    The option 'no-record' leaves out the socket calls, 'no-statistics' keeps the statistics unready and
+    'sockets' counts the open sockets.
     """
 
     def __init__(self, executable, *option, env=None):
@@ -214,13 +215,13 @@ class Probe:
         self.steps = []     # Times at which the service asked for the server or for statistics.
         self.states = []    # Time, text and count of each publication.
 
-    def ask(self, *commands, limit=20):
+    def ask(self, *commands):
         """Hands over all commands at once and returns the time at which the last one was done."""
         self.process.stdin.write(''.join(command + '\n' for command in commands).encode())
         self.process.stdin.flush()
         for command in commands:
             while b'\n' not in self.unread:
-                ready = select.select([self.process.stdout], [], [], limit)[0]
+                ready = select.select([self.process.stdout], [], [], 20)[0]
                 data = os.read(self.process.stdout.fileno(), 1 << 20) if ready else b''
                 assert data, (command[:80], 'no answer', self.process.poll())
                 self.unread += data
@@ -233,8 +234,8 @@ class Probe:
             self.states += [(state['at'] / 1e9, state['text'], state['count']) for state in answer['states']]
         return answer
 
-    def server(self, peer, run='server'):
-        return f'{run} {peer.host} {peer.port}' + ''.join(' ' + part for part in peer.credentials or ())
+    def server(self, peer):
+        return f'server {peer.host} {peer.port}' + ''.join(' ' + part for part in peer.credentials or ())
 
     def until(self, condition, limit=10, pause=0.01):
         deadline = time.monotonic() + limit
@@ -269,6 +270,11 @@ class Probe:
     @property
     def count(self):
         return self.states[-1][2] if self.states else 0
+
+    @property
+    def received(self):
+        """Bytes that the service has received."""
+        return -sum(count for _, count in self.io if count < 0)
 
     @property
     def connections(self):

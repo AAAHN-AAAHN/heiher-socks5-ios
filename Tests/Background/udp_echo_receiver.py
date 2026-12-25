@@ -43,7 +43,7 @@ def receive(hosts):
                     return
                 if command != 'snapshot':
                     replies = command == 'reply'
-                print(json.dumps({'replies': replies, 'valid': valid, 'counts': counts}), flush=True)
+                print(json.dumps({'valid': valid, 'counts': counts}), flush=True)
                 continue
             for _ in range(512):
                 try:

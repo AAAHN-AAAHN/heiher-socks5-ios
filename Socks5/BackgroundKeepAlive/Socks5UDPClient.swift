@@ -21,17 +21,6 @@ final class Socks5UDPClient: @unchecked Sendable {
         var requiresScope: Bool {
             isLinkLocal || (bytes.count == 16 && bytes[0] == 0xff && bytes[1] & 15 != 14)
         }
-        var host: String {
-            var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
-            let converted = bytes.withUnsafeBytes { source in
-                text.withUnsafeMutableBufferPointer {
-                    inet_ntop(family, source.baseAddress, $0.baseAddress!, socklen_t($0.count)) != nil
-                }
-            }
-            guard converted else { return "" }
-            let numeric = text.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-            return scope == 0 ? numeric : numeric + "%" + String(scope)
-        }
 
         init?(host: String, port: UInt16, allowScope: Bool = false) {
             guard !host.utf8.contains(0) else { return nil }
@@ -120,15 +109,11 @@ final class Socks5UDPClient: @unchecked Sendable {
         }
     }
 
-    struct Credentials: Sendable, Equatable {
+    struct Credentials: Sendable {
         let username: String
         let password: String
-        static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.username.utf8.elementsEqual(rhs.username.utf8) &&
-                lhs.password.utf8.elementsEqual(rhs.password.utf8)
-        }
     }
-    struct Configuration: Sendable, Equatable {
+    struct Configuration: Sendable {
         let server: Address
         var credentials: Credentials? = nil
     }
@@ -142,7 +127,7 @@ final class Socks5UDPClient: @unchecked Sendable {
         private var generation: UInt64 = 0
         private var connections: UInt64 = 0
         private var enabled = false
-        @discardableResult func begin(enabled: Bool, keepsConnections: Bool = false) -> UInt64 {
+        func begin(enabled: Bool, keepsConnections: Bool = false) -> UInt64 {
             lock.lock()
             defer { lock.unlock() }
             generation &+= 1
@@ -172,7 +157,7 @@ final class Socks5UDPClient: @unchecked Sendable {
     }
 
     enum Event: Sendable { case ready, writable, failed(String) }
-    enum SendResult: Sendable, Equatable { case sent, blocked, dropped(Int32), closed }
+    enum SendResult: Sendable { case sent, blocked, dropped(Int32), closed }
     typealias IOObserver = @Sendable (Address, Int, Bool) -> Void
 
     private enum Phase {
@@ -182,6 +167,7 @@ final class Socks5UDPClient: @unchecked Sendable {
     private let queue: DispatchQueue
     private let admission: Admission
     private let generation: UInt64
+    private let sockets: DispatchGroup
     private let onEvent: @Sendable (Event) -> Void
     private let observe: IOObserver
     private var phase = Phase.idle
@@ -194,6 +180,7 @@ final class Socks5UDPClient: @unchecked Sendable {
     private var input: [UInt8] = []
     private var output: [UInt8] = []
     private var outputOffset = 0
+    // The longest header, which begins with three zero bytes, and a payload of one byte.
     private var packet = [UInt8](repeating: 0, count: 23)
     // Replies are only consumed, so the rest of a longer datagram may be cut off.
     private var receiveBuffer = [UInt8](repeating: 0, count: 2_048)
@@ -201,20 +188,17 @@ final class Socks5UDPClient: @unchecked Sendable {
     private(set) var setupDeadline: UInt64?
     var isReady: Bool { phase == .ready }
 
-    init(queue: DispatchQueue, admission: Admission, generation: UInt64,
+    /// Each socket stays in the group until it is closed, which is after stop().
+    init(queue: DispatchQueue, admission: Admission, generation: UInt64, sockets: DispatchGroup,
          onEvent: @escaping @Sendable (Event) -> Void,
-         observe: @escaping IOObserver = { _, _, _ in }) {
+         observe: @escaping IOObserver) {
         self.queue = queue
         self.admission = admission
         self.generation = generation
+        self.sockets = sockets
         self.onEvent = onEvent
         self.observe = observe
         input.reserveCapacity(262)
-    }
-
-    deinit {
-        let channels = [tcp, udp]
-        queue.async { channels.forEach { $0?.close() } }
     }
 
     func start(configuration: Configuration, now: UInt64) {
@@ -236,7 +220,7 @@ final class Socks5UDPClient: @unchecked Sendable {
         setupDeadline = overflow ? UInt64.max : deadline
         let fd = Self.makeSocket(family: configuration.server.family, stream: true)
         guard fd >= 0 else { fail(Self.socketError("Create TCP socket", errno)); return }
-        tcp = Channel(fd: fd, queue: queue)
+        tcp = Channel(fd: fd, queue: queue, sockets: sockets)
         phase = .connecting
         let result = admission.perform(connection: generation) {
             configuration.server.withSockAddr { address, length -> (Int32, Int32) in
@@ -278,13 +262,7 @@ final class Socks5UDPClient: @unchecked Sendable {
         dispatchPrecondition(condition: .onQueue(queue))
         guard phase == .ready, let channel = udp, let peer = udpPeer else { return .closed }
         let header = destination.family == AF_INET ? 10 : 22
-        guard destination.scope == 0 else { return .dropped(EINVAL) }
-        guard payload.count <= 65_507 - header else { return .dropped(EMSGSIZE) }
         let count = header + payload.count
-        if packet.count < count { packet.append(contentsOf: repeatElement(0, count: count - packet.count)) }
-        packet[0] = 0
-        packet[1] = 0
-        packet[2] = 0
         packet[3] = destination.family == AF_INET ? 1 : 4
         packet.replaceSubrange(4..<(header - 2), with: destination.bytes)
         packet[header - 2] = UInt8(destination.port >> 8)
@@ -336,7 +314,7 @@ final class Socks5UDPClient: @unchecked Sendable {
             fail(Self.socketError("Bind UDP source", error))
             return
         }
-        udp = Channel(fd: fd, queue: queue)
+        udp = Channel(fd: fd, queue: queue, sockets: sockets)
         udpSource = source
         queueOutput([5, 1, configuration?.credentials == nil ? 0 : 2], phase: .greeting)
     }
@@ -656,12 +634,17 @@ final class Socks5UDPClient: @unchecked Sendable {
     private final class Channel: @unchecked Sendable {
         let fd: Int32
         private let queue: DispatchQueue
+        private let sockets: DispatchGroup
         private var reader: DispatchSourceRead?
         private var writer: DispatchSourceWrite?
         private var sources = 0
         private var closing = false
-        private var closed = false
-        init(fd: Int32, queue: DispatchQueue) { self.fd = fd; self.queue = queue }
+        init(fd: Int32, queue: DispatchQueue, sockets: DispatchGroup) {
+            self.fd = fd
+            self.queue = queue
+            self.sockets = sockets
+            sockets.enter()
+        }
         func watchRead(_ handler: @escaping @Sendable () -> Void) {
             guard !closing else { return }
             if let reader { reader.setEventHandler(handler: handler); return }
@@ -693,15 +676,16 @@ final class Socks5UDPClient: @unchecked Sendable {
         }
         private func released() { sources -= 1; finishClose() }
         private func finishClose() {
-            if closing && sources == 0 && !closed {
-                closed = true
+            if closing && sources == 0 {
                 Socks5UDPClient.closeSocket(fd)
+                sockets.leave()
             }
         }
     }
 
     /// getaddrinfo cannot be cancelled. Bound it process-wide to one active
-    /// request and the latest pending request; obsolete completions are ignored.
+    /// request and the latest two pending ones, as two associations can wait at
+    /// once; obsolete completions are ignored.
     private final class RelayResolver: @unchecked Sendable {
         static let shared = RelayResolver()
         private struct Request: Sendable {
@@ -714,7 +698,7 @@ final class Socks5UDPClient: @unchecked Sendable {
         }
         private let lock = NSLock()
         private var busy = false
-        private var pending: Request?
+        private var pending: [Request] = []
         func resolve(_ host: String, port: UInt16, family: Int32, queue: DispatchQueue,
                      isWanted: @escaping @Sendable () -> Bool,
                      completion: @escaping @Sendable (Address?) -> Void) {
@@ -722,7 +706,7 @@ final class Socks5UDPClient: @unchecked Sendable {
                                   isWanted: isWanted, completion: completion)
             lock.lock()
             if busy {
-                pending = request
+                pending = pending.suffix(1) + [request]
                 lock.unlock()
             } else {
                 busy = true
@@ -755,8 +739,7 @@ final class Socks5UDPClient: @unchecked Sendable {
                 let resolved = address
                 request.queue.async { request.completion(resolved) }
                 lock.lock()
-                let next = pending
-                pending = nil
+                let next = pending.isEmpty ? nil : pending.removeFirst()
                 busy = next != nil
                 lock.unlock()
                 if let next { run(next) }

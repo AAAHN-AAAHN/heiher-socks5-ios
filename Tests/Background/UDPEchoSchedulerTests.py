@@ -104,7 +104,7 @@ def short_idle_limit(probe, period, limit, setup=0, lost=0, connections=4):
         if stage == 'greeting':
             time.sleep(setup)
 
-    with Peer(idle=limit, at=slow) as peer, Probe(probe) as client:
+    with Peer(idle=limit, at=slow) as peer, Probe(probe, 'sockets') as client:
         client.ask(client.server(peer), f'on {period} 127.0.0.1')
         client.until(lambda: len(client.sends) >= 4 and len(peer.datagrams) == len(client.sends), 7 * period / 1000)
         times = [at - client.sends[0] for at in client.sends[:4]]
@@ -117,6 +117,8 @@ def short_idle_limit(probe, period, limit, setup=0, lost=0, connections=4):
         peer.idle = None
         client.until(lambda: len(client.sends) >= 6, 4 * period / 1000)
         assert client.connections == connections + 2, client.connections
+        most = client.ask('take')['sockets']
+        assert most == [1, 1], ('TCP and UDP sockets at once', most)
 
 
 def unrelated_ends(probe, ends, connections):
@@ -344,10 +346,13 @@ def counting(probe):
 
 
 def cycles(probe, environment=None):
-    """No descriptor is left or closed twice, whatever ends an association."""
+    """No descriptor is left or closed twice, whatever ends an association.
+
+    A family opens its next pair of sockets only after the last one is closed.
+    """
     refuses = [False]
     with Peer(at=lambda stage, association: not refuses[0] and None) as peer, \
-            Probe(probe, env=environment) as client:
+            Probe(probe, 'sockets', env=environment) as client:
         client.ask(client.server(peer), 'on 10 127.0.0.1,::1')
         client.until(lambda: len(client.sends) >= 4)
         client.ask('off')
@@ -364,7 +369,9 @@ def cycles(probe, environment=None):
             client.ask('off')
         client.wait(0.2)
         assert len(peer.associations) > 60, len(peer.associations)
-        assert client.ask('resources')['descriptors'] == before
+        after = client.ask('resources')
+        assert after['descriptors'] == before
+        assert after['sockets'] == [2, 2], ('TCP and UDP sockets at once', after['sockets'])
 
 
 def unanswered(probe):

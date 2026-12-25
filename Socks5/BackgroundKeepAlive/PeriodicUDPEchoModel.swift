@@ -25,7 +25,7 @@ final class PeriodicUDPEchoModel: @MainActor ObservableObject {
 
     init(store: PeriodicUDPEchoStore? = .init(),
          save: (@MainActor (PeriodicUDPEchoSettings) -> Void)? = nil,
-         prepareObserver: (@Sendable () -> PeriodicUDPEchoService.IOObserver?)? = nil) {
+         prepareObserver: (@Sendable () -> Socks5UDPClient.IOObserver?)? = nil) {
         self.store = save == nil ? store : nil
         self.save = save
         isLoaded = self.store == nil
@@ -40,8 +40,6 @@ final class PeriodicUDPEchoModel: @MainActor ObservableObject {
         }
         load()
     }
-
-    deinit { service.shutdown() }
 
     func setEnabled(_ value: Bool) { edit { $0.enabled = value } }
     func setDestinations(_ value: String) { edit { $0.destinations = value } }

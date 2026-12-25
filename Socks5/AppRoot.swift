@@ -22,8 +22,8 @@ struct AppRoot: View {
                     }, runID: id)
                 }
             }
-                .tabItem { Label("Server", systemImage: "network") }
-                .tag("server")
+            .tabItem { Label("Server", systemImage: "network") }
+            .tag("server")
             BackgroundKeepAliveView(keepAlive: keepAlive, udpEcho: udpEcho,
                                     locationEnabled: $locationEnabled,
                                     audioEnabled: Binding(get: { audioEnabled }, set: { value in

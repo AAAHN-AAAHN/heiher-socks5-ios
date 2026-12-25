@@ -3,10 +3,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Loaded into the test process on Linux. Without a variable it only checks;
@@ -31,6 +33,24 @@ fail (const char *text)
     _exit (70);
 }
 
+/* The program has lost the processor on its way into the system. The file gets
+ * the time at which the call really starts. */
+static void
+hold_up (void)
+{
+    const char *starts = getenv ("UDP_ECHO_LATE");
+    struct timespec now;
+    int fd;
+
+    if (!starts)
+        return;
+    usleep (10000);
+    fd = open (starts, O_WRONLY | O_APPEND);
+    clock_gettime (CLOCK_MONOTONIC, &now);
+    dprintf (fd, "%ld.%09ld\n", (long)now.tv_sec, now.tv_nsec);
+    close (fd);
+}
+
 ssize_t
 send (int fd, const void *data, size_t length, int flags)
 {
@@ -53,6 +73,7 @@ send (int fd, const void *data, size_t length, int flags)
         if (!datagram && length > 3)
             length = 3;
     }
+    hold_up ();
 
     return next (fd, data, length, flags);
 }
@@ -89,6 +110,7 @@ connect (int fd, const struct sockaddr *address, socklen_t length)
 
     if (!next)
         next = dlsym (RTLD_NEXT, "connect");
+    hold_up ();
     res = next (fd, address, length);
     if (!res && getenv ("UDP_ECHO_FAULTS") && is_datagram (fd)) {
         errno = EINTR;

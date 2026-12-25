@@ -37,7 +37,7 @@ struct ListenerEndpointBridge {
                 if address != nil { break }
                 usleep(1000)
             }
-            precondition(address?.host == expected && address!.port != 0)
+            precondition(address == Socks5UDPClient.Address(host: expected, port: address!.port) && address!.port != 0)
             associate(with: address!)
             hev_socks5_server_quit()
             precondition(Socks5ServerEndpoint.resolve(preferIPv4: preferIPv4) == nil)
@@ -48,14 +48,15 @@ struct ListenerEndpointBridge {
 
     private static func associate(with server: Socks5UDPClient.Address) {
         let queue = DispatchQueue(label: "echo.bridge"), ready = DispatchSemaphore(value: 0)
-        let admission = Socks5UDPClient.Admission()
-        let client = Socks5UDPClient(queue: queue, admission: admission,
-                                     generation: admission.begin(enabled: true), onEvent: { event in
+        let admission = Socks5UDPClient.Admission(), sockets = DispatchGroup()
+        let client = Socks5UDPClient(queue: queue, admission: admission, generation: admission.begin(enabled: true),
+                                     sockets: sockets, onEvent: { event in
             guard case .ready = event else { preconditionFailure("\(event)") }
             ready.signal()
-        })
+        }, observe: { _, _, _ in })
         queue.sync { client.start(configuration: .init(server: server), now: DispatchTime.now().uptimeNanoseconds) }
         precondition(ready.wait(timeout: .now() + 5) == .success)
         queue.sync { client.stop() }
+        precondition(sockets.wait(timeout: .now() + 5) == .success)
     }
 }

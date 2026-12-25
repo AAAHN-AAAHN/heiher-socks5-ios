@@ -25,7 +25,7 @@ final class PeriodicUDPEchoStore: @unchecked Sendable {
     private var pending: (PeriodicUDPEchoSettings, Save)?
     private var working = false
 
-    init(url: URL? = nil, queue: DispatchQueue = DispatchQueue(label: "background.udp-echo.storage", qos: .utility)) {
+    init(url: URL? = nil, queue: DispatchQueue = DispatchQueue(label: "Socks5.udp-echo.storage", qos: .utility)) {
         self.url = url
         self.queue = queue
     }

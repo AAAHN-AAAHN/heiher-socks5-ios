@@ -9,14 +9,31 @@ import Glibc
 private final class Trace: @unchecked Sendable {
     private let lock = NSLock()
     private var times = [UInt64](), bytes = [Int](), steps = [UInt64](), states = [[String: Any]]()
+    /// The most TCP and UDP sockets that were open at one step or state, if they are counted.
+    private var sockets = [0, 0]
+    private let countsSockets: Bool
     private var stopAt = 0
     private let stopped = DispatchSemaphore(value: 0), resumed = DispatchSemaphore(value: 0)
+
+    init(countsSockets: Bool) { self.countsSockets = countsSockets }
+
+    private func countSockets() {
+        guard countsSockets else { return }
+        // After the standard streams a program gets the lowest free descriptors. SOCK_STREAM is 1, SOCK_DGRAM is 2.
+        let types = (3..<Int32(64)).map { descriptor in
+            var type: Int32 = 0, length = socklen_t(MemoryLayout<Int32>.size)
+            getsockopt(descriptor, SOL_SOCKET, SO_TYPE, &type, &length)
+            return type
+        }
+        for kind in 1...2 { sockets[kind - 1] = max(sockets[kind - 1], types.filter { $0 == kind }.count) }
+    }
 
     /// A socket call with its bytes, negative if received, or a request for the server or statistics.
     func step(_ count: Int?) {
         lock.lock()
         let now = DispatchTime.now().uptimeNanoseconds
         if let count { times.append(now); bytes.append(count) } else { steps.append(now) }
+        countSockets()
         let stops = stopAt == 1
         stopAt = max(0, stopAt - 1)
         lock.unlock()
@@ -30,6 +47,7 @@ private final class Trace: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         states.append(["at": DispatchTime.now().uptimeNanoseconds, "text": value.text, "count": value.sentCount])
+        countSockets()
     }
 
     func stop(at step: Int) { lock.lock(); stopAt = step; lock.unlock() }
@@ -40,7 +58,7 @@ private final class Trace: @unchecked Sendable {
     func take() -> [String: Any] {
         lock.lock()
         defer { lock.unlock() }
-        let result: [String: Any] = ["at": times, "bytes": bytes, "steps": steps, "states": states]
+        let result: [String: Any] = ["at": times, "bytes": bytes, "steps": steps, "states": states, "sockets": sockets]
         times.removeAll(keepingCapacity: true)
         bytes.removeAll(keepingCapacity: true)
         steps.removeAll(keepingCapacity: true)
@@ -53,8 +71,8 @@ private final class Trace: @unchecked Sendable {
 @main
 private struct UDPEchoProbe {
     static func main() throws {
-        let trace = Trace()
         let option = CommandLine.arguments.dropFirst().first
+        let trace = Trace(countsSockets: option == "sockets")
         let service = PeriodicUDPEchoService(prepareObserver: {
             trace.step(nil)
             switch option {
@@ -63,7 +81,6 @@ private struct UDPEchoProbe {
             default: return { _, count, sent in trace.step(sent ? count : -count) }
             }
         }, onState: { trace.state($0) })
-        defer { service.shutdown() }
         var settings = PeriodicUDPEchoSettings()
         while let line = readLine() {
             let words = line.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
