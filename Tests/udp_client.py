@@ -169,7 +169,7 @@ def finish(control):
 
 
 class Server:
-    """A server process with the configuration that the application writes for its default values."""
+    """A server process with the configuration that the application writes for its default values, except for the ports."""
 
     def __init__(self, binary, directory, fixed=False, main=None, misc=None):
         """A fixed UDP port is the one of TCP. main and misc change or add options."""

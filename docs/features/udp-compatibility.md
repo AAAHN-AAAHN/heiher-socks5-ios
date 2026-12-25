@@ -36,7 +36,7 @@ A datagram of 48,001 bytes makes room for 48,500 bytes. If the largest one after
 
 ### UDP inside the control connection
 
-Clients that know this extension of the engine can send UDP as frames in the TCP connection (command 5). Sizes, names and buffers follow the same rules. The three bytes that are reserved in a datagram carry the lengths of a frame, so they are checked against the address instead.
+Clients that know this extension of the engine can send UDP as frames in the TCP connection (command 5). Sizes, names and buffers follow the same rules. The three bytes that are reserved in a datagram carry the lengths of a frame here. The length of its header must match its address.
 
 A client that has finished sending still receives the answers to its requests until the association has been idle for its time. Without a request before, the association ends at once. It also ends at once after a frame that is malformed, too large for the available memory, or incomplete because the stream ends or pauses for that time. The complete frames before it are still forwarded, but nothing behind it can be read. An answer that cannot be written completely, for example because the client does not take it before the timeout, ends the association as well: behind a cut frame the client could read no other.
 
@@ -57,7 +57,7 @@ A client that has finished sending still receives the answers to its requests un
 | `Patches/hev-udp-peer-filter.patch` | Checks the header and the sender, then settles the peer |
 | `Patches/hev-udp-dynamic-buffer.patch` | Sizes above 1,500 bytes and the return of their memory |
 | `Patches/hev-udp-relay-errors.patch` | Limits an error to its datagram, ends an association that cannot work |
-| `Patches/hev-netaddr-result.patch` | Recognizes the positive resolver errors of Darwin, which led to a crash |
+| `Patches/hev-netaddr-result.patch` | Recognizes the positive resolver errors of Darwin, which would otherwise cause a memory fault |
 | `Patches/hev-udp-domain.patch` | Rejects unusable names and contradictory frame headers |
 | `Patches/hev-udp-fixed-port.patch` | Lets associations of unknown clients share a configured port, but no port that the system chooses |
 | `Patches/hev-udp-idle-timeout.patch` | Sets the default of `udp-new-timeout` to 60 seconds |
@@ -72,29 +72,29 @@ The task of an association owns its one heap buffer. The buffer grows before a d
 
 Upstream keeps ten buffers of 1,500 bytes for each direction on the stack of the task and gives their pages back while the association is idle. That is enough for almost all traffic, so it stays. A permanent buffer for the largest datagram would cost every association 64 KB for each slot. Instead one heap block exists while large datagrams are in use. A batch contains at most one large datagram, which is why one block is enough.
 
-The size of a datagram must be known before it is read, because the rest of a datagram that was cut is lost. Linux tells the size without copying anything. On Darwin the engine peeks at up to 1,500 bytes and asks again if a datagram has at least that size. This costs one more system call for each datagram, on Darwin two for a large one, and Linux loses its reception of several datagrams with one call. It is the main cost of this feature. The other systems that upstream supports cannot tell the size. There a datagram of 1,500 bytes or more reserves the largest size until the next cleanup.
+The size of a datagram must be known before it is read, because the rest of a datagram that was cut is lost. Linux tells the size without copying anything. On Darwin the engine peeks at up to 1,500 bytes and asks again if a datagram has at least that size. This costs one more system call for each datagram, on Darwin two for a large one, and Linux loses its reception of several datagrams with one call. It is the main cost of this feature. On the other systems that upstream supports the engine does not ask for the size, because not every version can tell it. There a datagram of 1,500 bytes or more reserves the largest size until the next cleanup.
 
 The memory rule needs the time of the last need for each step of 500 bytes, which is four bytes per step and no list of packets. The cleanup time is part of the normal wait of the task. There is no timer, thread or lock. A task with a heap buffer wakes up at most once a minute for it, a task without one does not.
 
 Senders are compared in the engine and not by the kernel, because Darwin refuses to connect a socket to port 0. After the peer is settled and the queue is empty, the kernel filters.
 
-Upstream ends an association that never had an answer after a pause of ten seconds, which also cuts one-way traffic. The same 60 seconds as for other associations avoid that. The price is that an abandoned one keeps its two sockets and its task for up to 50 seconds longer.
+Upstream ends an association that never had an answer after a pause of ten seconds, which also cuts one-way traffic. The same 60 seconds as for other associations avoid that. The price is that an abandoned one keeps its sockets and its task for up to 50 seconds longer.
 
 ## Verification contract
 
 | Environment | State |
 | --- | --- |
 | Minimum system | iOS 17.2 |
-| Target system | iPhone with iOS 27, through SideStore or in LiveContainer |
+| Target system | iPhone or iPad with iOS 27, installed through SideStore or run as a guest in LiveContainer |
 | Build | Xcode 27.1 on GitHub Actions; the engine and its tests also with GCC or Clang on Linux |
 | Executed | `Tests/udp_checks.py` on macOS with the buffered transfers that the application uses, and on Linux with both transfer modes of the engine; the functional tests of upstream on Linux |
-| Not executed | The application on an iPhone, in SideStore or in LiveContainer; a session of Moonlight and Sunshine; by the workflow of this repository, the engine on Windows or FreeBSD |
+| Not executed | The application on a device, in SideStore or in LiveContainer; a session of Moonlight and Sunshine; by the workflow of this repository, the engine on Windows or FreeBSD |
 
 `Tests/udp_checks.py --core CORE --mode MODE --out DIR` runs everything for a built engine. It needs Python, a C compiler, Git and IPv6 on the loopback interface.
 
-- C tests include the patched source files unchanged, once with address and undefined behavior sanitizers and once optimized. They compare the rounding and time rules with a complete packet history. They cover failed allocations, every pair of header length and address type of a frame, frames cut at any byte by the end of the stream, an error or a pause, failing sends and receives, first senders, relay ports, scopes and names. Complete associations run from the first registration to the last released byte.
+- C tests include the patched source files unchanged, once with address and undefined behavior sanitizers and once optimized. They compare the rounding and time rules with a complete packet history. They cover failed allocations, answers cut for lack of memory, the return of memory while traffic goes on, every pair of header length and address type of a frame, frames cut at any byte by the end of the stream, an error or a pause, failing sends and receives, first senders, relay ports, scopes and names. Complete associations run from the first registration to the last released byte.
 - One C test runs an association over more than nine minutes with the clock of the buffer running 20 times faster. The sockets, tasks and timers are real.
-- Network tests start the server with the default values of the application, except where a test is about another value. IPv4 and IPv6 clients on the loopback interface use all sizes in both directions, queues of good and bad datagrams, strangers, errors, simultaneous associations, fixed ports, and the end of associations. One association without answers waits the real 60 seconds.
+- Network tests start the server with the default values of the application, but with a free TCP port and, as recommended, UDP port 0; some use a fixed UDP port or other values. IPv4 and IPv6 clients on the loopback interface use all sizes in both directions, queues of good and bad datagrams, strangers, errors, simultaneous associations, fixed ports, and the end of associations. One association without answers waits the real 60 seconds.
 - A benchmark compares the CPU time of small datagrams with the unpatched engine. More than twice the time is a failure. Growing, shrinking and releasing the buffer once must take less than 0.1 milliseconds.
 
 On macOS the tests use the real system calls of Darwin. On Linux they also run the code for Darwin and for the remaining systems, with replaced system calls.
@@ -123,7 +123,7 @@ The socket towards the destinations is bound once, for the address family of the
 
 ## Related documents
 
-- [Baseline of application and engine](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/main-baseline.md)
+- [Shared baseline](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/main-baseline.md)
 - [Build and verification](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/build-and-validation.md)
 - [Documentation rules](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/documentation.md)
 - [Governing principles](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/docs/top-level-principles.md)
