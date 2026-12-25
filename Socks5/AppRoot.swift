@@ -61,9 +61,13 @@ struct AppRoot: View {
 
     var body: some View {
         TabView(selection: settings.binding(\.selectedTab)) {
-            TrafficStatisticsView(isVisible: settings.value.selectedTab == .statistics)
-                .tabItem { Label("Statistics", systemImage: "chart.bar") }
-                .tag(AppSettings.Tab.statistics)
+            VStack {
+                // The app opens this tab if it cannot read the file that names the last one.
+                if settings.errorMessage != nil { SettingsNotice(settings: settings) }
+                TrafficStatisticsView(isVisible: settings.value.selectedTab == .statistics)
+            }
+            .tabItem { Label("Statistics", systemImage: "chart.bar") }
+            .tag(AppSettings.Tab.statistics)
             ScrollView {
                 SettingsNotice(settings: settings)
                 ContentView(configuration: settings.binding(\.server), server: server,

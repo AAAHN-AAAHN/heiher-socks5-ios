@@ -352,8 +352,9 @@ def unread_settings(open_app, receiver):
         app.load(stored)
     app.file.write_text('not JSON')
     with open_app('unread') as app:
-        app.show('Background')
-        now = app.until('the reason', lambda now: reasons(now, 'loaded'))
+        now = app.until('the reason on the first screen', lambda now: reasons(now, 'loaded'))
+        assert reasons(now, 'loaded') == 1 and 'Total' in now['texts'], now
+        now = app.show('Background')
         assert reasons(now, 'loaded') == 1 and AUDIO in now['usable'] and ECHO not in now['usable'] and now['fields'] == 0, now
         app.switch(AUDIO, True)
         app.until('audio', lambda now: now['audio'])

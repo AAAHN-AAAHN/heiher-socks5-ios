@@ -20,7 +20,7 @@
     {"file": "hev-socks5-listener-info.patch", "repository": "."}
   ],
   "owns": [
-    "Socks5.xcodeproj/",
+    "Socks5.xcodeproj/project.pbxproj",
     "Socks5/AppRoot.swift",
     "Socks5/Socks5App.swift",
     "Tests/Integration/"
