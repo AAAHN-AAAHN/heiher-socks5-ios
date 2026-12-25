@@ -92,6 +92,19 @@ extension XCTestCase {
 }
 
 extension XCUIElement {
+    /// Taps until the tap has its effect.
+    ///
+    /// A tap of a test is so short that a control ignores it when iOS delivers its start late. That
+    /// happens to the first tap on a switch of a new process, also in an app with only this switch.
+    @MainActor func tap(until done: () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+        for _ in 0..<3 {
+            tap()
+            // The last check starts after the limit, because the first one can take as long on a busy machine.
+            if waitUntil(30, done) || done() { return }
+        }
+        XCTFail("No effect of \(self)", file: file, line: line)
+    }
+
     /// Replaces the text of a visible field and requires the new text in it.
     ///
     /// A tap puts the caret at the nearest end of a word, so it goes to the end of the text. A busy

@@ -11,18 +11,16 @@ final class ServerControlUITests: XCTestCase {
         let port = app.textFields.element(boundBy: 2)
         enter("99999", in: port, of: app)
         reveal(start, in: app)
-        start.tap()
-        XCTAssertTrue(waitUntil { app.staticTexts[refusal].exists && start.isEnabled && stop.isEnabled })
+        start.tap(until: { app.staticTexts[refusal].exists && start.isEnabled && stop.isEnabled })
         capture("server-refused-port")
         enter("1080", in: port, of: app)
         XCTAssertFalse(waitUntil(2) { serverAnswers() }, "Correcting the port must not start the server")
         XCTAssertTrue(app.staticTexts[refusal].exists && port.isEnabled)
         reveal(start, in: app)
         capture("server-corrected-port-still-stopped")
-        start.tap()
+        start.tap(until: { !start.isEnabled })
         expectServer(in: app, "Start must run the corrected settings")
-        stop.tap()
-        XCTAssertTrue(waitUntil { start.isEnabled && !serverAnswers() })
+        stop.tap(until: { start.isEnabled && !serverAnswers() })
     }
 
     @MainActor func testStartAndStopInBothOrientations() {
@@ -40,11 +38,11 @@ final class ServerControlUITests: XCTestCase {
             XCUIDevice.shared.orientation = orientation
             reveal(start, in: app)
             XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled && stop.isHittable })
-            start.tap()
+            start.tap(until: { !start.isEnabled })
             expectServer(on: ["127.0.0.1", "::1"], in: app, "The listener serves IPv4 and IPv6")
             XCTAssertTrue(waitUntil { shows("Running", running: true) })
             capture("server-running-\(name)")
-            stop.tap()
+            stop.tap(until: { !stop.isEnabled })
             XCTAssertTrue(waitUntil { shows("Stopped", running: false) })
             XCTAssertFalse(serverAnswers() || serverAnswers("::1"), "Stopped means that the port is free")
             capture("server-stopped-\(name)")
@@ -57,14 +55,12 @@ final class ServerControlUITests: XCTestCase {
         let ipv6Only = app.switches["Listen IPv6 only"].firstMatch
         for enabled in [true, false] {
             reveal(ipv6Only, in: app)
-            ipv6Only.tap()
-            XCTAssertTrue(waitUntil { ipv6Only.value as? String == (enabled ? "1" : "0") }, "One tap changes the option")
+            ipv6Only.tap(until: { ipv6Only.value as? String == (enabled ? "1" : "0") })
             reveal(start, in: app)
-            start.tap()
+            start.tap(until: { !start.isEnabled })
             expectServer(on: enabled ? ["::1"] : ["::1", "127.0.0.1"], in: app, "The listener serves the chosen addresses")
             XCTAssertTrue(!enabled || !serverAnswers(), "IPv6 only refuses IPv4")
-            stop.tap()
-            XCTAssertTrue(waitUntil { start.isEnabled && !serverAnswers("::1") })
+            stop.tap(until: { start.isEnabled && !serverAnswers("::1") })
         }
     }
 
@@ -74,8 +70,9 @@ final class ServerControlUITests: XCTestCase {
         guard !app.tabBars.buttons["Settings"].exists else { return }
         let workers = app.textFields.element(boundBy: 0)
         enter("2", in: workers, of: app)
-        reveal(app.buttons["Start"], in: app)
-        app.buttons["Start"].tap()
+        let start = app.buttons["Start"]
+        reveal(start, in: app)
+        start.tap(until: { !start.isEnabled })
         expectServer(in: app, "Start must run the edited settings")
         app.terminate()
         app.launch()
@@ -95,12 +92,12 @@ final class ServerControlUITests: XCTestCase {
         app.launch()
         let start = app.buttons["Start"], stop = app.buttons["Stop"], tab = app.tabBars.buttons["Server"]
         XCTAssertTrue(waitUntil { start.exists || tab.exists })
-        if tab.exists { tab.tap() }
+        if tab.exists { tab.tap(until: { tab.isSelected }) }
         // Neither button is enabled while saved settings are being read.
         XCTAssertTrue(waitUntil { start.exists && (start.isEnabled || stop.isEnabled) })
         if stop.isEnabled {
             reveal(stop, in: app)
-            stop.tap()
+            stop.tap(until: { !stop.isEnabled })
         }
         XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled && !serverAnswers() })
         let fields = app.textFields
@@ -110,8 +107,7 @@ final class ServerControlUITests: XCTestCase {
         let ipv6Only = app.switches["Listen IPv6 only"].firstMatch
         if ipv6Only.value as? String == "1" {
             reveal(ipv6Only, in: app)
-            ipv6Only.tap()
-            XCTAssertTrue(waitUntil { ipv6Only.value as? String == "0" })
+            ipv6Only.tap(until: { ipv6Only.value as? String == "0" })
         }
         return app
     }
