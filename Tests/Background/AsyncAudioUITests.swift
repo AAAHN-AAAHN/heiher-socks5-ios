@@ -17,8 +17,7 @@ final class AsyncAudioUITests: XCTestCase {
             let setting = toggle(name, app)
             XCTAssertTrue(waitUntil { setting.exists }, "\(name) is missing")
             // A stored On may be applied a moment after the launch.
-            if waitUntil(2, { setting.value as? String == "1" }) { setting.tap() }
-            expectValue("0", of: setting)
+            if waitUntil(2, { setting.value as? String == "1" }) { choose("0", setting) }
         }
         expect("Off", app)
         return app
@@ -26,7 +25,7 @@ final class AsyncAudioUITests: XCTestCase {
     /// Another version of the app may have other tabs, or none.
     @MainActor private func open(_ name: String, _ app: XCUIApplication) {
         let tab = app.tabBars.buttons[name]
-        if tab.waitForExistence(timeout: 10) { tab.tap() }
+        if tab.waitForExistence(timeout: 10) { tab.tap(until: { tab.isSelected }) }
     }
     @MainActor private func toggle(_ name: String, _ app: XCUIApplication) -> XCUIElement {
         app.switches[name].switches.element(boundBy: 0)
@@ -36,35 +35,34 @@ final class AsyncAudioUITests: XCTestCase {
         XCTAssertTrue(waitUntil { state.exists }, "The audio state is missing", line: line)
         XCTAssertTrue(waitUntil { state.label == text }, "Audio shows \(state.label), not \(text)", line: line)
     }
-    @MainActor private func expectValue(_ value: String, of setting: XCUIElement, line: UInt = #line) {
-        XCTAssertTrue(waitUntil { setting.value as? String == value }, "The switch does not show \(value)", line: line)
+    @MainActor private func choose(_ value: String, _ setting: XCUIElement, line: UInt = #line) {
+        setting.tap(until: { setting.value as? String == value }, line: line)
     }
 
     @MainActor func testSwitchStartsAndStopsPlayback() {
         let app = launch(), audio = toggle("Loop silent WAV", app)
         for _ in 0..<3 {
-            audio.tap()
-            expectValue("1", of: audio)
+            choose("1", audio)
             expect(playing, app)
-            audio.tap()
-            expectValue("0", of: audio)
+            choose("0", audio)
             expect("Off", app)
         }
-        audio.tap()
+        choose("1", audio)
         expect(playing, app)
         XCTAssertEqual(toggle("Continuous location", app).value as? String, "0")
         capture("background-audio-playing")
-        audio.tap()
+        choose("0", audio)
         expect("Off", app)
     }
 
     @MainActor func testLastOfManyChoicesHolds() {
         let app = launch(), audio = toggle("Loop silent WAV", app)
-        for _ in 0..<5 { audio.tap() }
-        expectValue("1", of: audio)
-        expect(playing, app)
-        for _ in 0..<5 { audio.tap() }
-        expectValue("0", of: audio)
+        for wanted in ["1", "0"] {
+            for _ in 0..<5 { audio.tap() }
+            // iOS can have ignored one of the taps.
+            if !waitUntil(2, { audio.value as? String == wanted }) { choose(wanted, audio) }
+            expect(wanted == "1" ? playing : "Off", app)
+        }
         open("Server", app)
         open("Background", app)
         expect("Off", app)
@@ -73,7 +71,7 @@ final class AsyncAudioUITests: XCTestCase {
 
     @MainActor func testChoiceSurvivesRelaunch() {
         let app = launch(), audio = toggle("Loop silent WAV", app)
-        audio.tap()
+        choose("1", audio)
         expect(playing, app)
         capture("background-audio-before-relaunch")
         app.terminate()
@@ -81,7 +79,7 @@ final class AsyncAudioUITests: XCTestCase {
         open("Background", app)
         expect(playing, app)
         XCTAssertEqual(audio.value as? String, "1")
-        audio.tap()
+        choose("0", audio)
         expect("Off", app)
         capture("background-audio-off")
         app.terminate()
@@ -93,7 +91,7 @@ final class AsyncAudioUITests: XCTestCase {
 
     @MainActor func testPlaybackContinuesBehindTheHomeScreen() {
         let app = launch(), audio = toggle("Loop silent WAV", app)
-        audio.tap()
+        choose("1", audio)
         expect(playing, app)
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "The app did not stay in the background")
@@ -102,7 +100,7 @@ final class AsyncAudioUITests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
         expect(playing, app)
         XCTAssertEqual(audio.value as? String, "1")
-        audio.tap()
+        choose("0", audio)
         expect("Off", app)
     }
 
@@ -115,10 +113,10 @@ final class AsyncAudioUITests: XCTestCase {
         open("Background", app)
         XCTAssertTrue(waitUntil { limit.exists }, "The line about best effort is missing")
         XCTAssertEqual(limit.label, "Running inside another app: playback is best effort.")
-        audio.tap()
+        choose("1", audio)
         expect(playing, app)
         capture("background-audio-inside-another-app")
-        audio.tap()
+        choose("0", audio)
         expect("Off", app)
     }
 

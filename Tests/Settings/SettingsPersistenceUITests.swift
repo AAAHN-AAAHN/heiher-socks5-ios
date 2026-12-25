@@ -13,7 +13,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         for (name, orientation) in orientations {
             XCUIDevice.shared.orientation = orientation
             reveal(start, in: app)
-            start.tap()
+            start.tap(until: { !start.isEnabled })
             expectServer(on: ["127.0.0.1", "::1"], in: app, "The listener serves IPv4 and IPv6")
             openSavedSettings(of: app)
             capture("settings-saved-\(name)")
@@ -22,8 +22,7 @@ final class SettingsPersistenceUITests: XCTestCase {
             open("Server", in: app)
             reveal(stop, in: app)
             XCTAssertTrue(waitUntil { !start.isEnabled && stop.isEnabled })
-            stop.tap()
-            XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled })
+            stop.tap(until: { start.isEnabled && !stop.isEnabled })
             XCTAssertFalse(serverAnswers() || serverAnswers("::1"))
             XCTAssertEqual(app.textFields.element(boundBy: 0).value as? String, "2")
             capture("server-restored-and-stopped-\(name)")
@@ -42,8 +41,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         let port = app.textFields.element(boundBy: 2)
         enter("99999", in: port, of: app)
         reveal(start, in: app)
-        start.tap()
-        XCTAssertTrue(waitUntil { app.staticTexts[refusal].exists })
+        start.tap(until: { app.staticTexts[refusal].exists })
         openSavedSettings(of: app)
         relaunch(app)
         open("Server", in: app)
@@ -57,8 +55,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         expectServer(in: app, "A new launch repeats the saved Start with the corrected port")
         open("Server", in: app)
         reveal(stop, in: app)
-        stop.tap()
-        XCTAssertTrue(waitUntil { start.isEnabled && !serverAnswers() })
+        stop.tap(until: { start.isEnabled && !serverAnswers() })
         openSavedSettings(of: app)
     }
 
@@ -77,14 +74,12 @@ final class SettingsPersistenceUITests: XCTestCase {
         openSettings(of: app)
         swipeUp(to: retry, in: app)
         for _ in 0..<2 {
-            retry.tap()
-            XCTAssertTrue(waitUntil { alert.exists }, "A failed save needs a reason")
+            retry.tap(until: { alert.exists })
             close(alert)
             XCTAssertFalse(waitUntil(3) { alert.exists }, "A closed alert must not return")
         }
         try FileManager.default.removeItem(at: file)
-        retry.tap()
-        XCTAssertTrue(waitUntil { !retry.exists && FileManager.default.fileExists(atPath: file.path) }, "Retry Save must write the file")
+        retry.tap(until: { !retry.exists && FileManager.default.fileExists(atPath: file.path) })
         open("Server", in: app)
         XCTAssertEqual(workers.value as? String, "3")
         enter("2", in: workers, of: app)
@@ -134,7 +129,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         openSavedSettings(of: app)
         press("Import JSON", toSee: cancel, in: app)
         capture("dialog-import")
-        cancel.tap()
+        cancel.tap(until: { !cancel.exists })
         waitUntilClosed(cancel, in: app)
         XCTAssertFalse(alert.waitForExistence(timeout: 2), "Cancelling is not an error")
         pressExport(toSee: save, in: app)
@@ -147,7 +142,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         XCTAssertFalse(alert.waitForExistence(timeout: 2), "Cancelling is not an error")
 
         pressExport(toSee: save, in: app)
-        save.tap()
+        save.tap(until: { !save.exists })
         waitUntilClosed(save, in: app)
         open("Server", in: app)
         enter("3", in: workers, of: app)
@@ -182,12 +177,11 @@ final class SettingsPersistenceUITests: XCTestCase {
         let folder = app.cells["DOC.sidebar.item.On My iPhone"]
         press("Import JSON", toSee: app.buttons["Cancel"].firstMatch, in: app)
         if !file.waitForExistence(timeout: 5) {
-            app.buttons["Browse"].firstMatch.tap()
-            XCTAssertTrue(waitUntil { file.exists || folder.exists }, "Browse must show the folder or the places")
-            if !file.exists { folder.tap() }
+            app.buttons["Browse"].firstMatch.tap(until: { file.exists || folder.exists })
+            if !file.exists { folder.tap(until: { file.exists }) }
         }
         XCTAssertTrue(waitUntil { file.exists && file.isHittable }, "The dialog must offer the exported file")
-        file.tap()
+        file.tap(until: { !file.exists })
     }
 
     /// The file name can appear after the button that saves.
@@ -201,7 +195,7 @@ final class SettingsPersistenceUITests: XCTestCase {
     @MainActor private func press(_ title: String, toSee element: XCUIElement, in app: XCUIApplication) {
         let button = app.buttons[title]
         XCTAssertTrue(waitUntil { button.isHittable && button.isEnabled })
-        button.tap()
+        button.tap(until: { element.exists || !button.isHittable })
         XCTAssertTrue(waitUntil(240) { element.exists && element.isHittable }, "\(title) must open its dialog")
     }
 
@@ -223,7 +217,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         XCTAssertTrue(waitUntil { start.exists && (start.isEnabled || stop.isEnabled) })
         if stop.isEnabled {
             reveal(stop, in: app)
-            stop.tap()
+            stop.tap(until: { !stop.isEnabled })
         }
         XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled && !serverAnswers() })
         for (index, text) in [(0, "2"), (2, "1080")] {
@@ -274,11 +268,7 @@ final class SettingsPersistenceUITests: XCTestCase {
 
     /// iOS ignores a tap on an alert that is still appearing.
     @MainActor private func close(_ alert: XCUIElement) {
-        for _ in 0..<3 where alert.exists {
-            alert.buttons["OK"].tap()
-            if waitUntil(5, { !alert.exists }) { return }
-        }
-        XCTAssertFalse(alert.exists, "OK must close the alert")
+        alert.buttons["OK"].tap(until: { !alert.exists })
     }
 
     /// The last rows of the Settings tab exist only while they are visible.
@@ -303,8 +293,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         let tab = app.tabBars.buttons[name]
         let screen = name == "Server" ? app.buttons["Start"] : app.navigationBars[name]
         XCTAssertTrue(waitUntil { tab.exists && tab.isHittable })
-        tab.tap()
-        XCTAssertTrue(waitUntil { screen.exists }, "\(name) must open")
+        tab.tap(until: { screen.exists })
     }
 
     @MainActor private func reveal(_ element: XCUIElement, in app: XCUIApplication) {

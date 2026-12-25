@@ -197,7 +197,7 @@ private struct BackgroundScreen {
     private func select(tab: String) {
         let button = app.tabBars.buttons[tab]
         XCTAssertTrue(waitUntil { button.exists && button.isHittable }, tab)
-        button.tap()
+        button.tap(until: { button.isSelected })
     }
 
     func showBackground() {
@@ -211,8 +211,7 @@ private struct BackgroundScreen {
         let control = running ? start : stop
         reveal(control)
         XCTAssertTrue(waitUntil { start.isEnabled != stop.isEnabled })
-        if control.isEnabled { control.tap() }
-        XCTAssertTrue(waitUntil { stop.isEnabled == running && start.isEnabled != running })
+        if control.isEnabled { control.tap(until: { stop.isEnabled == running && start.isEnabled != running }) }
         XCTAssertTrue(waitUntil { serverAnswers() == running })
     }
 
@@ -225,7 +224,8 @@ private struct BackgroundScreen {
     func setEcho(_ enabled: Bool) {
         reveal(echo)
         XCTAssertTrue(waitUntil { echo.isEnabled })
-        if echo.value as? String != (enabled ? "1" : "0") { echo.tap() }
+        let value = enabled ? "1" : "0"
+        if echo.value as? String != value { echo.tap(until: { echo.value as? String == value }) }
         expectEcho(enabled)
     }
 
@@ -233,12 +233,10 @@ private struct BackgroundScreen {
         reveal(field, line: line)
         XCTAssertTrue(waitUntil { field.isEnabled }, line: line)
         if field.value as? String == text { return }
-        field.tap()
         let done = app.buttons["background.udpEcho.done"]       // Shown while a field has the focus.
-        XCTAssertTrue(waitUntil { done.exists }, line: line)
+        field.tap(until: { done.exists }, line: line)
         field.enter(text, line: line)
-        done.tap()
-        XCTAssertTrue(waitUntil { !done.exists }, line: line)
+        done.tap(until: { !done.exists }, line: line)
     }
 
     func expectValue(_ value: String, of field: XCUIElement, line: UInt = #line) {
