@@ -47,7 +47,7 @@ jobs:
         if: always()
         with:
           name: checks-${{ matrix.os }}
-          path: artifacts/
+          path: artifacts/**/*.log
 
   product:
     runs-on: xcode-27
