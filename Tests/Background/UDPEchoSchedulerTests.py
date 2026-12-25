@@ -213,7 +213,8 @@ def batches(probe):
         client.until(lambda: len(peer.datagrams) == len(client.sends))
         assert collections.Counter(host for _, host in peer.datagrams[:2000]) == \
             collections.Counter(addresses(2000))
-        sent = len(client.ask('on 30000 ' + ','.join(addresses(1000))) and client.sends)
+        sent = len(client.sends)
+        client.ask('on 30000 ' + ','.join(addresses(1000)))
         client.until(lambda: len(client.sends) == sent + 1000)
         found = groups(client.sends[sent:])
         assert [size for _, size in found] == [BATCH, 1000 - BATCH], found

@@ -14,7 +14,7 @@
   ],
   "owns": [
     "Patches/hev-socks5-listener-info.patch",
-    "Socks5.xcodeproj/",
+    "Socks5.xcodeproj/project.pbxproj",
     "Socks5/AppRoot.swift",
     "Socks5/BackgroundKeepAlive/",
     "Socks5/ContentView.swift",

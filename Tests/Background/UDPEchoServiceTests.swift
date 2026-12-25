@@ -381,13 +381,7 @@ struct UDPEchoServiceTests {
         try await wait { gate.sent == 4 }
         model = nil
         gate.permit(100)
-        try await wait {
-            // After the standard streams, which can be sockets too, a program gets the lowest free descriptors.
-            !(3..<Int32(64)).contains { descriptor in
-                var type: Int32 = 0, length = socklen_t(MemoryLayout<Int32>.size)
-                return getsockopt(descriptor, SOL_SOCKET, SO_TYPE, &type, &length) == 0
-            }
-        }
+        try await wait { openSockets().isEmpty }
         precondition(gate.sent == 4, "\(gate.sent)")
     }
 }

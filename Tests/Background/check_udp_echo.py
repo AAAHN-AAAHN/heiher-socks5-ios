@@ -52,11 +52,12 @@ class Build:
         client, store, service, model, endpoint = (PRODUCT / name for name in (
             'Socks5UDPClient.swift', 'PeriodicUDPEchoStore.swift', 'PeriodicUDPEchoService.swift',
             'PeriodicUDPEchoModel.swift', 'Socks5ServerEndpoint.swift'))
+        sockets = HERE / 'UDPEchoSockets.swift'
         module = self.out / 'module'
         module.mkdir(exist_ok=True)
         shutil.copy(core / 'src/hev-main.h', module)
         shutil.copy(core / 'module.modulemap', module)
-        wrap = ['-Wl,--wrap=hev_task_run'] if LINUX else []
+        wrap = ['-Wl,--wrap=hev_task_run', '-Wl,--wrap=pthread_mutex_lock'] if LINUX else []
         c = ['cc', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread', '-I', core / 'src']
         swift = ['swiftc', '-strict-concurrency=complete', '-warnings-as-errors',
                  '-module-cache-path', self.out / 'module-cache']
@@ -65,9 +66,9 @@ class Build:
             [*c, *wrap, HERE / 'listener_info.c', *libraries, '-o', self.listener],
             [*swift, '-swift-version', '6', '-I', module, client, endpoint, HERE / 'ListenerEndpointBridge.swift',
              *libraries, '-o', self.bridge],
-            [*swift, '-swift-version', '6', '-O', client, store, service, HERE / 'UDPEchoProbe.swift',
+            [*swift, '-swift-version', '6', '-O', client, store, service, sockets, HERE / 'UDPEchoProbe.swift',
              '-o', self.probe]]
-        commands += [[*swift, '-swift-version', version, level, client, store, service, model,
+        commands += [[*swift, '-swift-version', version, level, client, store, service, model, sockets,
                       HERE / 'UDPEchoObservableMocks.swift', HERE / 'UDPEchoServiceTests.swift', '-o', path]
                      for path, (version, level) in self.services.items()]
         if LINUX:

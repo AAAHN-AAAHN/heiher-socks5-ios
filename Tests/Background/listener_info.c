@@ -15,7 +15,19 @@ static char configuration[512];
 static atomic_int server_result, observing, starting;
 
 #ifdef __linux__
-/* Linked with --wrap=hev_task_run: a run starts one task before its worker. */
+/* Linked with --wrap for both functions. A run starts one task before its
+ * worker, and a stop can run in a signal handler, which must not lock. */
+static __thread int stopping;
+int __real_pthread_mutex_lock (pthread_mutex_t *mutex);
+int __wrap_pthread_mutex_lock (pthread_mutex_t *mutex);
+
+int
+__wrap_pthread_mutex_lock (pthread_mutex_t *mutex)
+{
+    assert (!stopping);
+    return __real_pthread_mutex_lock (mutex);
+}
+
 struct HevTask;
 void __real_hev_task_run (struct HevTask *task, void (*entry) (void *),
                           void *data);
@@ -31,6 +43,16 @@ __wrap_hev_task_run (struct HevTask *task, void (*entry) (void *), void *data)
         assert (!hev_socks5_server_listener_info (&info));
     __real_hev_task_run (task, entry, data);
 }
+
+static void
+stop_server (void)
+{
+    stopping = 1;
+    hev_socks5_server_quit ();
+    stopping = 0;
+}
+#else
+#define stop_server hev_socks5_server_quit
 #endif
 
 static void *
@@ -116,9 +138,9 @@ check_run (const char *host, const char *expected, int workers, int ipv6_only)
     assert (ready && !strcmp (info.address, expected));
     assert (info.ipv6_only == ipv6_only);
     connect_and_check_auth (&info);
-    /* The engine can miss a stop before every worker has waited once. */
+    /* The original engine can miss a stop before every worker has waited. */
     usleep (200000);
-    hev_socks5_server_quit ();
+    stop_server ();
     assert (!hev_socks5_server_listener_info (&info));
     assert (!pthread_join (server, NULL));
     assert (atomic_load (&server_result) == 0);
@@ -133,7 +155,7 @@ check_cancelled_start (void)
     snprintf (configuration, sizeof (configuration),
               "main:\n  workers: 1\n  port: 0\n  listen-address: '::1'\n");
     for (int i = 0; i < 20; ++i) {
-        hev_socks5_server_quit ();
+        stop_server ();
         assert (hev_socks5_server_main_from_str (
                     (const unsigned char *)configuration,
                     strlen (configuration)) == 0);
