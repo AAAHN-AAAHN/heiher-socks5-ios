@@ -166,12 +166,20 @@ def composition(root):
     library, project, text = 'HevSocks5Server.xcframework/library.a', 'Socks5.xcodeproj/project.pbxproj', 'import SwiftUI\n'
     record = {'sources': {'.': 40 * '1'}, 'files': {'library.a': hashlib.sha256(b'library').hexdigest()}}
     features = {'name': 'fixture', 'patches': [{'repository': '.', 'file': 'a.patch'}], 'checks': [LOG], 'ui': []}
-    entry = 24 * 'A' + ' /* MainApp.swift in Sources */'
-    objects = entry + ' = {isa = PBXBuildFile; };\n'
+    entry = 'build = {isa = PBXBuildFile; fileRef = swift; };'
+    contents = """{ rootObject = project; objects = {
+        project = {isa = PBXProject; targets = (app); mainGroup = group;};
+        app = {isa = PBXNativeTarget; productType = "com.apple.product-type.application"; name = Socks5; buildPhases = (sources);};
+        sources = {isa = PBXSourcesBuildPhase; files = (build);};
+        group = {isa = PBXGroup; sourceTree = "<group>"; children = (sub);};
+        sub = {isa = PBXGroup; sourceTree = "<group>"; path = Socks5; children = (swift);};
+        swift = {isa = PBXFileReference; path = MainApp.swift; sourceTree = "<group>";};
+        BUILD_ENTRY
+    }; }""".replace('BUILD_ENTRY', entry)
     good = {path: (ROOT / path).read_text() for path in ('Build/check.py', 'Build/repository.py')}
     good |= {'Build/upstream.json': json.dumps(record), 'Build/baseline-framework.json': json.dumps(record), library: 'library',
              'Build/features.json': json.dumps(features), 'Patches/a.patch': 'patch', 'Socks5/MainApp.swift': text,
-             project: objects + f'files = ({entry});\n'}
+             project: contents}
     for name, change, reason, command in [
             ('composition', {}, '', 'composition'),
             ('framework of other sources', {'Build/upstream.json': '{"sources": {}}'}, 'has other engine sources', 'composition'),
@@ -180,15 +188,25 @@ def composition(root):
             ('unknown stage', {'Build/features.json': json.dumps(features | {'checks': [LOG | {'stage': 'nativ'}]})},
              'Unknown stage of tcp: nativ', 'composition'),
             ('repeated name', {'Build/features.json': json.dumps(features | {'checks': [LOG, LOG]})}, 'Duplicate name in checks', 'composition'),
-            ('repeated object', {project: 2 * objects}, 'Duplicate Xcode object', 'composition'),
-            ('file outside the project', {'Socks5/App.swift': text}, 'Not compiled: App.swift', 'composition'),
-            ('file outside the sources', {project: objects}, 'Not compiled: MainApp.swift', 'composition'),
-            ('Swift format', {'Socks5/MainApp.swift': text + '\t\n'}, 'Swift source format: MainApp.swift', 'composition'),
+            ('repeated object', {project: contents.replace(entry, 2 * entry)}, 'Duplicate Xcode object', 'composition'),
+            ('file outside the project', {'Socks5/App.swift': text}, 'Not compiled: Socks5/App.swift', 'composition'),
+            ('file outside the sources', {project: contents.replace('files = (build)', 'files = ()')}, 'Not compiled: Socks5/MainApp.swift', 'composition'),
+            ('wrong relative source path', {project: contents.replace('path = MainApp.swift', 'path = Elsewhere/MainApp.swift')},
+             'Not compiled: Socks5/MainApp.swift', 'composition'),
+            ('duplicate build membership', {project: contents.replace('files = (build)', 'files = (build, build)')},
+             'Duplicate Xcode source path', 'composition'),
+            ('wrong target phase', {project: contents.replace('buildPhases = (sources)', 'buildPhases = ()')},
+             'Expected one Socks5 sources build phase', 'composition'),
+            ('Swift format', {'Socks5/MainApp.swift': text + '\t\n'}, 'Swift source format: Socks5/MainApp.swift', 'composition'),
             ('composition name', {'Build/features.json': json.dumps(features | {'name': '../name'})}, 'Invalid composition name', 'name')]:
         shutil.rmtree(root)
         for path, data in (good | change).items():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_text(data)
+        git(root, 'init', '-q')
+        git(root, 'add', '-A')
+        # Untracked Swift under Socks5 must not count as an application input.
+        (root / 'Socks5/Untracked.swift').write_text('untracked')
         expect(name, root, reason, command)
 
 
@@ -460,6 +478,31 @@ def simulator(folder):
         summary = json.dumps({'passedTests': passed, 'failedTests': failed, 'skippedTests': skipped})
         ui_tests.output = lambda *command, **options: summary
         assert ui_tests.results(folder, 2) == ((passed, failed, skipped) == (2, 0, 0)), summary
+    # One readiness deadline covers partial writes, not merely the first byte.
+    reader, writer = os.pipe()
+    with os.fdopen(reader, 'rb') as stream, os.fdopen(writer, 'wb') as sender:
+        sender.write(b'{"env":'); sender.flush()
+        before = time.monotonic()
+        assert ui_tests.readiness_line(stream, limit=0.1) == b''
+        assert time.monotonic() - before < 2
+        sender.write(b' {}}\n'); sender.flush()
+        assert ui_tests.readiness_line(stream, limit=0.1) == b' {}}'
+    print('PASS partial readiness line deadline')
+    # Distinct names that sanitize identically must preserve both payloads and original manifest.
+    manifest = [{'attachments': [{'exportedFileName': 'one.png', 'suggestedHumanReadableName': 'a/b.png'},
+                                  {'exportedFileName': 'two.png', 'suggestedHumanReadableName': 'a?b.png'}]}]
+    (folder / 'attachments/manifest.json').write_text(json.dumps(manifest))
+    (folder / 'attachments/one.png').write_bytes(b'one')
+    (folder / 'attachments/two.png').write_bytes(b'two')
+    ui_tests.output = lambda *command, **options: json.dumps({'passedTests': 2, 'failedTests': 0, 'skippedTests': 0})
+    assert ui_tests.results(folder, 2)
+    names = json.loads((folder / 'attachment-names.json').read_text())
+    assert len(set(names.values())) == 2
+    assert (folder / 'attachments' / names['one.png']).read_bytes() == b'one'
+    assert (folder / 'attachments' / names['two.png']).read_bytes() == b'two'
+    assert json.loads((folder / 'attachments/manifest.json').read_text()) == manifest
+    assert json.loads((folder / 'test-summary.json').read_text())['passedTests'] == 2
+    print('PASS collision-safe attachment evidence')
     ready = 'import sys; print(\'{"env": {}}\', flush=True); '
     signal.signal(signal.SIGALRM, lambda *_: sys.exit('stopped'))
     for name, function, arguments, reason in [
@@ -487,11 +530,11 @@ def screens(root):
     log = root.parent / 'simctl.log'
     environment = stand_ins(root.parent / 'apple', {
         'plutil': 'cat "$5"',
-        'xcodebuild': 'while [ $# -gt 1 ]; do [ "$1" != -resultBundlePath ] || mkdir "$2"; shift; done',
+        'xcodebuild': 'if [ "$1" = test-without-building ]; then fail="$TEST_FAIL"; fi\nwhile [ $# -gt 1 ]; do [ "$1" != -resultBundlePath ] || mkdir "$2"; shift; done\nexit "${fail:-0}"',
         'xcrun': f'echo "$*" >> "{log}"\ncase $2 in\n'
                  f"list) echo '{json.dumps({'runtimes': [runtime]})}' ;;\n"
-                 'create) echo device ;;\nbootstatus) sleep "$DELAY" ;;\n'
-                 'get) echo "{\\"passedTests\\": $PASSED, \\"failedTests\\": 0, \\"skippedTests\\": 0}" ;;\n'
+                 'create) echo device ;;\nbootstatus) sleep "$DELAY" ;;\nshutdown) exit "$CLEAN_FAIL" ;;\n'
+                 'get) [ "$EXTRACT_FAIL" = 0 ] || exit "$EXTRACT_FAIL"; echo "{\\"passedTests\\": $PASSED, \\"failedTests\\": 0, \\"skippedTests\\": 0}" ;;\n'
                  'export) mkdir "$7" && echo "[]" > "$7/manifest.json" ;;\nesac'})
     objects = {'project': {'targets': ['app'], 'mainGroup': 'group', 'productRefGroup': 'group'}, 'group': {'children': []},
                'app': {'buildConfigurationList': 'list'}, 'list': {'buildConfigurations': ['debug']}, 'debug': {'buildSettings': {}}}
@@ -513,7 +556,7 @@ def screens(root):
         (product / 'commit').write_text(built + '\n')
         log.write_text('')
         process = subprocess.Popen([sys.executable, 'Build/ui_tests.py', test], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   text=True, env=environment | {'PASSED': str(passed), 'DELAY': str(delay)})
+                                   text=True, env=environment | {'PASSED': str(passed), 'DELAY': str(delay), 'CLEAN_FAIL': '0', 'TEST_FAIL': '0', 'EXTRACT_FAIL': '0'})
         while delay and process.poll() is None and 'bootstatus' not in log.read_text():
             time.sleep(0.05)
         if delay:
@@ -525,6 +568,21 @@ def screens(root):
             assert not calls, calls
         else:
             assert calls[:3] == device and calls[-2:] == ['simctl shutdown device', 'simctl delete device'], calls
+        print('PASS', name)
+
+    for name, primary, cleanup, extract, reason in (
+            ('cleanup rejects success', '0', '7', '0', 'FAIL: Simulator cleanup:'),
+            ('extraction preserves failure', '65', '0', '2', 'FAIL: ui-test: 65'),
+            ('cleanup and extraction preserve failure', '65', '7', '2', 'FAIL: ui-test: 65')):
+        (product / 'commit').write_text(head + '\n')
+        log.write_text('')
+        result = subprocess.run([sys.executable, 'Build/ui_tests.py', 'screen'], cwd=root, capture_output=True,
+                                text=True, timeout=30, env=environment | {'PASSED': '1', 'DELAY': '0',
+                                'CLEAN_FAIL': cleanup, 'TEST_FAIL': primary, 'EXTRACT_FAIL': extract})
+        assert result.returncode == 1 and reason in result.stderr, (name, result)
+        assert log.read_text().splitlines()[-2:] == ['simctl shutdown device', 'simctl delete device']
+        if extract != '0': assert 'Result extraction after test failure:' in result.stdout
+        if cleanup != '0': assert 'Simulator cleanup:' in result.stdout
         print('PASS', name)
 
 

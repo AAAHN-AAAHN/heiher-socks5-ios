@@ -212,7 +212,7 @@ private struct BackgroundScreen {
         reveal(control)
         XCTAssertTrue(waitUntil { start.isEnabled != stop.isEnabled })
         if control.isEnabled { control.tap(until: { stop.isEnabled == running && start.isEnabled != running }) }
-        XCTAssertTrue(waitUntil { serverAnswers() == running })
+        XCTAssertTrue(waitUntil { (running ? serverAnswers() : serverRefuses()) })
     }
 
     /// Before the stored settings are loaded the switch is off and disabled.

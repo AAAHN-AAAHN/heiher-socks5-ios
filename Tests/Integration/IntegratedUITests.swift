@@ -122,7 +122,7 @@ final class IntegratedUITests: XCTestCase {
         // The file is written within moments of a choice.
         Thread.sleep(forTimeInterval: 2)
         app.terminate()
-        XCTAssertTrue(waitUntil { !serverAnswers() }, "The server ends with its process")
+        XCTAssertTrue(waitUntil { serverRefuses() }, "The server ends with its process")
         app.launch()
     }
 
@@ -155,7 +155,7 @@ final class IntegratedUITests: XCTestCase {
         let button = running ? start : stop
         reveal(button, in: app)
         if button.isEnabled { button.tap(until: { stop.isEnabled == running && start.isEnabled != running }) }
-        XCTAssertTrue(waitUntil { stop.isEnabled == running && start.isEnabled != running && serverAnswers() == running })
+        XCTAssertTrue(waitUntil { stop.isEnabled == running && start.isEnabled != running && (running ? serverAnswers() : serverRefuses()) })
     }
 
     @MainActor private func set(_ name: String, on: Bool, in app: XCUIApplication) {

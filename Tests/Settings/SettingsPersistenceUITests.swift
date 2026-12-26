@@ -23,13 +23,13 @@ final class SettingsPersistenceUITests: XCTestCase {
             reveal(stop, in: app)
             XCTAssertTrue(waitUntil { !start.isEnabled && stop.isEnabled })
             stop.tap(until: { start.isEnabled && !stop.isEnabled })
-            XCTAssertFalse(serverAnswers() || serverAnswers("::1"))
+            XCTAssertTrue(serverRefuses() && serverRefuses("::1"))
             XCTAssertEqual(app.textFields.element(boundBy: 0).value as? String, "2")
             capture("server-restored-and-stopped-\(name)")
         }
         openSavedSettings(of: app)
         relaunch(app)
-        XCTAssertFalse(waitUntil(2) { serverAnswers() }, "A saved Stop stays stopped")
+        XCTAssertFalse(waitUntil(2) { !serverRefuses() }, "A saved Stop stays stopped")
         open("Server", in: app)
         XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled })
         openSavedSettings(of: app)
@@ -48,14 +48,14 @@ final class SettingsPersistenceUITests: XCTestCase {
         XCTAssertTrue(waitUntil { app.staticTexts[refusal].exists }, "The saved Start is refused again")
         XCTAssertTrue(waitUntil { port.value as? String == "99999" && start.isEnabled && stop.isEnabled })
         enter("1080", in: port, of: app)
-        XCTAssertFalse(waitUntil(2) { serverAnswers() }, "Correcting the port must not start the server")
+        XCTAssertFalse(waitUntil(2) { !serverRefuses() }, "Correcting the port must not start the server")
         XCTAssertTrue(app.staticTexts[refusal].exists)
         openSavedSettings(of: app)
         relaunch(app)
         expectServer(in: app, "A new launch repeats the saved Start with the corrected port")
         open("Server", in: app)
         reveal(stop, in: app)
-        stop.tap(until: { start.isEnabled && !serverAnswers() })
+        stop.tap(until: { start.isEnabled && serverRefuses() })
         openSavedSettings(of: app)
     }
 
@@ -141,7 +141,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         cancel.tap(until: { !cancel.exists })
         waitUntilClosed(cancel, in: app)
         XCTAssertFalse(alert.waitForExistence(timeout: 2), "Cancelling is not an error")
-        pressExport(toSee: save, in: app)
+        press("Export JSON", toSee: save, in: app)
         capture("dialog-export")
         // Cancel is not a button in every version of iOS, but a person can always drag the page away.
         for _ in 0..<3 where save.exists {
@@ -153,9 +153,11 @@ final class SettingsPersistenceUITests: XCTestCase {
         waitUntilClosed(save, in: app)
         XCTAssertFalse(alert.waitForExistence(timeout: 2), "Cancelling is not an error")
 
-        pressExport(toSee: save, in: app)
+        press("Export JSON", toSee: save, in: app)
+        XCTAssertTrue(exportedFiles().isEmpty, "No configuration should have been exported before Save")
         save.tap(until: { !save.exists })
         waitUntilClosed(save, in: app)
+        XCTAssertTrue(waitUntil { exportedFiles().count == 1 }, "Save must create Socks5-settings.json without renaming it")
         open("Server", in: app)
         enter("3", in: workers, of: app)
         openSavedSettings(of: app)
@@ -165,11 +167,9 @@ final class SettingsPersistenceUITests: XCTestCase {
         XCTAssertTrue(waitUntil { workers.value as? String == "2" }, "The exported value must return")
 
         // The system keeps the file in a folder that a Simulator does not hide from the test.
-        let groups = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("../../../Shared/AppGroup").standardized
-        let copies = try FileManager.default.contentsOfDirectory(at: groups, includingPropertiesForKeys: nil)
-            .map { $0.appendingPathComponent("File Provider Storage/Socks5-settings.json") }
-            .filter { FileManager.default.fileExists(atPath: $0.path) }
-        try Data("not JSON".utf8).write(to: XCTUnwrap(copies.first, "On My iPhone must hold the exported file"))
+        let copies = exportedFiles()
+        XCTAssertEqual(copies.count, 1, "On My iPhone must hold exactly one exported file")
+        try Data("not JSON".utf8).write(to: XCTUnwrap(copies.first))
         openSavedSettings(of: app)
         importExportedFile(in: app)
         XCTAssertTrue(waitUntil { alert.exists }, "A refused file needs a reason")
@@ -177,7 +177,7 @@ final class SettingsPersistenceUITests: XCTestCase {
         capture("dialog-refused-file")
         close(alert)
         relaunch(app)
-        XCTAssertFalse(waitUntil(2) { serverAnswers() }, "Cancelled dialogs, exports and imports must preserve Stop")
+        XCTAssertFalse(waitUntil(2) { !serverRefuses() }, "Cancelled dialogs, exports and imports must preserve Stop")
         open("Server", in: app)
         XCTAssertTrue(waitUntil { workers.value as? String == "2" }, "A refused file must change nothing")
         openSavedSettings(of: app)
@@ -196,11 +196,13 @@ final class SettingsPersistenceUITests: XCTestCase {
         file.tap(until: { !file.exists })
     }
 
-    /// The file name can appear after the button that saves.
-    @MainActor private func pressExport(toSee save: XCUIElement, in app: XCUIApplication) {
-        let name = app.textFields["DOCPicker.filenameTextField"]
-        press("Export JSON", toSee: save, in: app)
-        XCTAssertTrue(waitUntil { name.exists && name.value as? String == "Socks5-settings" }, "The dialog must propose a name")
+    /// The system can hide the name field in its save dialog. The actual unrenamed exported file
+    /// is the stronger observation, including on the system version without a visible field.
+    private func exportedFiles() -> [URL] {
+        let groups = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("../../../Shared/AppGroup").standardized
+        return ((try? FileManager.default.contentsOfDirectory(at: groups, includingPropertiesForKeys: nil)) ?? [])
+            .map { $0.appendingPathComponent("File Provider Storage/Socks5-settings.json") }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     /// Opens a system dialog, which stays empty for up to two minutes on a busy machine.
@@ -231,7 +233,7 @@ final class SettingsPersistenceUITests: XCTestCase {
             reveal(stop, in: app)
             stop.tap(until: { !stop.isEnabled })
         }
-        XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled && !serverAnswers() })
+        XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled && serverRefuses() })
         for (index, text) in [(0, "2"), (2, "1080")] {
             let field = app.textFields.element(boundBy: index)
             if field.value as? String != text { enter(text, in: field, of: app) }
@@ -242,7 +244,7 @@ final class SettingsPersistenceUITests: XCTestCase {
     /// A new process, once the old one has left the port. It opens with the Settings tab as the last one.
     @MainActor private func relaunch(_ app: XCUIApplication) {
         app.terminate()
-        XCTAssertTrue(waitUntil { !serverAnswers() && !serverAnswers("::1") })
+        XCTAssertTrue(waitUntil { serverRefuses() && serverRefuses("::1") })
         app.launch()
         XCTAssertTrue(waitUntil { app.buttons["Export JSON"].exists }, "The last tab opens again")
     }
