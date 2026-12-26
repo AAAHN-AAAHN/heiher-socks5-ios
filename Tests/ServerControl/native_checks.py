@@ -11,7 +11,7 @@ import struct
 import subprocess
 import time
 
-from host import HERE, LIMIT, Host, connect, intent_for, libraries, login, negotiate, reach, receive, settings, start, stop, swift
+from host import HERE, LIMIT, Host, connect, intent_for, libraries, login, refused, negotiate, reach, receive, settings, start, stop, swift
 
 TEXT = ("u' :#[]{}/\\\u00e9\u00ad", "p'\u0301 '\u20e3 \uac00\u200c\U0001f468\u200d\U0001f469")
 
@@ -51,13 +51,13 @@ def credentials(host, workers):
     """Unicode text that Swift compares as equal is different to the engine and to its clients."""
     options = settings(workers=workers, authUsername='user', authPassword='\u00e9')
     start(host, options)
-    assert not login(options, authPassword='wrong') and not login(options, authUsername='', authPassword='')
+    assert login(options, authPassword='wrong') is False and login(options, authUsername='', authPassword='') is False
     for username, password in (('user', 'e\u0301'), ('\uac00', 'e\u0301'), ('\u1100\u1161', 'e\u0301'),
                                ('\uac00' * 85, 'x' * 255), TEXT):
         old, options = options, options | dict(authUsername=username, authPassword=password)
         host.apply(options)
         reach('the edited credentials', lambda: login(options))
-        assert not login(old), 'The former credentials are still valid'
+        assert login(old) is False, 'The former credentials are still valid'
     for _ in range(20):
         stop(host, options)
         start(host, options)
@@ -77,7 +77,7 @@ def failed_start(host, workers):
         state = host.apply(options | dict(authPassword='x' * (edit // 2 + 1)))
         assert not state['running'] and state['status'].startswith('Server exited ('), state
     time.sleep(.1)
-    assert login(options) is None, 'An edit started the server'
+    assert refused(options), 'An edit started the server'
     start(host, options)
     with connect(options) as client:
         client.sendall(b'\x05\x01\x02')
@@ -93,16 +93,16 @@ def failed_start(host, workers):
     reach('the refused replacement', lambda: host.turn()['status'].startswith('Use 1-64'))
     for _ in range(40):
         assert not host.apply(invalid, start=True)['running']
-    assert login(options) is None, 'A refused configuration left a server'
+    assert refused(options), 'A refused configuration left a server'
 
     options.update(authUsername='', authPassword='')
     start(host, options)
-    assert not login(options, authUsername='user', authPassword='secret')
+    assert login(options, authUsername='user', authPassword='secret') is False
     stop(host, options)
     for _ in range(100):
         state = host.apply(invalid, running=False, start=True)
         assert not state['running'] and state['status'] == 'Stopped', state
-    assert login(options) is None
+    assert refused(options)
     print(f'PASS: {workers} workers: only Start follows a failed or refused start; a repeated Start keeps its clients')
 
 
@@ -156,7 +156,7 @@ def active_clients(host, workers):
                 changed = options | dict(authPassword='changed')
                 host.apply(changed)
                 reach('the replacement', lambda: login(changed))
-                assert not login(options)
+                assert login(options) is False
             else:
                 stop(host, options)
             for client in clients:
@@ -186,7 +186,7 @@ def late_completion(host, workers):
                 host.turn(failed, started, stopped)
                 reach('Stopped', lambda: not host.turn()['running'])
                 time.sleep(.1)
-                assert login(options) is None, 'A server started after the last Stop'
+                assert refused(options), 'A server started after the last Stop'
                 continue
             reach(f'the server of case {case}', lambda: login(options))
         stop(host, options)

@@ -158,6 +158,11 @@ final class SettingsPersistenceUITests: XCTestCase {
         save.tap(until: { !save.exists })
         waitUntilClosed(save, in: app)
         XCTAssertTrue(waitUntil { exportedFiles().count == 1 }, "Save must create Socks5-settings.json without renaming it")
+        let exported = try XCTUnwrap(exportedFiles().first)
+        let actual = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: exported)) as? NSDictionary)
+        let expected = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: settingsFile())) as? NSDictionary)
+        XCTAssertEqual((actual["server"] as? NSDictionary)?["workers"] as? String, "2")
+        XCTAssertEqual(actual, expected, "Export must preserve every saved setting, not just create a file")
         open("Server", in: app)
         enter("3", in: workers, of: app)
         openSavedSettings(of: app)
@@ -165,6 +170,11 @@ final class SettingsPersistenceUITests: XCTestCase {
         waitUntilClosed(cancel, in: app)
         open("Server", in: app)
         XCTAssertTrue(waitUntil { workers.value as? String == "2" }, "The exported value must return")
+
+        openSavedSettings(of: app)
+        relaunch(app)
+        open("Server", in: app)
+        XCTAssertTrue(waitUntil { workers.value as? String == "2" }, "The imported value must survive relaunch")
 
         // The system keeps the file in a folder that a Simulator does not hide from the test.
         let copies = exportedFiles()

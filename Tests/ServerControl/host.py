@@ -1,6 +1,7 @@
 """Programs that run the app's own sources on this computer, and SOCKS5 clients for their server."""
 import contextlib
 import json
+import os
 from pathlib import Path
 import random
 import re
@@ -55,36 +56,48 @@ class Host:
     """The controller and the engine in a process of their own."""
 
     def __init__(self, program, log):
-        self.process = subprocess.Popen([program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
+        self.process = subprocess.Popen([program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
 
     def __enter__(self):
         return self
 
     def turn(self, *intents):
         """Apply intents within one main-actor turn and return the state after it."""
-        self.process.stdin.write(json.dumps(intents) + '\n')
+        self.process.stdin.write((json.dumps(intents) + '\n').encode())
         self.process.stdin.flush()
-        if not select.select([self.process.stdout], [], [], LIMIT)[0]:
-            raise TimeoutError('The controller does not answer')
-        line = self.process.stdout.readline()
-        if not line:
-            raise RuntimeError(f'The controller ended with {self.process.wait()}')
-        return json.loads(line)
+        deadline = time.monotonic() + LIMIT
+        line = bytearray()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([self.process.stdout], [], [], remaining)[0]:
+                raise TimeoutError('The controller does not answer')
+            part = os.read(self.process.stdout.fileno(), 4096)
+            if not part:
+                raise RuntimeError(f'The controller ended with {self.process.poll()}')
+            line.extend(part)
+            if line.endswith(b'\n'):
+                return json.loads(line)
 
     def apply(self, options, **intent):
         return self.turn(intent_for(options, **intent))
 
     def __exit__(self, failure, *_):
         """The end of the input stops the server and the process."""
-        self.process.stdin.close()
         try:
-            status = self.process.wait(LIMIT)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            status = self.process.wait()
-        self.process.stdout.close()
-        if status and not failure:
-            raise RuntimeError(f'The controller ended with {status}')
+            self.process.stdin.close()
+            try:
+                status = self.process.wait(LIMIT)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                status = self.process.wait(LIMIT)
+            if status:
+                raise RuntimeError(f'The controller ended with {status}')
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            if failure is None:
+                raise
+            sys.stderr.write(str(error) + '\n')
+        finally:
+            self.process.stdout.close()
 
 
 def intent_for(options, running=True, start=False, pause=0):
@@ -148,6 +161,15 @@ def login(options, **changes):
         return None
 
 
+def refused(options):
+    """A closed listener refuses the connection; protocol and other errors do not prove Stop."""
+    try:
+        with connect(options):
+            return False
+    except ConnectionRefusedError:
+        return True
+
+
 def start(host, options):
     host.apply(options, start=True)
     reach('a server with the given credentials', lambda: login(options))
@@ -157,5 +179,5 @@ def stop(host, options):
     """The controller reports Stopped only after the engine has released the port."""
     host.apply(options, running=False)
     reach('Stopped', lambda: not host.turn()['running'])
-    if login(options) is not None:
+    if not refused(options):
         raise AssertionError('The port is still open after Stop')
