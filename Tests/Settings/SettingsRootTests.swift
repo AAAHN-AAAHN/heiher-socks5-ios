@@ -14,6 +14,8 @@ import Foundation
         try await loading()
         try await failedLoad()
         try await fileOperations()
+        try await queuedPickerBeforeOff()
+        try await pickerFromDiscardedWindow()
         try await failedSave()
         check(!EngineProbe.overlapped)
     }
@@ -522,7 +524,45 @@ import Foundation
         await window.expect("the newer import") { (try? saved) == other }
         await noAlert(window, "The error of an older import hides the newer one")
         Provider.answer = { url, _, read in read(url) }
+
         print("PASS: an export holds the saved values, and only the latest file operation reports its outcome")
+    }
+
+    static func queuedPickerBeforeOff() async throws {
+        let start = settings(port: 20021, running: false, tab: .settings)
+        let other = settings(port: 20022, running: true, tab: .settings)
+        let process = try launch(start.encoded()), window = AppWindow(process)
+        await window.expect("the settings") { window.texts.contains("Export JSON") && window.button("Export JSON").enabled }
+        let store = process.storage.values.values.compactMap { $0 as? SettingsStore }.first!
+        let starts = EngineProbe.starts
+        await window.press("Import JSON")
+        let picker = window.importer!
+        picker.isPresented.wrappedValue = false
+        picker.finish(.success(try document(other.encoded())))
+        // The choice was made before Off, but the import task may not have started yet.
+        store.set(\.serverRunning, false)
+        await window.settle(500)
+        check(try saved == start && !store.value.serverRunning && EngineProbe.starts == starts,
+              "An accepted picker started after the newer Off and restored an older Start")
+        print("PASS: a later Off supersedes an accepted picker before its deferred work starts")
+    }
+
+    static func pickerFromDiscardedWindow() async throws {
+        let start = settings(port: 20023, running: false, tab: .settings)
+        let other = settings(port: 20024, running: false, tab: .settings)
+        let process = try launch(start.encoded()), older = AppWindow(process)
+        await older.expect("the settings") { older.texts.contains("Export JSON") && older.button("Export JSON").enabled }
+        await older.press("Import JSON")
+        let picker = older.importer!
+        picker.isPresented.wrappedValue = false
+        let newer = AppWindow(process)
+        await newer.press("Import JSON")
+        await newer.pick(.success(try document(other.encoded())))
+        await newer.expect("the newer import") { (try? saved) == other && !newer.texts.contains("Importing settings...") }
+        picker.finish(.success(try document(start.encoded())))
+        await newer.settle(500)
+        check(try saved == other, "A picker from a discarded window replaced a newer import")
+        print("PASS: a discarded window's picker cannot replace a newer file operation")
     }
 
     static func failedSave() async throws {

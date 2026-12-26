@@ -79,23 +79,15 @@ struct SettingsView: View {
     @ObservedObject var settings: SettingsStore
     @Binding var dialogs: SettingsDialogs
     @State private var document = SettingsDocument(data: Data())
-    @State private var fileRequest: UUID?
     @State private var exportRequest: UUID?
     @State private var importRequest: UUID?
-
-    /// An older picker, export or retry reports nothing any more.
-    private func beginFileRequest() -> UUID {
-        let request = UUID()
-        fileRequest = request
-        return request
-    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     Button("Export JSON") {
-                        let request = beginFileRequest()
+                        let request = settings.beginFileRequest()
                         let snapshot = settings.value
                         dialogs.preparingExport = true
                         Task { @MainActor in
@@ -104,18 +96,18 @@ struct SettingsView: View {
                                 let data = try await Task.detached(priority: .utility) {
                                     try snapshot.encoded()
                                 }.value
-                                guard fileRequest == request else { return }
+                                guard settings.isCurrentFileRequest(request) else { return }
                                 document = SettingsDocument(data: data)
                                 exportRequest = request
                                 dialogs.exporting = true
                             } catch {
-                                if fileRequest == request { dialogs.failure = error.localizedDescription }
+                                if settings.isCurrentFileRequest(request) { dialogs.failure = error.localizedDescription }
                             }
                         }
                     }
                     .disabled(dialogs.preparingExport || settings.loadState != .ready)
                     Button("Import JSON") {
-                        importRequest = beginFileRequest()
+                        importRequest = settings.beginFileRequest()
                         dialogs.importing = true
                     }
                 } header: {
@@ -136,11 +128,11 @@ struct SettingsView: View {
                         Text(error)
                         if settings.loadState == .ready {
                             Button("Retry Save") {
-                                let request = beginFileRequest()
+                                let request = settings.beginFileRequest()
                                 Task { @MainActor in
                                     do { try await settings.flush() }
                                     catch {
-                                        if fileRequest == request { dialogs.failure = error.localizedDescription }
+                                        if settings.isCurrentFileRequest(request) { dialogs.failure = error.localizedDescription }
                                     }
                                 }
                             }
@@ -157,18 +149,16 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .fileImporter(isPresented: $dialogs.importing, allowedContentTypes: [.json]) { [request = importRequest] result in
-                guard let request, fileRequest == request else { return }
+                guard let request, settings.isCurrentFileRequest(request) else { return }
                 switch result {
                 case .success(let file):
-                    // The reason for an older file must not cover this import.
-                    settings.clearImportFailure()
-                    Task { @MainActor in try? await settings.importFile(file) }
+                    settings.requestImport(file, request: request)
                 case .failure(let error): dialogs.failure = error.localizedDescription
                 }
             }
             .fileExporter(isPresented: $dialogs.exporting, document: document, contentType: .json,
                           defaultFilename: "Socks5-settings") { [request = exportRequest] result in
-                guard let request, fileRequest == request else { return }
+                guard settings.isCurrentFileRequest(request) else { return }
                 if case .failure(let error) = result { dialogs.failure = error.localizedDescription }
             }
         }

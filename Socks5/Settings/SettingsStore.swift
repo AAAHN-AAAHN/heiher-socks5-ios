@@ -40,7 +40,8 @@ final class SettingsStore: @MainActor ObservableObject {
     private struct Import: Sendable {
         let file: URL
         let cancellation = Cancellation()
-        let receipt: CheckedContinuation<Void, Error>
+        let number: Int
+        let receipt: CheckedContinuation<Void, Error>?
     }
     /// Cancellation is accepted synchronously, including while file I/O is blocked.
     /// It ends the wait for a file provider, which would hold up every later save.
@@ -97,6 +98,7 @@ final class SettingsStore: @MainActor ObservableObject {
     private var pendingImport: Import?
     private var activeImport: Import?
     private var importCount = 0
+    private var fileRequest: UUID?
     /// The tab opened since the last import was requested. It is newer than the one in the file.
     private var openedTab: AppSettings.Tab?
     private var earlyEdits: [PartialKeyPath<AppSettings>: (inout AppSettings) -> Void] = [:]
@@ -185,26 +187,49 @@ final class SettingsStore: @MainActor ObservableObject {
         }
     }
 
+    /// A file request outlives its window, so a discarded picker cannot supersede a newer one.
+    func beginFileRequest() -> UUID {
+        let request = UUID()
+        fileRequest = request
+        return request
+    }
+
+    func isCurrentFileRequest(_ request: UUID?) -> Bool {
+        request != nil && fileRequest == request
+    }
+
+    /// Register the choice before returning from the picker callback. The disk work remains asynchronous.
+    func requestImport(_ url: URL, request: UUID) {
+        guard isCurrentFileRequest(request) else { return }
+        beginImport(url, receipt: nil)
+    }
+
     /// Validation and storage both run off MainActor. A successful import is
     /// published only after its file commit and if no later choice supersedes it.
     func importFile(_ url: URL) async throws {
+        try await withCheckedThrowingContinuation { (receipt: CheckedContinuation<Void, Error>) in
+            beginImport(url, receipt: receipt)
+        }
+    }
+
+    private func beginImport(_ url: URL, receipt: CheckedContinuation<Void, Error>?) {
         importCount += 1
-        let number = importCount
         importFailure = nil
-        do {
-            try await withCheckedThrowingContinuation { (receipt: CheckedContinuation<Void, Error>) in
-                supersedeImports()
-                openedTab = nil
-                pendingImport = Import(file: url, receipt: receipt)
-                pump()
-            }
-        } catch {
+        supersedeImports()
+        openedTab = nil
+        pendingImport = Import(file: url, number: importCount, receipt: receipt)
+        pump()
+    }
+
+    private func endImport(_ request: Import, error: Error? = nil) {
+        if let error {
             // A file that was chosen meanwhile reports its own outcome.
-            if number == importCount {
+            if request.number == importCount {
                 importFailure = "The file was not imported. " + error.localizedDescription
-                publishChanges()
             }
-            throw error
+            request.receipt?.resume(throwing: error)
+        } else {
+            request.receipt?.resume()
         }
     }
 
@@ -218,7 +243,7 @@ final class SettingsStore: @MainActor ObservableObject {
         activeImport?.cancellation.cancel()
         if let old = pendingImport {
             pendingImport = nil
-            old.receipt.resume(throwing: SettingsError.superseded)
+            endImport(old, error: SettingsError.superseded)
         }
     }
 
@@ -334,7 +359,7 @@ final class SettingsStore: @MainActor ObservableObject {
             busy = false
             activeImport = nil
             if error is RollbackFailure { failedRollback(error) }
-            request.receipt.resume(throwing: error)
+            endImport(request, error: error)
             pump()
         case .success(let prepared):
             let rejection: Error?
@@ -370,11 +395,10 @@ final class SettingsStore: @MainActor ObservableObject {
                     activeImport = nil
                     if case .failure(let error) = cleanup {
                         failedRollback(error)
-                        request.receipt.resume(throwing: error)
+                        endImport(request, error: error)
                     } else {
                         if cleanupMigration { migrationPending = false }
-                        if let rejection { request.receipt.resume(throwing: rejection) }
-                        else { request.receipt.resume() }
+                        endImport(request, error: rejection)
                     }
                     pump()
                 }
