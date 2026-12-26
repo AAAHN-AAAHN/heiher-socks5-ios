@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 
+from integration import Host
 from loopback import prepared_loopback
 
 HERE = Path(__file__).resolve().parent
@@ -63,6 +64,20 @@ def main(core, mode, out):
 
     host = compiled('meter_host', '-O2', HERE / 'ready_worker.c')
     with prepared_loopback():
+        limit = Host(host, out / 'worker-limit', workers=64, port=0)
+        try:
+            ports = list(map(int, limit.command('ports')))
+            assert len(set(ports)) == len(ports) == 64
+            assert all(1 <= port <= 65535 for port in ports)
+        finally:
+            limit.close()
+        for script, flag, value, reason in (
+                ('restart.py', '--cycles', '0', '--cycles must be positive'),
+                ('integration.py', '--workers', '65', '--workers must be between 1 and 64')):
+            result = subprocess.run([sys.executable, HERE / script, '--host', host, '--out', out / 'invalid', flag, value],
+                                    capture_output=True, text=True, timeout=30)
+            assert result.returncode == 2 and reason in result.stderr, result
+        print('PASS: metering fixture worker and cycle boundaries')
         if sys.platform == 'linux':
             clients = [(workers, family, free_port()) for workers in (1, 4, 8) for family in (4, 6)]
             test('accept_reset', variants=('optimized',), arguments=clients)

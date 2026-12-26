@@ -43,4 +43,6 @@ if __name__ == '__main__':
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--cycles', type=int, default=200)
     options = parser.parse_args()
+    if options.cycles < 1:
+        parser.error('--cycles must be positive')
     main(options.host.resolve(), options.out, options.cycles)

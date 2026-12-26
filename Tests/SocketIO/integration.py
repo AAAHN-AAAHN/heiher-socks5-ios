@@ -432,6 +432,8 @@ if __name__ == '__main__':
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--workers', type=int, nargs='+', default=[1, 4, 8])
     options = parser.parse_args()
+    if any(not 1 <= count <= 64 for count in options.workers):
+        parser.error('--workers must be between 1 and 64')
     for count in options.workers:
         for auth in (False, True):
             suite(options.host.resolve(), options.out / f'w{count}-auth{int(auth)}', count, auth)
