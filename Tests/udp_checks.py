@@ -21,7 +21,8 @@ BUILDS = {
     'sanitized': ['-O1', '-g', '-fno-omit-frame-pointer', '-fsanitize=address,undefined', '-fno-sanitize-recover=all'],
     'optimized': ['-O3', '-fstrict-aliasing'],
 }
-PLATFORMS = {'': [], 'darwin': ['-DPLATFORM_PATHS=1'], 'other': ['-DPLATFORM_PATHS=2']}
+PLATFORMS = {'': [], 'darwin': ['-DPLATFORM_PATHS=1'], 'other': ['-DPLATFORM_PATHS=2'],
+             'plain': ['-DNO_UDP_SEGMENT']}
 SOURCES = ['udp_address_conversion', 'udp_buffer_io', 'udp_buffer_live', 'udp_buffer_send', 'udp_buffer_unit',
            'udp_netaddr_errors', 'udp_relay_port', 'udp_sockaddr_unit', 'udp_splicer_lifetime',
            'udp_stream_boundaries']
@@ -55,7 +56,7 @@ def c_tests(core, out):
         jobs += [('udp_gso', build) for build in BUILDS]
         # The code for other systems also runs here.
         jobs += [(source, build, platform) for build in BUILDS for source, platform in (
-            ('udp_buffer_io', 'darwin'), ('udp_buffer_io', 'other'), ('udp_buffer_send', 'darwin'))]
+            ('udp_buffer_io', 'darwin'), ('udp_buffer_io', 'other'), ('udp_buffer_send', 'darwin'), ('udp_gso', 'plain'))]
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         programs = list(pool.map(lambda job: compile_test(core, out, *job), jobs))
     pool = concurrent.futures.ThreadPoolExecutor(len(BUILDS))

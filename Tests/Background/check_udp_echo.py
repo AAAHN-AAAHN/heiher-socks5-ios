@@ -33,6 +33,31 @@ def command(*parts, **options):
     return result.stdout
 
 
+def receiver_contract():
+    """A ready receiver that later dies cannot make a fixture pass."""
+    def child(code, wait=False):
+        receiver = Receiver.__new__(Receiver)
+        body = 'import json, sys; print(json.dumps(dict(ready=True)), flush=True); '
+        receiver.start([sys.executable, '-c', body + ('sys.stdin.read(); ' if wait else '') + f'sys.exit({code})'])
+        if not wait:
+            assert receiver.process.wait(5) == code
+        return receiver
+
+    with child(0, wait=True):
+        pass
+    for primary in (None, SystemExit(0), ValueError('primary failure')):
+        try:
+            with child(7):
+                if primary is not None:
+                    raise primary
+        except RuntimeError as error:
+            assert (primary is None or isinstance(primary, SystemExit)) and 'ended with 7' in str(error)
+        except ValueError as error:
+            assert error is primary and any('ended with 7' in note for note in error.__notes__)
+        else:
+            raise AssertionError('An abnormal receiver exit was accepted')
+
+
 class Build:
     """The test programs, all from the production sources."""
 
@@ -85,7 +110,8 @@ class Build:
 
         return {**{path.name: lambda path=path: service(path) for path in self.services},
                 'listener information': lambda: command(self.listener, timeout=90),
-                'listener address in Swift': lambda: command(self.bridge, timeout=60)}
+                'listener address in Swift': lambda: command(self.bridge, timeout=60),
+                'receiver process cleanup': receiver_contract}
 
 
 def run(tests, workers, repeats=True):
