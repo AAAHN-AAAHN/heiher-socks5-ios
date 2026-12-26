@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 from repository import FEATURES, ROOT, execute
 
@@ -101,16 +102,39 @@ def simulator(model):
     runtime, kind = [(item, kind) for item in runtimes if item['isAvailable'] and item['name'].startswith('iOS 27')
                      for kind in item['supportedDeviceTypes'] if kind['name'] == model][-1]
     device = output('xcrun', 'simctl', 'create', 'Socks5 UI tests', kind['identifier'], runtime['identifier'])
-    print(f'{kind["name"]}, {runtime["name"]} ({runtime["buildversion"]}), {output("xcodebuild", "-version")}', flush=True)
     try:
+        print(f'{kind["name"]}, {runtime["name"]} ({runtime["buildversion"]}), {output("xcodebuild", "-version")}', flush=True)
         output('xcrun', 'simctl', 'boot', device, limit=120)
         yield device
     finally:
+        primary = sys.exc_info()[0] is not None
+        errors = []
         for action in ('shutdown', 'delete'):
             try:
-                subprocess.run(['xcrun', 'simctl', action, device], timeout=30)
-            except subprocess.TimeoutExpired as error:
-                print('Simulator cleanup:', error, flush=True)
+                subprocess.run(['xcrun', 'simctl', action, device], timeout=30, check=True)
+            except (subprocess.SubprocessError, OSError) as error:
+                errors.append(f'{action}: {error}')
+        if errors:
+            message = 'Simulator cleanup: ' + '; '.join(errors)
+            print(message, flush=True)
+            if not primary:
+                raise SystemExit('FAIL: ' + message)
+
+
+def readiness_line(stream, limit=30):
+    """Read a complete readiness line, including newline, within one deadline."""
+    end = time.monotonic() + limit
+    data = bytearray()
+    while True:
+        remaining = end - time.monotonic()
+        if remaining <= 0 or not select.select([stream], [], [], remaining)[0]:
+            return b''
+        part = os.read(stream.fileno(), 4096)
+        if not part:
+            return b''
+        data.extend(part)
+        if b'\n' in data:
+            return bytes(data.split(b'\n', 1)[0])
 
 
 @contextmanager
@@ -122,35 +146,55 @@ def fixture(command, out):
     with (out / 'fixture.log').open('wb') as log:
         process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=log)
         try:
-            ready = select.select([process.stdout], [], [], 30)[0]
-            line = process.stdout.readline() if ready else b''
+            line = readiness_line(process.stdout)
             if not line:
                 raise SystemExit('FAIL: the fixture is not ready: ' + (out / 'fixture.log').read_text())
             yield {'TEST_RUNNER_' + key: str(value) for key, value in json.loads(line)['env'].items()}
         finally:
-            process.terminate()
+            primary = sys.exc_info()[0] is not None
             try:
-                status = process.wait(10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                status = process.wait()
-    if status not in (0, -signal.SIGTERM):
-        raise SystemExit(f'FAIL: fixture ended with {status}: ' + (out / 'fixture.log').read_text())
+                if process.poll() is None:
+                    process.terminate()
+                try:
+                    status = process.wait(10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    status = process.wait(10)
+                if status not in (0, -signal.SIGTERM):
+                    raise RuntimeError(f'fixture ended with {status}: ' + (out / 'fixture.log').read_text())
+            except (OSError, subprocess.SubprocessError, RuntimeError) as error:
+                print(f'Fixture cleanup: {error}', flush=True)
+                if not primary:
+                    raise SystemExit(f'FAIL: {error}') from error
+            finally:
+                process.stdout.close()
 
 
 def results(out, count):
     """Every test method ran and passed; screenshots get their readable names."""
     bundle = out / 'UI.xcresult'
-    summary = json.loads(output('xcrun', 'xcresulttool', 'get', 'test-results', 'summary', '--path', bundle, limit=180))
+    raw = output('xcrun', 'xcresulttool', 'get', 'test-results', 'summary', '--path', bundle, limit=180)
+    (out / 'test-summary.json').write_text(raw + '\n')
+    summary = json.loads(raw)
     for failure in summary.get('testFailures', []):
         print('FAILED', failure.get('testName'), failure.get('failureText'), flush=True)
     folder = out / 'attachments'
     output('xcrun', 'xcresulttool', 'export', 'attachments', '--path', bundle, '--output-path', folder, limit=180)
+    renamed = {}
     for test in json.loads((folder / 'manifest.json').read_text()):
         for item in test['attachments']:
             # A failure adds the names of the elements it looked for, and these contain quotation marks.
             name = re.sub(r'[^\w. -]', '_', item['suggestedHumanReadableName'])
-            (folder / item['exportedFileName']).rename(folder / name)
+            original = item['exportedFileName']
+            candidate = name if name not in ('', '.', '..') else 'attachment'
+            serial = 1
+            while (folder / candidate).exists() and candidate != original:
+                serial += 1
+                candidate = f'{serial}-{name}'
+            if candidate != original:
+                (folder / original).rename(folder / candidate)
+            renamed[original] = candidate
+    (out / 'attachment-names.json').write_text(json.dumps(renamed, indent=2) + '\n')
     found = [summary[key] for key in ('passedTests', 'failedTests', 'skippedTests')]
     print('passed, failed, skipped:', found, flush=True)
     return found == [count, 0, 0]
@@ -180,7 +224,14 @@ def main(name):
             try:
                 run(out / 'ui-test.log', 900, 'xcodebuild', 'test-without-building', *build, '-resultBundlePath',
                     out / 'UI.xcresult', '-collect-test-diagnostics', 'never', env=env)
-            finally:
+            except BaseException:
+                if (out / 'UI.xcresult').exists():
+                    try:
+                        results(out, count)
+                    except Exception as error:
+                        print(f'Result extraction after test failure: {error}', flush=True)
+                raise
+            else:
                 passed = (out / 'UI.xcresult').exists() and results(out, count)
         if not passed:
             raise SystemExit(f'FAIL: {name}: expected {count} passed tests')
