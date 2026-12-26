@@ -5,10 +5,10 @@
     "feature/traffic-statistics": "4d15db933ac1c81eb1efaf516508c478c4dfb348",
     "feature/background": "706d60605899f9b7daad5390927828395abf3573",
     "feature/server-control": "12eef45ceeb841a44856c4924fa803abc55112dd",
-    "feature/settings-persistence": "cb1faf152bf07edecd3069907c0db685242db128",
+    "feature/settings-persistence": "cb55ddd2ea0b5e3f36ac609e39147cd6ccf1e5aa",
     "feature/app-icon": "09048d29a638ab9ead03366f892c85ea38b43fdd"
   },
-  "frozen_source": "12350ec1f31c099ff1680ab639de53447437acce",
+  "frozen_source": "5dd4dff7879037d61fac93f8f84f10ad5fc6345a",
   "owned_documents": [
     "README.md",
     "docs/features/integrated.md"
