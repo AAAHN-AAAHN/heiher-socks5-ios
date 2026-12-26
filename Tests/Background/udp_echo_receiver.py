@@ -5,11 +5,14 @@ As a program it is the host fixture of PeriodicUDPEchoUITests.swift: it prints t
 takes its commands and runs until SIGTERM. The native tests use the Receiver class.
 """
 import json
+import os
 import select
 import shutil
+import signal
 import socket
 import subprocess
 import sys
+import time
 
 COMMANDS = ('reply', 'drop', 'snapshot')
 
@@ -69,19 +72,31 @@ class Receiver:
             self.start(['sudo', '-n', *command])
 
     def start(self, command):
-        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        self.answer()
-
-    def answer(self):
-        ready = select.select([self.process.stdout], [], [], 30)[0]
-        line = self.process.stdout.readline() if ready else ''
-        if not line:
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            if self.answer() != {'ready': True}:
+                raise RuntimeError('The UDP receiver sent an invalid readiness response')
+        except BaseException:
             self.close()
-            raise EOFError('The UDP port 7 receiver ended or did not answer')
-        return json.loads(line)
+            raise
+
+    def answer(self, limit=30):
+        deadline = time.monotonic() + limit
+        line = bytearray()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([self.process.stdout], [], [], remaining)[0]:
+                break
+            part = os.read(self.process.stdout.fileno(), 4096)
+            if not part:
+                break
+            line.extend(part)
+            if line.endswith(b'\n'):
+                return json.loads(line)
+        raise EOFError('The UDP port 7 receiver ended or did not answer')
 
     def ask(self, command='snapshot'):
-        self.process.stdin.write(command + '\n')
+        self.process.stdin.write((command + '\n').encode())
         self.process.stdin.flush()
         return self.answer()
 
@@ -91,7 +106,9 @@ class Receiver:
             self.process.wait(5)
         except subprocess.TimeoutExpired:
             self.process.kill()
-            self.process.wait()
+            self.process.wait(5)
+        finally:
+            self.process.stdout.close()
 
     def __enter__(self):
         return self
@@ -119,4 +136,5 @@ if __name__ == '__main__':
     if sys.argv[1:2] == ['--receive']:
         receive(sys.argv[2:])
     else:
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
         main()

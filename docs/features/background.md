@@ -97,7 +97,7 @@ Echo works on one serial queue with one timer that is armed only for the next du
 
 A relay keeps unread datagrams in its socket buffer. More than 512 destinations of one family are therefore sent in batches of 512, which are spread over nine tenths of the period and at most one second apart. A round never overlaps the next one.
 
-The application's server ends an association after 60 seconds without a datagram. Rounds use one association while no more than 55 seconds lie between the last datagram of one and the start of the next. After a longer pause a round gets an association of its own by design: the service opens it five seconds before the round and sends no traffic to keep the old one alive. After a suspension of the application beyond the limit it opens a new one at once. An association that ends unused for another reason is replaced in time for the next round. Two such ends in a row after a similar pause count as the shorter limit of another server.
+The application's server ends an association after 60 seconds without a datagram. Echo reuses a live association, even after a long pause, without sending extra traffic to keep it alive. While the same configuration and address family remain in use, only an observed control or relay failure ends the association. After an unused association actually ends, Echo prepares the next connection for the original round grid. Two similar ends indicate a shorter idle limit. Measured setup time helps schedule the next reachable round when the immediate one cannot be reached. A round that passes without a connection is skipped, never added to a later round.
 
 ## Verification contract
 
@@ -133,7 +133,7 @@ iOS asks for access to the local network when the first datagram goes to an addr
 
 Complete arrival is tested up to 16,384 datagrams per second and for 65,536 datagrams in five seconds. More, such as 65,536 per second, can exceed what a busy server reads in time. The system then drops the rest, which still counts as sent. The rate that an iPhone sustains is not measured.
 
-The relay of a server must have the address family of the connection to it; otherwise the state text names this limit, or says that the server rejected the association. With another server that ends unused associations sooner, usually up to two rounds are lost before its limit is known. The server screen writes credentials between single quotes, so a name or password that contains one reaches the engine changed or not at all.
+The relay of a server must have the address family of the connection to it; otherwise the state text names this limit, or says that the server rejected the association. With another server that ends unused associations sooner, rounds during setup may be lost when the actual end is too close to the next round, especially if setup itself is slow. The server screen writes credentials between single quotes, so a name or password that contains one reaches the engine changed or not at all.
 
 With destinations of both address families Echo opens two connections at once. If they are the first ones after the launch, the original engine can end the process, as the [README of main](https://github.com/AAAHN-AAAHN/heiher-socks5-ios/blob/main/README.md#operation-and-limitations) explains. Server control removes both limits.
 

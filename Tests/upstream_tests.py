@@ -29,7 +29,7 @@ def run(core, *options):
     count = re.search(r'^Ran (\d+) tests? ', result.stdout, re.M)
     failed = set(re.findall(r'^(?:FAIL|ERROR): (\S+) ', result.stdout, re.M))
     # A module that cannot be loaded has a dotted name. A failed cleanup has none, only the exit status shows it.
-    if (not count or 'skipped=' in result.stdout or bool(result.returncode) != bool(failed)
+    if (not count or not int(count[1]) or 'skipped=' in result.stdout or bool(result.returncode) != bool(failed)
             or any('.' in name for name in failed)):
         raise SystemExit('FAIL: the suite did not run completely')
     return int(count[1]), failed
@@ -41,7 +41,7 @@ def main(core):
     count, failed = run(core)
     if len(failed - replaced) <= 3:
         for test in sorted(failed - replaced):
-            if not any(test in run(core, '-k', test)[1] for _ in range(3)):
+            if all(not run(core, '-k', test)[1] for _ in range(3)):
                 failed.remove(test)
                 print(f'NOTE: {test} failed once, then passed three times alone')
     if failed != replaced:

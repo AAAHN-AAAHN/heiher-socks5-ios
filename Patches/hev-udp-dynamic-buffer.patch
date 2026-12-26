@@ -1,5 +1,5 @@
 diff --git a/src/hev-socks5-udp.c b/src/hev-socks5-udp.c
-index 6adbd17a3a1f92577ad9294fe5d9b69f1e0c53f1..7f7a3fb908627e20f916f8bdf92d2aa06df9fe14 100644
+index dc694aa51a12de03f85976ce1ffdc30bbe1f6a9f..e7c790628522d5341144ed253847e8e76b52a7a1 100644
 --- a/src/hev-socks5-udp.c
 +++ b/src/hev-socks5-udp.c
 @@ -29,14 +29,29 @@

@@ -245,6 +245,13 @@ final class Socks5UDPClient: @unchecked Sendable {
         }
     }
 
+    /// One nonblocking check before a due round, never an Echo reply probe.
+    func checkControl() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard phase == .ready else { return }
+        readTCP()
+    }
+
     func stop() {
         dispatchPrecondition(condition: .onQueue(queue))
         phase = .closed

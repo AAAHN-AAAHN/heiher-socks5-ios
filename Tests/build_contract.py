@@ -307,6 +307,8 @@ def upstream(root, core):
     for name, runs, reason in [('replaced test', [[old, ran, 'FAILED (failures=1)']], None),
                                ('failure by chance', [[old, new, ran]] + 3 * [[alone, 'OK']], None),
                                ('new failure', [[old, new, ran], [new, alone]], unexpected),
+                               ('retry other failure', [[old, new, ran], [many[0], alone]], unexpected),
+                               ('zero tests', [['Ran 0 tests in 1s', 'OK']], 'did not run completely'),
                                ('frequent failure', [[old, new, ran], [alone], [alone], [new, alone]], unexpected),
                                ('many failures', [[old, *many, ran]], "failed: ['test_new0', 'test_new1', 'test_new2', 'test_new3']"),
                                ('stale declaration', [[ran, 'OK']], "failed: [], declared but passed: ['test_old']"),

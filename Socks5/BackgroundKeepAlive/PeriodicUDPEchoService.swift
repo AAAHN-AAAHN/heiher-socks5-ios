@@ -43,6 +43,8 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
         var client: Socks5UDPClient?
         let sockets = DispatchGroup()   // Its open sockets, which outlive the client for a moment.
         var usedAt: UInt64?         // Last use of a ready association.
+        var setupStarted: UInt64 = 0
+        var setupDuration: UInt64 = 0
         var idleEnd: UInt64 = 0     // How long the last association was unused when it ended.
         var retries = 0
         var retryAt: UInt64?        // Without a client, when to connect again.
@@ -85,8 +87,7 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
     private var idleLimit = PeriodicUDPEchoService.serverIdleLimit
     private static let payload: [UInt8] = [0]
     private static let second: UInt64 = 1_000_000_000
-    /// The app's server ends an association that was unused for this long. One
-    /// that pauses for almost as long is replaced in time for its next round.
+    /// The app's server ends an association that was unused for this long.
     private static let serverIdleLimit = 60 * second
     /// Datagrams handed to a relay at once. Its receive buffer holds this many
     /// unread ones; a larger round would overflow it before the server reads.
@@ -166,6 +167,7 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
             if reconnects {
                 close(slot)
                 slot.idleEnd = 0
+                slot.setupDuration = 0
                 slot.retries = 0
             }
             slot.cursor = nil
@@ -305,7 +307,6 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
         for (index, targets) in plan.targets.enumerated() {
             let slot = slots[index]
             guard !targets.isEmpty else { close(slot); continue }
-            if let renewal = renewal(of: slot, now: now), now >= renewal { close(slot) }
             if let client = slot.client {
                 client.advance(now: now)
             } else if slot.retryAt.map({ now >= $0 }) ?? true {
@@ -316,6 +317,7 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
                     self?.event(event, index: index)
                 }, observe: observer)
                 slot.client = client
+                slot.setupStarted = now
                 client.start(configuration: server, now: now)
             }
             sendBatch(slot, to: targets, every: plan.interval, generation: current.generation)
@@ -323,24 +325,15 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
         showProgress()
     }
 
-    /// How long before a round its connection is replaced.
+    /// Lead time to reconnect after an observed end, before the next round.
     private var renewalLead: UInt64 { min(Socks5UDPClient.setupLimit, idleLimit / 2) }
-
-    /// When to replace an association that will have paused for too long at its
-    /// next round. Nil while that round can use it, even if its timer is late.
-    private func renewal(of slot: Slot, now: UInt64) -> UInt64? {
-        guard slot.cursor == nil, let usedAt = slot.usedAt else { return nil }
-        let round = slot.nextRound ?? now
-        if round - usedAt > idleLimit - renewalLead { return round - renewalLead }
-        // After a suspension the server may have ended it already.
-        return now - usedAt > idleLimit ? now : nil
-    }
 
     private func event(_ event: Socks5UDPClient.Event, index: Int) {
         let slot = slots[index]
         let now = DispatchTime.now().uptimeNanoseconds
         switch event {
         case .ready:
+            slot.setupDuration = now - slot.setupStarted
             slot.usedAt = now
             slot.retries = 0
             slot.error = nil
@@ -359,8 +352,12 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
                 // One unused association can end for any reason. A second end in a
                 // row after a similar pause shows the limit of the server.
                 if max(before, pause) - min(before, pause) <= pause / 8 { idleLimit = min(idleLimit, before, pause) }
-                // Connect again in time for the next round, or now if that is near.
-                slot.retryAt = max(now + renewalLead, round) - renewalLead
+                // If the measured setup cannot finish for the next grid point, prepare
+                // for the following reachable point. Never close a live association.
+                let lead = min(Socks5UDPClient.setupLimit, max(renewalLead, slot.setupDuration))
+                let earliest = Self.after(now, slot.setupDuration)
+                let due = plan.map { Self.next(round, every: $0.interval, after: earliest - 1) } ?? round
+                slot.retryAt = max(Self.after(now, lead), due) - lead
             } else {
                 slot.sent = false
                 slot.error = message
@@ -380,6 +377,12 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
         guard let client = slot.client, client.isReady, !slot.blocked else { return }
         let start = DispatchTime.now().uptimeNanoseconds
         if slot.cursor == nil, slot.nextRound.map({ start >= $0 }) ?? true {
+            // A timer may run before a queued control EOF after suspension.
+            // Observe the real control boundary; elapsed idle time is not an end.
+            if let usedAt = slot.usedAt, start - usedAt >= idleLimit - renewalLead {
+                client.checkControl()
+                guard client.isReady else { return }
+            }
             // This association has outlived the pause after which the last one ended.
             if let usedAt = slot.usedAt, start - usedAt > slot.idleEnd { slot.idleEnd = 0 }
             slot.cursor = 0
@@ -460,11 +463,9 @@ final class PeriodicUDPEchoService: @unchecked Sendable {
         }
         include(countPublicationAt)
         // A blocked round is driven by readiness, not by repeated wakeups.
-        let now = DispatchTime.now().uptimeNanoseconds
         for slot in slots {
             include(slot.retryAt)
             include(slot.client?.setupDeadline)
-            include(renewal(of: slot, now: now))
             guard slot.client?.isReady == true, !slot.blocked else { continue }
             include(slot.cursor == nil ? slot.nextRound : slot.batchAt)
         }

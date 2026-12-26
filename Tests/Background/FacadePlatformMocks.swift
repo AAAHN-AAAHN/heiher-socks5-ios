@@ -128,7 +128,8 @@ struct UIBackgroundTaskIdentifier: RawRepresentable, Hashable, Sendable {
         let id = sim.use { world -> Int in
             world.begun.append((name, Thread.isMainThread))
             guard !world.refuses else { return 0 }
-            world.tasks[world.begun.count] = expirationHandler ?? {}
+            let emptyHandler: @MainActor @Sendable () -> Void = {}
+            world.tasks[world.begun.count] = expirationHandler ?? emptyHandler
             return world.begun.count
         }
         sim.waitIfHeld()
