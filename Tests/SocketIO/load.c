@@ -281,6 +281,7 @@ static void
 open_idle (int server)
 {
     long used[2] = { 0 };
+    int same = 0;
 
     for (int i = 0; i < count; i++)
         request (bound_socket (SOCK_STREAM), server, 3, 9);
@@ -289,13 +290,17 @@ open_idle (int server)
 
     /* The servers give back the stacks after one idle second, on a busy machine
      * later, so the memory has to stay the same for a while. */
-    for (int i = 0, same = 0; i < 60 && same < 3; i++) {
+    for (int i = 0; i < 60 && same < 3; i++) {
         long last[2] = { used[0], used[1] };
 
         sleep (1);
         used[0] = memory (pids[0]);
         used[1] = memory (pids[1]);
         same = memcmp (used, last, sizeof (used)) ? 0 : same + 1;
+    }
+    if (same < 3) {
+        fputs ("Idle memory did not stabilize within 60 seconds\n", stderr);
+        exit (EXIT_FAILURE);
     }
     printf ("%ld %ld\n", used[0], used[1]);
 }
