@@ -470,6 +470,25 @@ import Foundation
         await window.expect("the import") { (try? saved) == other }
         exporter.finish(.failure(SettingsError.invalid("Old error")))
         await noAlert(window, "The error of an older export covers a newer import")
+
+        // The picker can also report its result after it has closed and a newer
+        // dialog has completed. Neither a stale URL nor its error may be adopted.
+        let delivered = settings(port: 20020, running: false, tab: .settings)
+        for (result, expected) in [(Result<URL, any Error>.success(try document(start.encoded())), delivered),
+                                   (.failure(SettingsError.invalid("Old provider error")), other)] {
+            await window.press("Import JSON")
+            await window.expect("the older picker") { window.importer != nil }
+            let older = window.importer!
+            older.isPresented.wrappedValue = false
+            await window.settle()
+            await importing(.success(try document(expected.encoded())))
+            await window.expect("the completed newer import") {
+                (try? saved) == expected && !window.texts.contains("Importing settings...")
+            }
+            older.finish(result)
+            await noAlert(window, "The outcome of an older picker covers a newer import")
+            check(try saved == expected, "The URL of an older picker replaced newer settings")
+        }
         exporter = await export()
         check(try AppSettings.decoded(exporter.data) == other, "A later export holds older settings")
         await finish(exporter)

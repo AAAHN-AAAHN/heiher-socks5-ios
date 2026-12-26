@@ -139,6 +139,13 @@ extension AppWindow {
         return text
     }
 
+    /// The chosen file completion as it was when the picker was presented.
+    var importer: ImporterElement? {
+        var found: ImporterElement?
+        visit { node, _ in if let importer = node.element as? ImporterElement { found = importer } }
+        return found
+    }
+
     /// The document the exporter offers, and its completion as it was when it was presented.
     var exporter: ExporterElement? {
         var found: ExporterElement?
