@@ -333,6 +333,8 @@ def main():
     parser.add_argument('--repeat', type=int, default=1, help='runs of each case')
     parser.add_argument('--jobs', type=int, default=2, help='cases that run at the same time')
     options = parser.parse_args()
+    if options.repeat < 1:
+        parser.error('--repeat must be positive')
     failures = runs = 0
     if not root_view():
         print('NOT RUN: facade/root-*, because the owner of the settings tests how it stores the choice')
