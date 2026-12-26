@@ -3,7 +3,7 @@
   "parents": {
     "feature/udp-compat": "d78c95d6b12528480d6c02937451f6c0ca3e3e4a"
   },
-  "frozen_source": "f9238b83137cc940b75432ea7dac9a3fad16b90d",
+  "frozen_source": "478ff587a78bc407226c4ae1912d8d0acda65571",
   "owned_documents": [
     "README.md",
     "docs/features/traffic-statistics.md"
