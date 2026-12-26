@@ -77,7 +77,7 @@ To update an original project, change its commits in `Build/upstream.json` on ma
 
 A push run and a run that packages the IPA also require that the recorded parents are the current heads of the parent branches, so push a parent before or together with its children. Test limits are not raised to make a slow run pass; repeat the affected job instead.
 
-The UI runner preserves test summaries and distinct attachment filenames, reports a fixture or device cleanup failure, and preserves the original test failure if evidence extraction also fails.
+A command that reports success while its process group still has children fails verification; the group is stopped. The UI runner preserves test summaries and distinct attachment filenames, reports a fixture or device cleanup failure, and preserves the original test failure if evidence extraction also fails.
 
 The unsigned IPA is signed during installation. Its hash identifies the build output, not the installed application.
 
