@@ -37,14 +37,21 @@ def execute(command, log, limit, **options):
     """Keep the complete output of a command in a log. Return its exit status, or that it has not ended within the limit."""
     with log.open('wb') as stream:
         process = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT, start_new_session=True, **options)
+        result = None
         try:
-            return process.wait(limit)
+            result = process.wait(limit)
         except subprocess.TimeoutExpired:
-            return f'no result after {limit} s'
-        finally:    # Also when the tool is stopped, because the command has a process group of its own.
-            if process.poll() is None:
+            result = f'no result after {limit} s'
+        finally:    # The command can leave children behind even after it has ended.
+            try:
                 os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
+            except ProcessLookupError:
+                pass
+            else:
+                if result == 0:
+                    result = 'processes outlive the command'
+            process.wait()
+        return result
 
 
 def tree(root, ref):
