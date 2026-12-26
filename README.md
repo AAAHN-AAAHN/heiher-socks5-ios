@@ -45,7 +45,7 @@ Import reads the whole file and checks it before anything changes: every key, ev
 
 An import can take a while, for example if the file has to be downloaded. The Settings tab shows it. Opening another tab meanwhile does not disturb it, and the opened tab stays. Any other change is newer than the import and wins: the import is cancelled and has to be repeated. Of several imports the last one counts.
 
-An alert on the open tab says that the last chosen file was not imported and why, whether it was refused, could not be read or was cancelled by a change. It also appears if another file dialog was opened and closed meanwhile, if another operation failed too, or if iOS has rebuilt the window. It waits until no dialog is open. A delayed file-picker result cannot replace settings already imported through a newer picker or report an older error. An older export, retry or import never covers a newer file operation.
+An alert on the open tab says that the last chosen file was not imported and why, whether it was refused, could not be read or was cancelled by a change. It also appears if another file dialog was opened and closed meanwhile, if another operation failed too, or if iOS has rebuilt the window. It waits until no dialog is open. A delayed file-picker result cannot replace settings already imported through a newer picker or report an older error, even across windows. An accepted choice is registered synchronously before its asynchronous file work, so a later Off supersedes it. An older export, retry or import never covers a newer file operation.
 
 A document without Echo settings gets their defaults, Off. Echo settings with a missing or wrong field refuse the document. Unknown keys are ignored, and there is no size limit.
 
@@ -97,7 +97,7 @@ There is no repeating timer and no automatic repetition of failed saves, and cho
 
 - The document: every value and tab byte for byte, refused documents, Echo defaults, large documents.
 - The store: first launch, every edit across a new store, slow and failing saves, refused imports, choices during an import, several imports, a tab change during an import, on Linux also a provider that does not answer, edits before loading and after a failed load, files without access, copies left behind, observers that react with a choice, and a long sequence of edits, imports and launches. One stand-in decides when a file operation runs and whether it fails.
-- On Linux, the application's root and both tabs on the SwiftUI stand-in of server control, which `Tests/Settings/SettingsUIHost.swift` extends by tabs, alerts and file dialogs: restored Start and Stop, every server option, failed starts, new windows, imports, locked inputs and their recovery, messages of file operations, including a delayed successful or failed picker completion after a newer import.
+- On Linux, the application's root and both tabs on the SwiftUI stand-in of server control, which `Tests/Settings/SettingsUIHost.swift` extends by tabs, alerts and file dialogs: restored Start and Stop, every server option, failed starts, new windows, imports, locked inputs and their recovery, messages of file operations, including a delayed successful or failed picker completion after a newer import, a discarded window's picker, and a newer Off before the accepted file choice begins its disk work.
 
 `Tests/Settings/native_checks.py --core CORE --out DIR` runs the same application with the built engine on a Linux host with IPv6. Real clients log in while it imports, edits, starts, stops and restarts, with one and four workers.
 
