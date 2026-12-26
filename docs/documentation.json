@@ -2,13 +2,13 @@
   "branch": "release/integrated",
   "parents": {
     "feature/udp-compat": "645a9b19002cb5de77e19db1f36e673d52e7d8ae",
-    "feature/traffic-statistics": "bb58246d26d5a6f79b71d33245a1ff48c7cce9e4",
+    "feature/traffic-statistics": "0fe19847f9d83eabe0461f8282e5cdc9f9c5130b",
     "feature/background": "ca66b0cac1a284bcbcddcf061863b12f00584b38",
     "feature/server-control": "509e690984f8e0ccde667c6266a2ab00e0719266",
     "feature/settings-persistence": "12376aebba5011587077b7881eac40801fea9db7",
     "feature/app-icon": "23997cc347963bacaeb951827b5c35edff2bddb4"
   },
-  "frozen_source": "dba46c2eca1739cf28e75fe57f959ca5de398ff6",
+  "frozen_source": "e59934a6676369a3a6ddc894f7ee7217022be286",
   "owned_documents": [
     "README.md",
     "docs/features/integrated.md"
