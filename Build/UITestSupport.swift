@@ -18,6 +18,19 @@ func waitUntil(_ seconds: TimeInterval = 90, _ condition: () -> Bool) -> Bool {
 /// Whether the app's server answers a SOCKS5 greeting. The text Running alone does not prove a listener.
 func serverAnswers(_ host: String = "127.0.0.1") -> Bool { greetingProblem(host) == nil }
 
+/// A stopped listener must refuse a TCP connection, not merely fail a SOCKS5 greeting.
+func serverRefuses(_ host: String = "127.0.0.1", file: StaticString = #filePath, line: UInt = #line) -> Bool {
+    do {
+        _ = try ask(host, port: 1080, [], limit: 0)
+        return false
+    } catch let failure as NoAnswer where failure.step == "connect" && failure.code == ECONNREFUSED {
+        return true
+    } catch {
+        XCTFail("Unexpected listener probe error on \(host): \(error)", file: file, line: line)
+        return false
+    }
+}
+
 /// Why a greeting gets no right answer, or nil.
 private func greetingProblem(_ host: String) -> String? {
     do {
@@ -31,7 +44,14 @@ private func greetingProblem(_ host: String) -> String? {
 /// The step that failed and its reason.
 struct NoAnswer: Error, CustomStringConvertible {
     let description: String
-    init(_ step: String) { description = "\(step): \(String(cString: strerror(errno)))" }
+    let step: String
+    let code: Int32
+    init(_ step: String) {
+        let code = errno
+        self.step = step
+        self.code = code
+        description = "\(step): \(String(cString: strerror(code)))"
+    }
 }
 
 /// Sends a request to a TCP port of this computer, whose network the Simulator shares, and returns up to
@@ -48,10 +68,14 @@ func ask(_ host: String = "127.0.0.1", port: UInt16, _ request: [UInt8], limit: 
     guard client >= 0 else { throw NoAnswer("socket") }
     defer { close(client) }
     var noSignal: Int32 = 1, wait = timeval(tv_sec: seconds, tv_usec: 0)
-    setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout.size(ofValue: noSignal)))
-    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout.size(ofValue: wait)))
+    guard setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout.size(ofValue: noSignal))) == 0,
+          setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout.size(ofValue: wait))) == 0 else {
+        throw NoAnswer("setsockopt")
+    }
     guard connect(client, address.ai_addr, address.ai_addrlen) == 0 else { throw NoAnswer("connect") }
-    guard send(client, request, request.count, 0) == request.count else { throw NoAnswer("send") }
+    if !request.isEmpty {
+        guard send(client, request, request.count, 0) == request.count else { throw NoAnswer("send") }
+    }
     var answer = [UInt8](), part = [UInt8](repeating: 0, count: limit)
     while answer.count < limit {
         let count = recv(client, &part, limit - answer.count, 0)
