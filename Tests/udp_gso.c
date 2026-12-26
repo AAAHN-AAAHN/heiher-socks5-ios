@@ -12,6 +12,11 @@
 #include <string.h>
 #include <sys/socket.h>
 
+#if defined(__linux__) && defined(NO_UDP_SEGMENT)
+#include <netinet/udp.h>
+#undef UDP_SEGMENT
+#endif
+
 #include <hev-task.h>
 #include <hev-task-io.h>
 #include <hev-task-io-socket.h>
@@ -173,13 +178,13 @@ run (void *data)
         assert (calls == 1 + GSO);
     }
     /* The upstream EIO fallback permanently disables GSO after a failed group. */
-    if (GSO) {
-        assert (udp_gso_max_size == 0);
-        first_result = 1;
-        partial = 1;
-        assert (send_all (udp, 3, 100, 0) == 1 && calls == 1);
-        partial = 0;
-    }
+#if GSO
+    assert (udp_gso_max_size == 0);
+    first_result = 1;
+    partial = 1;
+    assert (send_all (udp, 3, 100, 0) == 1 && calls == 1);
+    partial = 0;
+#endif
 #if GSO
     udp_gso_max_size = 65535;
 #endif

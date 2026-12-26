@@ -101,12 +101,21 @@ class Receiver:
         return self.answer()
 
     def close(self):
-        self.process.stdin.close()
+        primary = sys.exc_info()[1]
         try:
-            self.process.wait(5)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(5)
+            self.process.stdin.close()
+            try:
+                status = self.process.wait(5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(5)
+                raise
+            if status:
+                raise RuntimeError(f'The UDP port 7 receiver ended with {status}')
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            if primary is None or isinstance(primary, SystemExit) and primary.code in (0, None):
+                raise
+            primary.add_note(str(error))
         finally:
             self.process.stdout.close()
 
