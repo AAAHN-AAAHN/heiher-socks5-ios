@@ -18,7 +18,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'Build'))
 sys.dont_write_bytecode = True
-from repository import PARENTS  # noqa: E402
+from repository import PARENTS, execute  # noqa: E402
 import ui_tests  # noqa: E402
 
 IDENTITY = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false']
@@ -505,6 +505,24 @@ def simulator(folder):
     assert json.loads((folder / 'attachments/manifest.json').read_text()) == manifest
     assert json.loads((folder / 'test-summary.json').read_text())['passedTests'] == 2
     print('PASS collision-safe attachment evidence')
+    # A command can report success while its child still holds a descriptor and runs in its group.
+    reader, writer = os.pipe()
+    log = folder / 'orphan.log'
+    try:
+        try:
+            result = execute(['sh', '-c', 'echo $$; sleep 99 & exit 0'], log, 9, pass_fds=[writer])
+        finally:
+            os.close(writer)
+        assert result == 'processes outlive the command', result
+        assert select.select([reader], [], [], 9)[0] and os.read(reader, 1) == b'', 'A descendant is still running'
+    finally:
+        os.close(reader)
+        if log.exists() and log.read_text().strip():
+            try:
+                os.killpg(int(log.read_text().strip()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    print('PASS command with a remaining child is not a success')
     ready = 'import sys; print(\'{"env": {}}\', flush=True); '
     signal.signal(signal.SIGALRM, lambda *_: sys.exit('stopped'))
     for name, function, arguments, reason in [
