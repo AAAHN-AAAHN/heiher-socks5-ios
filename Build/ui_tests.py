@@ -236,7 +236,9 @@ def main(name):
         if not passed:
             raise SystemExit(f'FAIL: {name}: expected {count} passed tests')
         if entry.get('verify'):
-            container = output('xcrun', 'simctl', 'get_app_container', device, bundle, 'data')
+            container = None
+            if any('{container}' in part for part in entry['verify']):
+                container = output('xcrun', 'simctl', 'get_app_container', device, bundle, 'data')
             run(out / 'ui-verify.log', 60, *[part.format(container=container, out=out) for part in entry['verify']])
     print(f'PASS: {name}: {count} tests')
 

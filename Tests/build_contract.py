@@ -554,11 +554,14 @@ def screens(root):
         'xcrun': f'echo "$*" >> "{log}"\ncase $2 in\n'
                  f"list) echo '{json.dumps({'runtimes': [runtime]})}' ;;\n"
                  'create) echo device ;;\nbootstatus) sleep "$DELAY" ;;\nshutdown) exit "$CLEAN_FAIL" ;;\n'
+                 'get_app_container) [ "$CONTAINER_FAIL" = 0 ] || exit "$CONTAINER_FAIL"; echo container ;;\n'
                  'get) [ "$EXTRACT_FAIL" = 0 ] || exit "$EXTRACT_FAIL"; echo "{\\"passedTests\\": $PASSED, \\"failedTests\\": 0, \\"skippedTests\\": 0}" ;;\n'
                  'export) mkdir "$7" && echo "[]" > "$7/manifest.json" ;;\nesac'})
     objects = {'project': {'targets': ['app'], 'mainGroup': 'group', 'productRefGroup': 'group'}, 'group': {'children': []},
                'app': {'buildConfigurationList': 'list'}, 'list': {'buildConfigurations': ['debug']}, 'debug': {'buildSettings': {}}}
-    entries = [{'name': 'screen', 'tests': 'UITests.swift', 'device': 'iPad (A16)'}, {'name': 'empty', 'tests': '.gitignore'}]
+    entries = [{'name': 'screen', 'tests': 'UITests.swift', 'device': 'iPad (A16)'}, {'name': 'empty', 'tests': '.gitignore'},
+               {'name': 'log-only', 'tests': 'UITests.swift', 'verify': ['test', '-f', '{out}/ui-test.log']},
+               {'name': 'container-required', 'tests': 'UITests.swift', 'verify': ['test', '{container}', '=', 'container']}]
     head = commit(root, {'Build/ui_tests.py': (ROOT / 'Build/ui_tests.py').read_text(),
                          'Build/repository.py': (ROOT / 'Build/repository.py').read_text(), 'Build/UITestSupport.swift': '',
                          'Build/features.json': json.dumps({'name': 'fixture', 'ui': entries}), 'HevSocks5Server.xcframework/library': '',
@@ -603,6 +606,23 @@ def screens(root):
         assert log.read_text().splitlines()[-2:] == ['simctl shutdown device', 'simctl delete device']
         if extract != '0': assert 'Result extraction after test failure:' in result.stdout
         if cleanup != '0': assert 'Simulator cleanup:' in result.stdout
+        print('PASS', name)
+
+
+    for name, test, container_fail, expect_query, fails in (
+            ('log verification needs no container', 'log-only', '7', False, False),
+            ('container verification rejects query failure', 'container-required', '7', True, True),
+            ('container verification uses the queried path', 'container-required', '0', True, False)):
+        (product / 'commit').write_text(head + '\n')
+        log.write_text('')
+        result = subprocess.run([sys.executable, 'Build/ui_tests.py', test], cwd=root, capture_output=True,
+                                text=True, timeout=30, env=environment | {'PASSED': '1', 'DELAY': '0',
+                                'CLEAN_FAIL': '0', 'TEST_FAIL': '0', 'EXTRACT_FAIL': '0', 'CONTAINER_FAIL': container_fail})
+        calls = log.read_text().splitlines()
+        assert bool(result.returncode) == fails, (name, result)
+        assert any('get_app_container' in call for call in calls) == expect_query, calls
+        assert calls[-2:] == ['simctl shutdown device', 'simctl delete device'], calls
+        assert fails or 'ui-verify: ok' in result.stdout, result
         print('PASS', name)
 
 
