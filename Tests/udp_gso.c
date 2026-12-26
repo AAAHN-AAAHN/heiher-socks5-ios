@@ -139,7 +139,7 @@ run (void *data)
 {
     static const int counts[] = { 1, 2, 10, 63, 64, 65, 130, 340 };
     static const int sizes[] = { 0, 1, 1000, 32490, 32491, 48001 };
-    static const int errors[] = { EINVAL, EMSGSIZE, EIO, EOPNOTSUPP };
+    static const int errors[] = { EINVAL, EMSGSIZE, EOPNOTSUPP, EIO };
     HevSocks5ClientUDP *client;
     HevSocks5UDP *udp;
     size_t i;
@@ -165,10 +165,24 @@ run (void *data)
     /* Any error of a group is answered by one plain send of the same batch. */
     first_result = -1;
     for (i = 0; i < sizeof (errors) / sizeof (errors[0]); i++) {
+#if GSO
+        udp_gso_max_size = 65535;
+#endif
         first_errno = errors[i];
         assert (send_all (udp, 3, 100, 0) == (GSO ? 3 : -1));
         assert (calls == 1 + GSO);
     }
+    /* The upstream EIO fallback permanently disables GSO after a failed group. */
+    if (GSO) {
+        assert (udp_gso_max_size == 0);
+        first_result = 1;
+        partial = 1;
+        assert (send_all (udp, 3, 100, 0) == 1 && calls == 1);
+        partial = 0;
+    }
+#if GSO
+    udp_gso_max_size = 65535;
+#endif
     first_result = -2;
     assert (send_all (udp, 3, 100, 0) == -2 && calls == 1);
 

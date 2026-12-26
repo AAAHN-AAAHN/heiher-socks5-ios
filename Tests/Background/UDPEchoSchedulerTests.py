@@ -95,20 +95,16 @@ def edits(probe):
         assert client.connections == 1
 
 
-def short_idle_limit(probe, period, limit, setup=0, lost=0, connections=4):
+def short_idle_limit(probe, period, limit, connections=4):
     """A server that ends unused associations early costs neither a round nor an extra datagram.
 
     Two ends in a row show its limit. Until then a round that comes during the setup after an end is lost.
     """
-    def slow(stage, association):
-        if stage == 'greeting':
-            time.sleep(setup)
-
-    with Peer(idle=limit, at=slow) as peer, Probe(probe, 'sockets') as client:
+    with Peer(idle=limit) as peer, Probe(probe, 'sockets') as client:
         client.ask(client.server(peer), f'on {period} 127.0.0.1')
         client.until(lambda: len(client.sends) >= 4 and len(peer.datagrams) == len(client.sends), 7 * period / 1000)
         times = [at - client.sends[0] for at in client.sends[:4]]
-        on_time(times, [0, *((number + lost) * period / 1000 for number in (1, 2, 3))])
+        on_time(times, [0, *(number * period / 1000 for number in (1, 2, 3))])
         assert client.connections == connections, client.connections
         assert not client.other_texts, client.other_texts
         # A new server gets the usual limit again, which its first end does not lower.
@@ -119,6 +115,34 @@ def short_idle_limit(probe, period, limit, setup=0, lost=0, connections=4):
         assert client.connections == connections + 2, client.connections
         most = client.ask('take')['sockets']
         assert most == [1, 1], ('TCP and UDP sockets at once', most)
+
+
+def short_idle_with_slow_setup(probe):
+    """A 5.6 s idle end plus a 2.1 s handshake cannot reach the 7 s round.
+    Preserve its grid without preemptively closing a live association or sending extra traffic.
+    """
+    def slow(stage, _):
+        if stage == 'greeting':
+            time.sleep(2.1)
+
+    with Peer(idle=5.6, at=slow) as peer, Probe(probe, 'sockets') as client:
+        client.ask(client.server(peer), 'on 7000 127.0.0.1')
+        client.until(lambda: len(client.sends) >= 4 and len(peer.datagrams) == len(client.sends), 49)
+        origin = client.sends[0]
+        on_time([at - origin for at in client.sends], [0, 14, 28, 42])
+        assert client.connections == len(peer.associations) == 4
+        for association, following in zip(peer.associations, peer.associations[1:]):
+            assert len(association.datagrams) == 1
+            assert association.ended is not None
+            on_time([association.ended - association.datagrams[-1][0]], [5.6])
+            assert following.accepted >= association.ended
+        assert not client.other_texts, client.other_texts
+        client.ask(client.server(peer))
+        client.until(lambda: client.connections >= 6, 28)
+        peer.idle = None
+        client.until(lambda: len(client.sends) >= 6, 28)
+        on_time([at - origin for at in client.sends], [0, 14, 28, 42, 49, 63])
+        assert client.connections == 6 and client.ask('take')['sockets'] == [1, 1]
 
 
 def unrelated_ends(probe, ends, connections):
@@ -138,17 +162,20 @@ def unrelated_ends(probe, ends, connections):
         assert not client.other_texts, client.other_texts
 
 
-def late_round(probe, suspension, sent):
-    """A late round uses the association that was prepared for it, unless that was unused for too long."""
+def late_round(probe, suspension):
+    """A late round keeps a healthy association even beyond a learned idle limit."""
     with Peer(idle=4) as peer, Probe(probe) as client:
         client.ask(client.server(peer), 'on 5000 127.0.0.1')
-        client.until(lambda: client.connections >= 3, 15)   # One second before the round at 10 s.
-        peer.idle = None        # The service has to go by the time alone.
+        client.until(lambda: client.connections >= 3 and len(peer.associations) >= 3, 15)
+        peer.idle = None        # This association will not actually end from idle.
         client.wait(0.2)
+        healthy = peer.associations[2]
+        assert healthy.ended is None
         resumed = client.suspend(suspension) - client.sends[0]
-        client.until(lambda: client.sends[-1] - client.sends[0] > 14)
-        on_time([at - client.sends[0] for at in client.sends], [0, 5, *([resumed] if sent else []), 15], 0.2)
-        assert client.connections == 4, client.connections
+        client.until(lambda: len(client.sends) >= 4 and len(healthy.datagrams) >= 2)
+        on_time([at - client.sends[0] for at in client.sends], [0, 5, resumed, 15], 0.2)
+        assert client.connections == 3 and healthy.ended is None, client.connections
+        assert [host for _, host in healthy.datagrams] == ['127.0.0.1'] * 2
 
 
 def late_batches(probe):
@@ -380,14 +407,16 @@ def unanswered(probe):
     finished = threading.Event()
     with Peer(at=lambda stage, _: stage != 'datagram' or finished.wait()) as peer, \
             Probe(probe, 'no-record') as client:
-        client.ask(client.server(peer), 'on 5 ' + ','.join(addresses(BATCH)))
-        client.until(lambda: client.count > 50_000, 30, pause=0.5)
-        before = client.ask('resources')['memory']
-        client.until(lambda: client.count > 450_000, 60, pause=0.5)
-        grown = client.ask('resources')['memory'] - before
-        client.ask('off')
-        finished.set()
-        assert grown < 1 << 20, grown
+        try:
+            client.ask(client.server(peer), 'on 5 ' + ','.join(addresses(BATCH)))
+            client.until(lambda: client.count > 50_000, 30, pause=0.5)
+            before = client.ask('resources')['memory']
+            client.until(lambda: client.count > 450_000, 60, pause=0.5)
+            grown = client.ask('resources')['memory'] - before
+            client.ask('off')
+            assert grown < 1 << 20, grown
+        finally:
+            finished.set()
 
 
 def tests(build):
@@ -396,14 +425,13 @@ def tests(build):
         'idle limit below the period': functools.partial(short_idle_limit, period=2500, limit=2),
         'idle limit far below the period':
             functools.partial(short_idle_limit, period=4000, limit=1.5, connections=5),
-        'idle limit just before a round':
-            functools.partial(short_idle_limit, period=7000, limit=5.6, setup=2.1, lost=2, connections=6),
+        'idle limit just before a round': short_idle_with_slow_setup,
         'one unrelated end': functools.partial(unrelated_ends, ends={(0, 2): 2}, connections=2),
         'two different ends': functools.partial(unrelated_ends, ends={(0, 1): 2, (1, 1): 3}, connections=3),
         'two ends and a longer pause between them':
             functools.partial(unrelated_ends, ends={(0, 1): 2, (1, 2): 2}, connections=3),
-        'late round': functools.partial(late_round, suspension=2.4, sent=True),
-        'late round without its association': functools.partial(late_round, suspension=4.8, sent=False),
+        'late round': functools.partial(late_round, suspension=2.4),
+        'late round beyond learned idle limit': functools.partial(late_round, suspension=4.8),
         'late batches': late_batches, 'invalid input': invalid_input, 'one family refused': one_family_refused,
         'retry delays': retry_delays, 'many replies': many_replies, 'waiting': waiting, 'resting': resting,
         'counting': counting,

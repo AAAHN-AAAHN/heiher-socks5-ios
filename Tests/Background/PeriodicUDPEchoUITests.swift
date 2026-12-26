@@ -4,6 +4,23 @@ import XCTest
 /// The Echo section of the Background tab with the app's own server and the receiver on UDP port 7 of the
 /// host, udp_echo_receiver.py. The Simulator shares the network of the host.
 final class PeriodicUDPEchoUITests: XCTestCase {
+    /// Separately verify one actual on/off action, not the eventual result of repeated taps.
+    @MainActor func testSingleTapChangesEcho() throws {
+        let screen = try prepare(destinations: "127.0.0.1", period: "200")
+        screen.setServer(running: true)
+        screen.showBackground()
+        screen.expectEcho(false)
+        screen.echo.tap()
+        screen.expectEcho(true)
+        try expectDatagrams(["4": 3])
+        screen.expectState("Sending UDP Echo")
+        screen.expectEcho(true)
+        screen.echo.tap()
+        screen.expectEcho(false)
+        screen.expectState("Off")
+        try expectNoDatagrams()
+    }
+
     @MainActor func testSendsWhileTheServerRuns() throws {
         let screen = try prepare(destinations: "127.0.0.1,::1", period: "200")
         screen.setEcho(true)

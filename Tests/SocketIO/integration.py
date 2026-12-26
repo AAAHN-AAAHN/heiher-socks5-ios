@@ -4,6 +4,8 @@
 The expected values come only from what the clients and services of this test send and receive.
 """
 import argparse
+import os
+import select
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import socket
@@ -55,23 +57,43 @@ class Host:
         self.auth = auth
         self.checks = 0
         self.process = subprocess.Popen([binary, config, str(workers)], stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, text=True, bufsize=1)
-        same(self.process.stdout.readline(), 'READY\n', 'start of the server')
-        self.reset()
+                                        stdout=subprocess.PIPE)
+        self.unread = b''
+        try:
+            same(self.line(), 'READY\n', 'start of the server')
+            self.reset()
+        except BaseException:
+            self.process.kill()
+            self.process.wait()
+            self.process.stdin.close()
+            self.process.stdout.close()
+            raise
 
     def reset(self):
         self.rows = {}
         self.total = [0, 0]
 
+    def line(self):
+        deadline = time.monotonic() + LIMIT
+        while b'\n' not in self.unread:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0 and select.select([self.process.stdout], [], [], remaining)[0], 'server response timeout'
+            part = os.read(self.process.stdout.fileno(), 4096)
+            assert part, ('server response EOF', self.process.poll())
+            self.unread += part
+        line, _, self.unread = self.unread.partition(b'\n')
+        return line.decode() + '\n'
+
     def command(self, name):
-        self.process.stdin.write(name + '\n')
-        return self.process.stdout.readline().split()
+        self.process.stdin.write((name + '\n').encode())
+        self.process.stdin.flush()
+        return self.line().split()
 
     def snapshot(self):
         """The rows with bytes in their order, and the total."""
         rows = []
         for _ in range(int(self.command('clients')[1])):
-            _, order, ip, received, sent = self.process.stdout.readline().split()
+            _, order, ip, received, sent = self.line().split()
             if int(received) or int(sent):
                 rows.append((int(order), ip, [int(received), int(sent)]))
         return {ip: values for _, ip, values in sorted(rows)}, [int(value) for value in self.command('stats')[1:]]
@@ -94,10 +116,14 @@ class Host:
 
     def open(self, source):
         client = socket.socket(family(source))
-        client.settimeout(LIMIT)
-        client.bind((source, 0))
-        client.connect(('::1' if ':' in source else '127.0.0.1', self.port))
-        return client
+        try:
+            client.settimeout(LIMIT)
+            client.bind((source, 0))
+            client.connect(('::1' if ':' in source else '127.0.0.1', self.port))
+            return client
+        except BaseException:
+            client.close()
+            raise
 
     def negotiate(self, client, source):
         if self.auth:
@@ -114,31 +140,47 @@ class Host:
     def control(self, source):
         """A client connection after the method negotiation."""
         client = self.open(source)
-        self.negotiate(client, source)
-        return client
+        try:
+            self.negotiate(client, source)
+            return client
+        except BaseException:
+            client.close()
+            raise
 
     def connect(self, source, ip, port, command=1, domain=False, client=None):
         """A given client is a stream that already leads to the worker which gets the request."""
         client = client or self.open(source)
-        self.negotiate(client, source)
-        request = bytes([5, command, 0]) + encode(ip, port, domain)
-        client.sendall(request)
-        relay = reply(client)
-        self.add(source, relay[2], len(request))
-        return client, relay
+        try:
+            self.negotiate(client, source)
+            request = bytes([5, command, 0]) + encode(ip, port, domain)
+            client.sendall(request)
+            relay = reply(client)
+            self.add(source, relay[2], len(request))
+            return client, relay
+        except BaseException:
+            client.close()
+            raise
 
     def close(self):
-        if self.process.poll() is None:
-            self.process.stdin.write('quit\n')
-            try:
-                self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
+        primary = sys.exc_info()[1]
+        try:
+            if self.process.poll() is None:
+                try:
+                    self.process.stdin.write(b'quit\n')
+                    self.process.stdin.flush()
+                    self.process.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    self.process.kill()
+                    self.process.wait(5)
+                    raise
+            same(self.process.returncode, 0, 'exit code of the server')
+        except (OSError, subprocess.SubprocessError, AssertionError) as cleanup:
+            if primary is None:
                 raise
-        self.process.stdin.close()
-        self.process.stdout.close()
-        same(self.process.returncode, 0, 'exit code of the server')
+            primary.add_note(str(cleanup))
+        finally:
+            self.process.stdin.close()
+            self.process.stdout.close()
 
 
 class Echo:

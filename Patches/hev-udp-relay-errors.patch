@@ -11,7 +11,7 @@ index 26b067ba8b7ed5a346d5b3abbbf80d3c779bd6b8..e721b822f4bb19b74ccab36e0fc0eb14
      HevSocks5AddrFamily addr_family;
      struct sockaddr_in6 udp_peer;
 diff --git a/src/hev-socks5-udp.c b/src/hev-socks5-udp.c
-index 7f7a3fb908627e20f916f8bdf92d2aa06df9fe14..418fb56eaab3d3c90ea5ce04b478e18dee51f01e 100644
+index e7c790628522d5341144ed253847e8e76b52a7a1..dd3519f31577dec077c59ff2ab922d8fd73ee4bc 100644
 --- a/src/hev-socks5-udp.c
 +++ b/src/hev-socks5-udp.c
 @@ -316,7 +316,7 @@ hev_socks5_udp_sendmmsg_tcp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
@@ -37,11 +37,12 @@ index 7f7a3fb908627e20f916f8bdf92d2aa06df9fe14..418fb56eaab3d3c90ea5ce04b478e18d
          LOG_D ("%p socks5 udp write tcp", self);
          return -1;
      }
-@@ -503,7 +504,7 @@ hev_socks5_udp_sendmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
+@@ -505,8 +506,7 @@ hev_socks5_udp_sendmmsg_udp (HevSocks5UDP *self, HevSocks5UDPMsg *msgv,
  
      if ((num > 1) && udp_gso_max_size) {
          res = hev_socks5_udp_sendmmsg_udp_gso (self, msgv, num, iov, mvec);
--        if ((res > 0) || ((errno != EINVAL) && (errno != EMSGSIZE)))
+-        if ((res > 0) ||
+-            ((errno != EINVAL) && (errno != EMSGSIZE) && (errno != EIO)))
 +        if ((res > 0) || (res == -2))
              return res;
      }

@@ -23,6 +23,24 @@ final class ServerControlUITests: XCTestCase {
         stop.tap(until: { start.isEnabled && serverRefuses() })
     }
 
+    /// An enabled button's single action must reach the real listener in either orientation.
+    @MainActor func testSingleTapStartsAndStopsInBothOrientations() {
+        let app = launch()
+        let start = app.buttons["Start"], stop = app.buttons["Stop"]
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            reveal(start, in: app)
+            XCTAssertTrue(waitUntil { start.isEnabled && start.isHittable })
+            start.tap()
+            expectServer(on: ["127.0.0.1", "::1"], in: app, "One Start tap must open the listener")
+            reveal(stop, in: app)
+            XCTAssertTrue(waitUntil { stop.isEnabled && stop.isHittable })
+            stop.tap()
+            XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled && serverRefuses() && serverRefuses("::1") },
+                          "One Stop tap must close both listeners")
+        }
+    }
+
     @MainActor func testStartAndStopInBothOrientations() {
         let app = launch()
         let start = app.buttons["Start"], stop = app.buttons["Stop"]

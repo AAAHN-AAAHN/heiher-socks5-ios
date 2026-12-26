@@ -3,6 +3,7 @@ import functools
 import ipaddress
 import itertools
 import json
+import os
 import select
 import socket
 import subprocess
@@ -43,16 +44,26 @@ auth:
   password: '{password}'
 {misc}"""
         self.process = subprocess.Popen([str(build.server), str(self.configuration)],
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        self.start()
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            self.start()
+        except BaseException as error:
+            self.close(error)
+            raise
 
     def ask(self, command):
-        self.process.stdin.write(command + '\n')
+        self.process.stdin.write((command + '\n').encode())
         self.process.stdin.flush()
-        assert select.select([self.process.stdout], [], [], 20)[0], ('the server did not', command)
-        line = self.process.stdout.readline()
-        assert line, ('the server ended with', self.process.wait())
-        return json.loads(line)
+        deadline = time.monotonic() + 20
+        line = bytearray()
+        while True:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0 and select.select([self.process.stdout], [], [], remaining)[0], ('the server did not', command)
+            part = os.read(self.process.stdout.fileno(), 4096)
+            assert part, ('the server ended with', self.process.poll())
+            line.extend(part)
+            if line.endswith(b'\n'):
+                return json.loads(line)
 
     def start(self, port=0):
         self.configuration.write_text(f'main:\n  port: {port}\n' + self.text)
@@ -74,13 +85,26 @@ auth:
     def __enter__(self):
         return self
 
-    def __exit__(self, *_):
-        self.process.stdin.close()
+    def close(self, primary=None):
         try:
-            self.process.wait(20)
+            self.process.stdin.close()
+            try:
+                status = self.process.wait(20)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(5)
+                raise
+            if status:
+                raise RuntimeError(f'The native server ended with {status}')
+        except (OSError, subprocess.SubprocessError, RuntimeError) as error:
+            if primary is None:
+                raise
+            primary.add_note(str(error))
         finally:
-            self.process.kill()
             self.process.stdout.close()
+
+    def __exit__(self, _, error, __):
+        self.close(error)
 
 
 def answers(client):
@@ -218,6 +242,8 @@ def tests(build):
         'server with an IPv6 target': functools.partial(exchange, targets='::1'),
         'server pause above its limit': functools.partial(pauses, period=61_000, rounds=3, connections=3),
         'server pause below its limit': functools.partial(pauses, period=54_000, rounds=3, connections=1),
+        'server pause above former renewal threshold':
+            functools.partial(pauses, period=57_000, rounds=3, connections=1),
         # A reply 2 s or more after the start lifts this limit. Here replies come after one or five seconds.
         'server with a limit of 10 s': functools.partial(pauses, period=11_000, rounds=5, connections=5,
                                                          misc='misc:\n  udp-new-timeout: 10000\n'),

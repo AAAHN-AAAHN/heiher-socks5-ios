@@ -186,8 +186,12 @@ class Peer:
     def close(self):
         end(self.listener)      # Wakes accept() on Linux, where close() does not.
         self.listener.close()
+        # Wait for accept to leave before taking the connection list: no connection can
+        # be appended after the shutdown sweep.
+        self.threads[0].join(25)
+        assert not self.threads[0].is_alive(), 'the peer still accepts'
         self.end_associations()
-        for thread in self.threads:
+        for thread in self.threads[1:]:
             thread.join(25)
             assert not thread.is_alive(), 'the peer still runs'
         assert not self.errors, self.errors
@@ -220,8 +224,10 @@ class Probe:
         self.process.stdin.write(''.join(command + '\n' for command in commands).encode())
         self.process.stdin.flush()
         for command in commands:
+            deadline = time.monotonic() + 20
             while b'\n' not in self.unread:
-                ready = select.select([self.process.stdout], [], [], 20)[0]
+                remaining = deadline - time.monotonic()
+                ready = remaining > 0 and select.select([self.process.stdout], [], [], remaining)[0]
                 data = os.read(self.process.stdout.fileno(), 1 << 20) if ready else b''
                 assert data, (command[:80], 'no answer', self.process.poll())
                 self.unread += data
@@ -253,8 +259,10 @@ class Probe:
     def suspend(self, seconds):
         """Stops the whole process for a while, as iOS does with an app in the background, and returns the end."""
         self.process.send_signal(signal.SIGSTOP)
-        time.sleep(seconds)
-        self.process.send_signal(signal.SIGCONT)
+        try:
+            time.sleep(seconds)
+        finally:
+            self.process.send_signal(signal.SIGCONT)
         return time.monotonic()
 
     @property

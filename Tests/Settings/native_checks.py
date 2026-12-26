@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 from run_checks import APP, HERE, LINUX, ROOT, SUPPORT, home, swift
-from host import Host, login, reach, settings
+from host import Host, login, refused, reach, settings
 
 
 def saved_settings(program, out, workers):
@@ -38,17 +38,17 @@ def saved_settings(program, out, workers):
             edited = options | dict(authPassword='e\u0301')
             host.turn(dict(press='Server'), dict(field='Auth Password', text=edited['authPassword']))
             reach('the edited password', lambda: login(edited))
-            assert not login(options), 'The former password is still valid'
+            assert login(options) is False, 'The former password is still valid'
             reach('the saved password', lambda: saved()['server'] == edited)
-        assert login(edited) is None, 'The app has not ended'
+        assert refused(edited), 'The app has not ended'
 
         with Host(program, log) as host:
             reach('the restored server', lambda: login(edited))
-            assert not login(options) and saved()['serverRunning']
+            assert login(options) is False and saved()['serverRunning']
             options = edited | dict(authUsername='\u1100\u1161', authPassword='p' * 255)
             choose(host, document | dict(server=options))
             reach('the imported replacement', lambda: login(options))
-            assert not login(options, authUsername='\uac00') and not login(edited)
+            assert login(options, authUsername='\uac00') is False and login(edited) is False
             choose(host, document | dict(version=99))
             reach('the refusal', lambda: 'The file was not imported. Unsupported settings version.' in host.turn())
             host.turn(dict(press='OK'))
@@ -58,7 +58,7 @@ def saved_settings(program, out, workers):
             file.mkdir()
             host.turn(dict(press='Server'), dict(press='Stop'))
             reach('Stopped', lambda: 'Stopped' in host.turn())
-            assert login(options) is None, 'The port is still open after Stop'
+            assert refused(options), 'The port is still open after Stop'
             reach('the failed save', lambda: any(text.startswith('Settings could not be saved') for text in host.turn()))
             file.rmdir()
             parked.rename(file)
@@ -67,7 +67,7 @@ def saved_settings(program, out, workers):
 
         with Host(program, log) as host:
             reach('the loaded settings', lambda: 'Loading saved settings...' not in host.turn(dict(press='Server')))
-            assert 'Stopped' in host.turn() and login(options) is None, 'A saved Stop was not restored'
+            assert 'Stopped' in host.turn() and refused(options), 'A saved Stop was not restored'
             host.turn(dict(press='Start'))
             reach('the server with the saved values', lambda: login(options))
     print(f'PASS: {workers} workers: an import, an edit, Start and Stop reach the engine and the next launch exactly')

@@ -20,7 +20,7 @@ APP = TESTS.parent / 'Socks5'
 sys.path[:0] = [str(TESTS / name) for name in ('Settings', 'ServerControl', 'Background')]
 from native_checks import saved_settings
 from run_checks import home
-from host import LINUX, Host, connect, libraries, login, negotiate, reach, receive, settings
+from host import LINUX, Host, connect, libraries, login, refused, negotiate, reach, receive, settings
 from udp_echo_receiver import Receiver
 
 FRAMEWORKS = ('AVFAudio', 'Combine', 'CoreLocation', 'MachO', 'SwiftUI', 'UIKit', 'UniformTypeIdentifiers')
@@ -261,7 +261,7 @@ def imported_together(open_app, receiver):
             assert app.saved() == chosen, app.saved()
         app.load(document(settings(), running=False, audio=True, location=True))
         now = app.until('the imported choices', lambda now: now['audio'] and now['location'])
-        assert now['values']['background.udpEcho.state'] == 'Off' and login(second['server']) is None
+        assert now['values']['background.udpEcho.state'] == 'Off' and refused(second['server'])
         silent(receiver, '4', '6')
     print('PASS: an import replaces server, destinations and switches together')
 
@@ -280,7 +280,7 @@ def replaced_window(open_app, receiver):
         now = app.until('the continued count', lambda now: sent(now) > count)
         assert now['values']['background.udpEcho.state'] == SENDING, now
         app.serve(False)
-        assert login(options) is None, 'The new window did not stop the server'
+        assert refused(options), 'The new window did not stop the server'
         now = app.echoes(WAITING)
         assert now['audio'] and now['location']
 
@@ -290,7 +290,7 @@ def replaced_window(open_app, receiver):
         for window in ('active', 'open', 'active'):
             app.turn(*([dict(window='discard')] if window == 'open' else []), dict(window=window))
             time.sleep(.2)
-            assert login(options) is None and app.turn()['texts'] == failed['texts'], 'A window repeated a failed start'
+            assert refused(options) and app.turn()['texts'] == failed['texts'], 'A window repeated a failed start'
     print('PASS: services outlive their window, and a new window starts nothing')
 
 
@@ -301,7 +301,7 @@ def next_launch(open_app, receiver):
         app.load(document(options, audio=True, location=True, echo=True))
         app.echoes(SENDING)
     silent(receiver, '4')
-    assert login(options) is None
+    assert refused(options)
     with open_app('launch', active=False) as app:
         now = app.until('the restored tab', lambda now: 'background.udpEcho.state' in now['values'])
         assert not now['location'], 'Location has started before the app is in front'
@@ -320,7 +320,7 @@ def next_launch(open_app, receiver):
         time.sleep(.3)
         now = app.show('Background')
         assert not now['audio'] and not now['location'] and now['values']['background.udpEcho.state'] == 'Off'
-        assert login(options) is None
+        assert refused(options)
         silent(receiver, '4')
         assert not list(app.folder.rglob('periodic-udp-echo.json')), 'Echo keeps a file of its own'
     print('PASS: the next launch restores the tab, the server and every background service')
@@ -358,7 +358,7 @@ def unread_settings(open_app, receiver):
         assert reasons(now, 'loaded') == 1 and AUDIO in now['usable'] and ECHO not in now['usable'] and now['fields'] == 0, now
         app.switch(AUDIO, True)
         app.until('audio', lambda now: now['audio'])
-        assert 'Start' not in app.show('Server')['usable'] and login(options) is None
+        assert 'Start' not in app.show('Server')['usable'] and refused(options)
         assert app.file.read_text() == 'not JSON', 'The app replaced a file that it could not read'
         silent(receiver, '4')
         app.file.write_text(json.dumps(stored))

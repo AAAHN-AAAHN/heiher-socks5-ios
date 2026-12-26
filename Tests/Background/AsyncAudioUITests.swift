@@ -39,6 +39,17 @@ final class AsyncAudioUITests: XCTestCase {
         setting.tap(until: { setting.value as? String == value }, line: line)
     }
 
+    /// One delivered tap must change intent and playback, without a compensating tap.
+    @MainActor func testSingleTapChangesPlayback() {
+        let app = launch(), audio = toggle("Loop silent WAV", app)
+        for wanted in ["1", "0"] {
+            XCTAssertTrue(waitUntil { audio.isHittable && audio.value as? String != wanted })
+            audio.tap()
+            XCTAssertTrue(waitUntil { audio.value as? String == wanted }, "One tap must change audio intent")
+            expect(wanted == "1" ? playing : "Off", app)
+        }
+    }
+
     @MainActor func testSwitchStartsAndStopsPlayback() {
         let app = launch(), audio = toggle("Loop silent WAV", app)
         for _ in 0..<3 {
