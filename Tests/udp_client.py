@@ -59,11 +59,15 @@ def exact(stream, size):
 def datagram(host, port=0):
     """A bound UDP socket that can send and queue the largest datagrams."""
     sock = socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 512 * 1024)
-    sock.settimeout(LIMIT)
-    sock.bind((host, port))
-    return sock
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 512 * 1024)
+        sock.settimeout(LIMIT)
+        sock.bind((host, port))
+        return sock
+    except BaseException:
+        sock.close()
+        raise
 
 
 def free_port():
@@ -203,13 +207,18 @@ class Server:
                 break
         code = self.process.poll()
         self.process.kill()
+        self.process.wait()
         raise RuntimeError(f'The server does not answer (exit code {code}): ' + self.log.read_text())
 
-    def __exit__(self, *_):
+    def __exit__(self, failure, error, _):
         result = self.process.poll()
         self.process.kill()
         self.process.wait()
-        assert result is None, f'The server ended by itself ({result}): ' + self.log.read_text()
+        if result is not None:
+            message = f'The server ended by itself ({result}): ' + self.log.read_text()
+            if failure is None:
+                raise AssertionError(message)
+            error.add_note(message)
 
     @contextlib.contextmanager
     def associate(self, host='127.0.0.1', known=False, hint=None):
