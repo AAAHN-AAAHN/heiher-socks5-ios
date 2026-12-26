@@ -3,7 +3,8 @@
 from functools import cache
 import hashlib
 import json
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
 import plistlib
 import re
 import shutil
@@ -79,6 +80,98 @@ def current():
     print('PASS: every recorded parent is the current head')
 
 
+def project_objects(text):
+    """Read the OpenStep dictionaries and arrays used by this Xcode project."""
+    tokens = iter(re.findall(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|[{}()=;,]|[^\s{}()=;,"]+|\S', text, re.S))
+    token = None
+
+    def advance():
+        nonlocal token
+        token = next(tokens, None)
+        while token is not None and token.startswith(('//', '/*')):
+            token = next(tokens, None)
+
+    def expect(value):
+        require(token == value, 'Invalid Xcode project: expected ' + value)
+        advance()
+
+    def scalar():
+        value = token
+        require(value is not None and value not in '{}()=;,', 'Invalid Xcode project scalar')
+        advance()
+        return json.loads(value) if value.startswith('"') else value
+
+    def value():
+        if token == '{':
+            result = {}
+            advance()
+            while token != '}':
+                key = scalar()
+                require(key not in result, 'Duplicate Xcode object or key: ' + key)
+                expect('=')
+                result[key] = value()
+                expect(';')
+            advance()
+            return result
+        if token == '(':
+            result = []
+            advance()
+            while token != ')':
+                result.append(value())
+                if token != ')':
+                    expect(',')
+            advance()
+            return result
+        return scalar()
+
+    advance()
+    project = value()
+    require(token is None and isinstance(project, dict), 'Invalid Xcode project root')
+    return project
+
+
+def swift_membership(project, tracked):
+    """Resolve the app target's actual build-file IDs through group-relative paths."""
+    objects = project['objects']
+    root = objects[project['rootObject']]
+    targets = [objects[key] for key in root['targets']
+               if objects[key].get('productType') == 'com.apple.product-type.application'
+               and objects[key].get('name') == 'Socks5']
+    require(len(targets) == 1, 'Expected one Socks5 application target')
+    phases = [objects[key] for key in targets[0]['buildPhases'] if objects[key]['isa'] == 'PBXSourcesBuildPhase']
+    require(len(phases) == 1, 'Expected one Socks5 sources build phase')
+    parents = {}
+    for key, obj in objects.items():
+        if obj['isa'] == 'PBXGroup':
+            for child in obj['children']:
+                require(child not in parents, 'Ambiguous Xcode group membership: ' + child)
+                parents[child] = key
+
+    def resolve(key, seen):
+        require(key not in seen, 'Cyclic Xcode group membership: ' + key)
+        obj = objects[key]
+        path = PurePosixPath(obj.get('path', ''))
+        require(not path.is_absolute() and '..' not in path.parts, 'Invalid Xcode source path: ' + str(path))
+        if obj['sourceTree'] == 'SOURCE_ROOT':
+            return path
+        require(obj['sourceTree'] == '<group>', 'Unsupported Xcode source tree: ' + obj['sourceTree'])
+        if key == root['mainGroup']:
+            return path
+        require(key in parents, 'Missing Xcode source group: ' + key)
+        return resolve(parents[key], seen | {key}) / path
+
+    paths = []
+    for key in phases[0]['files']:
+        obj = objects[key]
+        require(obj['isa'] == 'PBXBuildFile', 'Invalid Xcode build file: ' + key)
+        ref = obj['fileRef']
+        require(objects[ref]['isa'] == 'PBXFileReference', 'Invalid Xcode file reference: ' + ref)
+        paths.append(str(resolve(ref, set())))
+    require(len(paths) == len(set(paths)), 'Duplicate Xcode source path')
+    require(not (tracked - set(paths)), 'Not compiled: ' + ', '.join(sorted(tracked - set(paths))))
+    require(not (set(paths) - tracked), 'Unexpected compiled source: ' + ', '.join(sorted(set(paths) - tracked)))
+
+
 def composition():
     """The committed framework, declared patches and Xcode project agree with the files."""
     baseline = json.loads((ROOT / 'Build/baseline-framework.json').read_bytes())
@@ -94,13 +187,15 @@ def composition():
         names = [entry['name'] for entry in CONFIG[key]]
         require(len(names) == len(set(names)), 'Duplicate name in ' + key)
     project = (ROOT / 'Socks5.xcodeproj/project.pbxproj').read_text()
-    objects = re.findall(r'^\s*([A-F0-9]{24}) /\*.*?\*/ = \{', project, re.M)
-    require(len(objects) == len(set(objects)), 'Duplicate Xcode object')
-    for path in (ROOT / 'Socks5').rglob('*.swift'):
-        text = path.read_bytes()
-        # Its definition and its entry in the list of files to compile.
-        require(project.count(f'/* {path.name} in Sources */') == 2, 'Not compiled: ' + path.name)
-        require(text.isascii() and not re.search(rb'[\t\r]| $', text, re.M), 'Swift source format: ' + path.name)
+    tracked = {os.fsdecode(path) for path in git(ROOT, 'ls-files', '-z', '--', 'Socks5').split(b'\0')
+               if path.endswith(b'.swift')}
+    try:
+        swift_membership(project_objects(project), tracked)
+    except (KeyError, TypeError, ValueError) as error:
+        raise SystemExit('FAIL: Invalid Xcode project: ' + str(error)) from error
+    for name in sorted(tracked):
+        text = (ROOT / name).read_bytes()
+        require(text.isascii() and not re.search(rb'[\t\r]| $', text, re.M), 'Swift source format: ' + name)
     print('PASS: framework record, patches, checks and Xcode project')
 
 

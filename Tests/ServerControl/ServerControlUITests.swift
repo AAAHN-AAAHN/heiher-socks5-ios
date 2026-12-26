@@ -14,13 +14,13 @@ final class ServerControlUITests: XCTestCase {
         start.tap(until: { app.staticTexts[refusal].exists && start.isEnabled && stop.isEnabled })
         capture("server-refused-port")
         enter("1080", in: port, of: app)
-        XCTAssertFalse(waitUntil(2) { serverAnswers() }, "Correcting the port must not start the server")
+        XCTAssertFalse(waitUntil(2) { !serverRefuses() }, "Correcting the port must not start the server")
         XCTAssertTrue(app.staticTexts[refusal].exists && port.isEnabled)
         reveal(start, in: app)
         capture("server-corrected-port-still-stopped")
         start.tap(until: { !start.isEnabled })
         expectServer(in: app, "Start must run the corrected settings")
-        stop.tap(until: { start.isEnabled && !serverAnswers() })
+        stop.tap(until: { start.isEnabled && serverRefuses() })
     }
 
     @MainActor func testStartAndStopInBothOrientations() {
@@ -44,7 +44,7 @@ final class ServerControlUITests: XCTestCase {
             capture("server-running-\(name)")
             stop.tap(until: { !stop.isEnabled })
             XCTAssertTrue(waitUntil { shows("Stopped", running: false) })
-            XCTAssertFalse(serverAnswers() || serverAnswers("::1"), "Stopped means that the port is free")
+            XCTAssertTrue(serverRefuses() && serverRefuses("::1"), "Stopped means that the port is free")
             capture("server-stopped-\(name)")
         }
     }
@@ -59,8 +59,8 @@ final class ServerControlUITests: XCTestCase {
             reveal(start, in: app)
             start.tap(until: { !start.isEnabled })
             expectServer(on: enabled ? ["::1"] : ["::1", "127.0.0.1"], in: app, "The listener serves the chosen addresses")
-            XCTAssertTrue(!enabled || !serverAnswers(), "IPv6 only refuses IPv4")
-            stop.tap(until: { start.isEnabled && !serverAnswers("::1") })
+            XCTAssertTrue(!enabled || serverRefuses(), "IPv6 only refuses IPv4")
+            stop.tap(until: { start.isEnabled && serverRefuses("::1") })
         }
     }
 
@@ -79,7 +79,7 @@ final class ServerControlUITests: XCTestCase {
             settings.tap(until: { app.buttons["Export JSON"].exists && !app.staticTexts["Saving changes..."].exists })
         }
         app.terminate()
-        XCTAssertTrue(waitUntil { !serverAnswers() }, "The server must end with its process")
+        XCTAssertTrue(waitUntil { serverRefuses() }, "The server must end with its process")
         app.launch()
         if saves {
             expectServer(in: app, "A saved Start must run again")
@@ -87,7 +87,7 @@ final class ServerControlUITests: XCTestCase {
             XCTAssertTrue(waitUntil { server.exists })
             server.tap(until: { workers.exists })
         } else {
-            XCTAssertFalse(waitUntil(2) { serverAnswers() }, "Without a saved Start no server may run")
+            XCTAssertFalse(waitUntil(2) { !serverRefuses() }, "Without a saved Start no server may run")
         }
         XCTAssertTrue(waitUntil { workers.exists && workers.value as? String == (saves ? "2" : "4") },
                       "A new process must have the saved options or the defaults")
@@ -112,7 +112,7 @@ final class ServerControlUITests: XCTestCase {
             reveal(stop, in: app)
             stop.tap(until: { !stop.isEnabled })
         }
-        XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled && !serverAnswers() })
+        XCTAssertTrue(waitUntil { start.isEnabled && !stop.isEnabled && serverRefuses() })
         let fields = app.textFields
         for (index, text) in [(1, "::"), (2, "1080")] where fields.element(boundBy: index).value as? String != text {
             enter(text, in: fields.element(boundBy: index), of: app)
