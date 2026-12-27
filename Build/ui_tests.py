@@ -144,7 +144,7 @@ def fixture(command, out):
         yield {}
         return
     with (out / 'fixture.log').open('wb') as log:
-        process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=log)
+        process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=log, start_new_session=True)
         try:
             line = readiness_line(process.stdout)
             if not line:
@@ -152,6 +152,7 @@ def fixture(command, out):
             yield {'TEST_RUNNER_' + key: str(value) for key, value in json.loads(line)['env'].items()}
         finally:
             primary = sys.exc_info()[0] is not None
+            errors = []
             try:
                 if process.poll() is None:
                     process.terminate()
@@ -161,13 +162,26 @@ def fixture(command, out):
                     process.kill()
                     status = process.wait(10)
                 if status not in (0, -signal.SIGTERM):
-                    raise RuntimeError(f'fixture ended with {status}: ' + (out / 'fixture.log').read_text())
-            except (OSError, subprocess.SubprocessError, RuntimeError) as error:
-                print(f'Fixture cleanup: {error}', flush=True)
-                if not primary:
-                    raise SystemExit(f'FAIL: {error}') from error
+                    errors.append(f'fixture ended with {status}: ' + (out / 'fixture.log').read_text())
+            except (OSError, subprocess.SubprocessError) as error:
+                errors.append(str(error))
             finally:
+                # A fixture that exits may leave its descendants running.
+                # Match the fail-closed command cleanup contract in repository.execute.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except OSError as error:
+                    errors.append(f'fixture process group: {error}')
+                else:
+                    errors.append('fixture processes outlive the command')
                 process.stdout.close()
+            if errors:
+                message = '; '.join(errors)
+                print(f'Fixture cleanup: {message}', flush=True)
+                if not primary:
+                    raise SystemExit(f'FAIL: {message}')
 
 
 def results(out, count):
