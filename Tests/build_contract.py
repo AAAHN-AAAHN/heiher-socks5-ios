@@ -9,6 +9,7 @@ import re
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -523,6 +524,43 @@ def simulator(folder):
             except ProcessLookupError:
                 pass
     print('PASS command with a remaining child is not a success')
+    # A host fixture can stop successfully while a descendant still holds a real listener.
+    listener = 'import socket,time; s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(); print(s.getsockname()[1],flush=True); time.sleep(30)'
+    command = ('import json,signal,subprocess,sys,time; '
+               'child=subprocess.Popen([sys.executable,"-c",sys.argv[1]],stdout=subprocess.PIPE); '
+               'port=int(child.stdout.readline()); signal.signal(signal.SIGTERM,lambda *_:sys.exit(0)); '
+               'print(json.dumps({"env":{"PID":child.pid,"PORT":port}}),flush=True); time.sleep(30)')
+    def listens(port):
+        with socket.socket() as connection:
+            connection.settimeout(0.2)
+            return connection.connect_ex(('127.0.0.1', port)) == 0
+    for primary in (False, True):
+        pid = port = None
+        try:
+            try:
+                with ui_tests.fixture([sys.executable, '-c', command, listener], folder) as env:
+                    pid, port = int(env['TEST_RUNNER_PID']), int(env['TEST_RUNNER_PORT'])
+                    assert listens(port), 'The child never listened'
+                    if primary:
+                        raise ValueError('original test failure')
+            except (SystemExit, ValueError) as error:
+                if primary:
+                    assert isinstance(error, ValueError) and str(error) == 'original test failure', error
+                else:
+                    assert isinstance(error, SystemExit) and 'fixture processes outlive the command' in str(error), error
+            else:
+                raise SystemExit('FAIL: fixture with a remaining child was accepted')
+            end = time.monotonic() + 3
+            while listens(port) and time.monotonic() < end:
+                time.sleep(0.02)
+            assert not listens(port), 'The fixture child still listens'
+        finally:
+            if pid is not None and port is not None and listens(port):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+    print('PASS fixture with a remaining child fails and preserves the original test failure')
     ready = 'import sys; print(\'{"env": {}}\', flush=True); '
     signal.signal(signal.SIGALRM, lambda *_: sys.exit('stopped'))
     for name, function, arguments, reason in [
