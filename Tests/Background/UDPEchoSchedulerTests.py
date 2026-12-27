@@ -133,9 +133,11 @@ def short_idle_with_slow_setup(probe):
         assert client.connections == len(peer.associations) == 4
         for association, following in zip(peer.associations, peer.associations[1:]):
             assert len(association.datagrams) == 1
-            assert association.ended is not None
-            on_time([association.ended - association.datagrams[-1][0]], [5.6])
-            assert following.accepted >= association.ended
+            assert association.idle_closed is not None and association.ended is not None
+            elapsed = association.idle_closed - association.datagrams[-1][0]
+            print(f'Idle fixture: shutdown {elapsed:.6f}s, teardown {association.ended - association.idle_closed:.6f}s', flush=True)
+            on_time([elapsed], [5.6])
+            assert following.accepted >= association.idle_closed
         assert not client.other_texts, client.other_texts
         client.ask(client.server(peer))
         client.until(lambda: client.connections >= 6, 28)

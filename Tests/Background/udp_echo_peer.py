@@ -39,8 +39,9 @@ def address(kind, data):
 def end(connection):
     try:
         connection.shutdown(socket.SHUT_RDWR)
+        return time.monotonic()
     except OSError:
-        pass        # The other end was faster.
+        return None        # The other end was faster.
 
 
 class Association:
@@ -54,6 +55,7 @@ class Association:
         self.datagrams = []     # Arrival time and destination address.
         self.received = self.sent = self.replied = 0    # Control bytes and reply bytes.
         self.rest = b''         # Control bytes after the complete request.
+        self.idle_closed = None  # Successful idle-triggered control shutdown, before fixture teardown.
         self.ended = None
 
 
@@ -154,7 +156,7 @@ class Peer:
         while True:
             left = None if self.idle is None else used + self.idle - time.monotonic()
             if left is not None and left <= 0:
-                end(connection)
+                association.idle_closed = end(connection)
                 return
             ready = select.select([relay, connection], [], [], left)[0]
             if not ready:
