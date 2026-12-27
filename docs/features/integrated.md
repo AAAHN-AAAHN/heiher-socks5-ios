@@ -93,7 +93,7 @@ The tests of all features run here again, with the combined sources and the engi
 
 It proves how the features work together, not what iOS does.
 
-`Tests/Integration/IntegratedUITests.swift` runs in the Simulator: all tabs in both orientations, all services together and again in a new process, and the question for location. These tests run on an iPhone and on an iPad. The iPhone also runs the application once under another bundle identifier, as after an installation that changes it.
+`Tests/Integration/IntegratedUITests.swift` runs in the Simulator: all tabs in both orientations, all services together and again in a new process, and the question for location. These tests run on an iPhone and on an iPad. On the iPad the test selects the nested tab control when it is present, not its enclosing button. The location test taps the switch once, handles the system permission alert, and verifies the on state and arriving updates afterwards. The iPhone also runs the application once under another bundle identifier, as after an installation that changes it.
 
 ## Operation and limitations
 
