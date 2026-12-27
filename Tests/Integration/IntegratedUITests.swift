@@ -52,10 +52,19 @@ final class IntegratedUITests: XCTestCase {
         try expectDatagrams("Playback keeps the app at work behind the Home Screen")
         app.activate()
 
-        set("Continuous location", on: true, in: app)
+        // A system permission alert can cover the app immediately after the switch changes.
+        // Deliver one tap, handle that alert, then verify the same switch and location state.
+        if !app.navigationBars["Background"].exists { open("Background", in: app) }
+        let locationRow = app.switches["Continuous location"]
+        reveal(locationRow, in: app)
+        let locationSwitch = locationRow.switches.firstMatch.exists ? locationRow.switches.firstMatch : locationRow
+        XCTAssertTrue(waitUntil { locationSwitch.isEnabled && locationSwitch.value as? String == "0" })
+        locationSwitch.tap()
         XCTAssertTrue(waitUntil { allow.exists }, "The first use asks for permission")
         capture("location-permission")
         allow.tap(until: { !allow.exists })
+        XCTAssertTrue(waitUntil { locationSwitch.isEnabled && locationSwitch.value as? String == "1" },
+                      "The location switch stays on after permission")
         XCTAssertTrue(waitUntil { location.exists }, "Location updates arrive")
 
         relaunch(app)
@@ -129,7 +138,15 @@ final class IntegratedUITests: XCTestCase {
     // MARK: Actions
 
     @MainActor private func open(_ tab: String, in app: XCUIApplication) {
-        let button = app.tab(tab)
+        let row = app.tab(tab)
+        let button: XCUIElement
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            // The floating iPad tab can expose a Button inside a same-label Button container.
+            let child = row.buttons[tab].firstMatch
+            button = child.exists ? child : row
+        } else {
+            button = row
+        }
         XCTAssertTrue(waitUntil { button.exists && button.isHittable })
         button.tap(until: { shows(tab, in: app) })
     }
