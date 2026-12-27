@@ -3,12 +3,12 @@
   "parents": {
     "feature/udp-compat": "d78c95d6b12528480d6c02937451f6c0ca3e3e4a",
     "feature/traffic-statistics": "a26fa9235edd9c9f1ac8a7bbc24d7d686e4fd798",
-    "feature/background": "34536327c2c673146e89b83411c6edd06994df7c",
+    "feature/background": "6cd479bc78efd68a237b1cc80a63165e9c251e6e",
     "feature/server-control": "509e690984f8e0ccde667c6266a2ab00e0719266",
     "feature/settings-persistence": "12376aebba5011587077b7881eac40801fea9db7",
     "feature/app-icon": "23997cc347963bacaeb951827b5c35edff2bddb4"
   },
-  "frozen_source": "1b2f2b647f7b310236ba4a8b3e7327b3b634f561",
+  "frozen_source": "2c52c868f453e6d3e5c6bcd870ccc64f6f9e10bd",
   "owned_documents": [
     "README.md",
     "docs/features/integrated.md"
