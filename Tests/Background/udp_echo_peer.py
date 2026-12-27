@@ -1,5 +1,7 @@
 """Independent SOCKS5 server and the driver of UDPEchoProbe.swift for the UDP Echo tests."""
 import json
+import math
+import sys
 import os
 import select
 import signal
@@ -42,6 +44,29 @@ def end(connection):
         return time.monotonic()
     except OSError:
         return None        # The other end was faster.
+
+
+
+def wait_readable(readers, timeout):
+    if timeout is None or sys.platform != 'darwin':
+        return select.select(readers, [], [], timeout)[0]
+    queue = select.kqueue()
+    try:
+        events = [select.kevent(sock.fileno(), filter=select.KQ_FILTER_READ,
+                               flags=select.KQ_EV_ADD | select.KQ_EV_ENABLE) for sock in readers]
+        events.append(select.kevent(0, filter=select.KQ_FILTER_TIMER,
+                                    flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                                    fflags=getattr(select, 'KQ_NOTE_NSECONDS', 0x4) |
+                                           getattr(select, 'KQ_NOTE_CRITICAL', 0x20),
+                                    data=max(1, math.ceil(timeout * 1e9))))
+        observed = queue.control(events, len(events), None)
+        for event in observed:
+            if event.flags & select.KQ_EV_ERROR:
+                raise OSError(event.data, 'kevent fixture wait')
+        ready = {event.ident for event in observed if event.filter == select.KQ_FILTER_READ}
+        return [sock for sock in readers if sock.fileno() in ready]
+    finally:
+        queue.close()
 
 
 class Association:
@@ -158,7 +183,7 @@ class Peer:
             if left is not None and left <= 0:
                 association.idle_closed = end(connection)
                 return
-            ready = select.select([relay, connection], [], [], left)[0]
+            ready = wait_readable([relay, connection], left)
             if not ready:
                 continue
             if relay not in ready:
